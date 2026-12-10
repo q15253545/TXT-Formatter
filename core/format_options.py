@@ -3,6 +3,10 @@
 from dataclasses import dataclass
 
 
+# 下拉選項裡「這一項不改」的說法（段落之間、段首縮排、對話引號、章節編號、編號間隔共用）
+KEEP_ORIGINAL = "保留原樣"
+
+
 @dataclass
 class FormatOptions:
     """單次排版期間的選項快照：開始前從介面讀一次，排版過程中不會變；
@@ -19,7 +23,7 @@ class FormatOptions:
     merge_title: bool = False
     # 整理段落換行：固定欄寬的硬換行接回同一段
     reflow_paragraphs: bool = False
-    # 長段落：不拆分／只拆高信心／拆高、中信心（core/paragraph_split.SPLIT_CHOICES）
+    # 長段落：不拆分／只拆明顯的／多拆一些（core/paragraph_split.SPLIT_CHOICES）
     long_paragraph: str = "不拆分"
     normalize_punct: bool = False
     halfwidth_punct: bool = False
@@ -27,14 +31,14 @@ class FormatOptions:
     quote_style: str = "保留原樣"
     fullwidth_digits: bool = False
     halfwidth_digits: bool = False
-    num_style: str = "保留原文"
-    sep_style: str = "保留原文"
+    num_style: str = KEEP_ORIGINAL
+    sep_style: str = KEEP_ORIGINAL
     structure: str = "自動判斷"
 
     @property
     def keep_number(self):
-        return self.num_style == "保留原文"
+        return self.num_style == KEEP_ORIGINAL
 
     @property
     def keep_separator(self):
-        return self.sep_style == "保留原文"
+        return self.sep_style == KEEP_ORIGINAL

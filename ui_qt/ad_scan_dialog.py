@@ -39,14 +39,14 @@ from .sortable_table import (
 # 只有需要解釋的類型才寫提示；其餘看名字就懂。
 _CATEGORY_TIPS = {
     "meta": "作者、字數、發表日期與平台、整行的裝飾分隔線。\n"
-            "單獨的日期只給「中」信心：日記體小說每章開頭就是日期，不宜預設勾選。",
+            "單獨一行的日期列為中信心，預設不勾選。",
     "entity": "網頁轉存時沒轉回來的字元碼（&#29368;、&nbsp;、&amp;）、HTML 標籤（<br>、<b>），\n"
               "以及論壇的 BBCode（[b]…[/b]、[url=…]…[/url]，同一行開、關都有才算）。\n"
               "不會刪掉整行，是換回原本的字、拿掉標記（章節標題裡的也會換）。",
 }
 
 REPEAT_LENGTH_RANGE = (2, 60)
-_WAITING_TEXT = "準備中：第一次打開要先整理本文，整理好就會自動掃描"
+_WAITING_TEXT = "準備中，完成後自動掃描"
 REPEAT_COUNT_RANGE = (2, 50)
 
 ADS_TAB, NOTES_TAB, REPEAT_TAB = range(3)

@@ -43,12 +43,14 @@ from core.collection import (
     scan_chapter_candidates,
 )
 from core.docx_reader import DocxError, is_docx, read_docx_text
+from core.pdf_reader import PdfError, PdfPasswordError, is_pdf, read_pdf_text
 from core.epub_reader import EpubError, is_epub, read_epub
 from core.epub_writer import EpubSection, build_epub
 from core.file_merge import merge_texts, natural_key
 from core.file_split import section_filenames, split_sections
 from core.chapter_update import dominant_script
 from core.encoding import detect_line_ending, looks_misdecoded, smart_detect_encoding, strip_invisible_chars
+from core.reflow import looks_hard_wrapped
 from core.file_io import describe_file_error, read_text, read_text_lossy, write_text_atomic
 from core.filename_meta import (
     DEFAULT_COMPLETED_TEMPLATE, DEFAULT_ONGOING_TEMPLATE, build_smart_filename, extract_filename_metadata,
@@ -93,7 +95,8 @@ from .window_common import (
     MERGE_WARN_BYTES, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, OPEN_FILE_FILTER, PENDING_LINE_MAP_LIMIT, TYPING_CHECKPOINT_DELAY_MS, AUTO_TOC_REFRESH_SECONDS, SIDE_RAIL_GAP, WARM_CHUNK_LINES, WARM_NOW_LINES,
     WARM_START_DELAY_MS, WARM_WAITING_SLICE, _LayoutWatcher, _MARKER_REGEX, _MarkScanSignals, _TocBuildSignals,
     _NUMBER_WITHOUT_UNIT, _ToolDialogWatcher, _chapter_line_mapper, _diff_line_mapper, _format_line_mapper,
-    EPUB_ENCODING, WORD_ENCODING, _line_opcodes, _settle, _tree_depth, openable, short_toc_label,
+    EPUB_ENCODING, NOT_OPENABLE_MESSAGE, PDF_ENCODING, WORD_ENCODING, _line_opcodes, _settle, _tree_depth, openable,
+    packaged_encoding, short_toc_label,
 )
 from .window_state import WindowStateMixin
 from .window_tools import ToolWindowsMixin
@@ -140,7 +143,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.absorbed_titles: dict = {}             # 重複標題的預覽：重複那一行 → 保留的標題行
         self.absorbed_title_items: set = set()
         self._infer_volumes = False     # 章節管理的「自動補齊卷號與卷名」開關
-        self._auto_apply_preview = False  # 「自動套用到一鍵排版」：一鍵排版前先把章節管理的預覽寫進本文
         self._merge_titles = False      # 「自動合併標題」：下行章名＋重複標題（預覽，套用到本文才寫進去）
         # 預覽列按了「取消預覽」：只有這本書先不預覽，記下原本的開關（合併標題, 補齊卷），換書時恢復
         self._suspended_previews = None
@@ -341,7 +343,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.chapter_panel.missing_mode_changed.connect(self._refresh_missing_report)
         self.chapter_panel.merge_titles_toggled.connect(self._on_merge_titles_toggled)
         self.chapter_panel.infer_volumes_toggled.connect(self._on_infer_volumes_toggled)
-        self.chapter_panel.auto_apply_preview_toggled.connect(self._on_auto_apply_preview_toggled)
         self.chapter_panel.report_link_activated.connect(self._on_missing_report_link)
         self.chapter_panel.report_closed.connect(self._on_missing_report_closed)
         side_layout.addWidget(self.chapter_panel)
@@ -427,6 +428,10 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.order_hint = NoticeBar(closable=True)
         self.order_hint.add_button("依章號重排").clicked.connect(self.reorder_misplaced_chapters)
         self.order_hint.dismissed.connect(lambda: self._dismiss_toc_notice(self._order_hint_notice))
+        # 這個檔讀出來有問題（有字解不開、看起來像亂碼）：存檔會掉字，不能只寫在狀態列。排在最上面
+        self.file_notice = NoticeBar(closable=True)
+        self.file_notice.dismissed.connect(lambda: self._dismiss_toc_notice(self._file_notice_key))
+        self._file_notice_key = None
         self._toc_hint_notice = self._order_hint_notice = None
         self._toc_hint_template = None
         self._toc_hint_format = None
@@ -435,7 +440,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._toc_hint_timer.setSingleShot(True)
         self._toc_hint_timer.setInterval(0)
         self._toc_hint_timer.timeout.connect(self._update_toc_hint)
-        for bar in (self.preview_bar, self.toc_hint, self.order_hint):
+        for bar in (self.file_notice, self.preview_bar, self.toc_hint, self.order_hint):
             tree_body.addWidget(bar)
         tree_body.addWidget(self.tree)
         # 目錄右下角：到最前面／到最後面，本文的游標一起到開頭／最後一個字
@@ -617,11 +622,11 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         # 中間的伸縮空間隔開。
         layout.setSpacing(8)
 
-        # 選擇檔案旁邊的箭頭：開啟檔案、接續更新章節（跟匯出 TXT 的箭頭同一種，兩顆像同一顆分兩半）
+        # 開啟檔案旁邊的箭頭：開啟檔案、接續更新章節（跟匯出 TXT 的箭頭同一種，兩顆像同一顆分兩半）
         open_group = QHBoxLayout()
         open_group.setSpacing(2)
         self.open_button = self._add_text_button(
-            open_group, "folder-open", "選擇檔案", "", self.open_file, "Ctrl+O", primary=True)
+            open_group, "folder-open", "開啟檔案", "", self.open_file, "Ctrl+O", primary=True)
         self.open_button.setProperty("split", "left")
         self.open_menu_button = self._add_text_button(
             open_group, "chevron-down", "", "開啟檔案、接續更新章節、合併多個檔案", self._show_open_menu, None,
@@ -760,7 +765,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.review_bar.set_colors(tokens)
         self.find_bar.set_theme(tokens)
         self.side_rail.set_colors(tokens)
-        for bar in (self.preview_bar, self.toc_hint, self.order_hint):
+        for bar in (self.file_notice, self.preview_bar, self.toc_hint, self.order_hint):
             bar.set_colors(tokens)
         GripSplitter.set_theme_colors(tokens.border, tokens.icon_hover)
         self._apply_editor_style()
@@ -899,7 +904,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         """拖曳到本文卡片（還沒開檔、放置區沒有出現時）：跟拖到視窗其他地方一樣。一次好幾個檔就是合併。"""
         usable = [path for path in paths if openable(path)]
         if not usable:
-            dialogs.error(self, "無法載入", "請拖曳 TXT、Word（.docx）或 EPUB 檔案。")
+            dialogs.error(self, "無法載入", NOT_OPENABLE_MESSAGE)
             return
         if len(usable) > 1:
             self.merge_files(usable)
@@ -918,7 +923,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     def _on_overlay_dropped(self, zone: str, paths: list):
         usable = [path for path in paths if openable(path)]
         if not usable:
-            dialogs.error(self, "無法載入", "請拖曳 TXT、Word（.docx）或 EPUB 檔案。")
+            dialogs.error(self, "無法載入", NOT_OPENABLE_MESSAGE)
         elif zone == "update":
             if len(usable) > 1:
                 dialogs.info(self, "一次一個檔案", "接續更新章節一次比對一個檔案；好幾個章節檔請先合併成一份再比對。")
@@ -987,14 +992,17 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
                     return None, skipped
                 remember.pop("error", None)
                 try:
-                    encoding = None if is_docx(path) or is_epub(path) else smart_detect_encoding(path)
+                    encoding = packaged_encoding(path) or smart_detect_encoding(path)
                     content, _damaged, _encoding = self._read_document(path, encoding, remember)
                 except OSError as error:
                     log.warning("開啟 %s 失敗：%r", path, error)
                     skipped.append((name, i18n.T("讀取失敗") + "：" + i18n.T(describe_file_error(error))))
                     continue
                 if content is None:
-                    skipped.append((name, i18n.T("讀取失敗") if "error" in remember else i18n.T("編碼不符，已略過")))
+                    # 原因只留第一句（完整的說明是給單獨開檔時的訊息框用的）
+                    reason = (i18n.T("讀取失敗") + "：" + remember["error"].splitlines()[0]
+                              if "error" in remember else i18n.T("編碼不符，已略過"))
+                    skipped.append((name, reason))
                     continue
                 content, _boms, _zero_width, _breaks = strip_invisible_chars(content)
                 parts.append((path, content))
@@ -1022,16 +1030,13 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     @action
     def load_file_path(self, path: str, encoding: str | None = None, merged: tuple | None = None):
         """merged＝（合併好的文字, 顯示的名稱, 書名）：合併多個檔案（merge_files），path 傳空字串。"""
-        word = is_docx(path)
-        epub = is_epub(path)
-        packaged = word or epub       # 沒有文字編碼可選（讀出來就是 Unicode）
+        packaged = bool(packaged_encoding(path))       # 沒有文字編碼可選（讀出來就是 Unicode）
         if merged is not None:
             # 每個檔讀的時候已經各自解碼、移除過 BOM 與零寬字元
             content, damaged, encoding = merged[0], 0, "utf-8"
             removed_boms = removed_zero_width = line_breaks = 0
         else:
-            encoding = (WORD_ENCODING if word else EPUB_ENCODING if epub else
-                        encoding or smart_detect_encoding(path))
+            encoding = packaged_encoding(path) or encoding or smart_detect_encoding(path)
             try:
                 content, damaged, encoding = self._read_document(path, encoding)
             except OSError as error:
@@ -1064,7 +1069,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.metadata_bar.set_structure(DEFAULT_STRUCTURE_MODE)
         encoding_choice = next((label for label, codec in ENCODING_CODECS.items() if codec == encoding), "自動")
         self.metadata_bar.set_encoding_choice(encoding_choice)
-        # Word、EPUB 沒有文字編碼可選（讀出來就是 Unicode）
+        # Word、EPUB、PDF 沒有文字編碼可選（讀出來就是 Unicode）
         self.metadata_bar.encoding_combo.setEnabled(not packaged)
 
         self._history = []
@@ -1079,7 +1084,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             self.metadata_bar.set_title_if_empty(merged[2])
         else:
             self._autofill_book_metadata()
-        if epub:
+        if is_epub(path):
             self._fill_epub_metadata()
         try:
             size_mb = os.path.getsize(path) / (1024 * 1024)
@@ -1087,21 +1092,26 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             size_mb = len(content.encode("utf-8" if packaged else encoding, "replace")) / (1024 * 1024)
         display_name = merged[1] if merged is not None else os.path.basename(path)
         self.metadata_bar.set_filename(display_name, f"{size_mb:.2f} MB")
-        self.metadata_bar.set_encoding_badge(self.detected_encoding.upper())
         self._set_footer_encoding(
             self.detected_encoding.upper() if packaged else
             f"{self.detected_encoding.upper()} · {'LF' if merged is not None else detect_line_ending(path)}")
         status = i18n.T("已載入：") + display_name
+        # 會掉字的問題放在目錄上方的提示列（狀態列一閃就過）；其餘只是告知做了什麼，留在狀態列
+        warnings = []
         if damaged:
-            status += i18n.T(f"；有 {damaged} 個字元無法以 {encoding.upper()} 解碼（顯示為 �），存檔會永久遺失")
-        if removed_boms:
-            status += i18n.T(f"；已移除 {removed_boms} 個夾在行首的 BOM 字元（多檔串接留下的，會讓章節辨識失敗）")
-        if removed_zero_width:
-            status += i18n.T(f"；已移除 {removed_zero_width} 個零寬字元（網頁複製留下的，會讓章節辨識失敗）")
-        if line_breaks:
-            status += i18n.T(f"；已把 {line_breaks} 個段落分隔字元換成一般換行（編輯器會把它當成換行，留著行號會對不上）")
+            warnings.append(f"有 {damaged} 個字元無法以 {encoding.upper()} 解碼（顯示為 �），存檔會永久遺失。")
         if not packaged and looks_misdecoded(content):
-            status += i18n.T("；文字看起來像亂碼：編碼可能不對，在書籍資料的「讀取編碼」換一種")
+            warnings.append("文字看起來像亂碼：編碼可能不對，在書籍資料的「讀取編碼」換一種。")
+        self._show_file_notice(warnings)
+        if removed_boms:
+            status += i18n.T(f"；已移除 {removed_boms} 個 BOM 字元")
+        if removed_zero_width:
+            status += i18n.T(f"；已移除 {removed_zero_width} 個零寬字元")
+        if line_breaks:
+            status += i18n.T(f"；已將 {line_breaks} 個特殊換行字元換成一般換行")
+        if not self.options_panel.current_options(self.structure_mode).reflow_paragraphs \
+                and looks_hard_wrapped(self.raw_lines):
+            status += i18n.T("；每一行都照固定寬度斷開，排版設定打開「整理段落換行」可以接回完整的段落")
         self._show_status(status, translated=True)
         log.info("載入 %s：%.2f MB、編碼 %s、%d 行、目錄 %d 項（推定卷 %d）、移除 BOM %d 個、零寬字元 %d 個、換行字元 %d 個",
                  display_name, size_mb, encoding, len(self.raw_lines), len(self.chapter_raw_map),
@@ -1190,6 +1200,8 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         """remember：合併好幾個檔時給一個 dict——讀不了的 EPUB、Word 不跳錯誤（記在 remember["error"]，
         呼叫端略過這個檔、最後一起列出），編碼不符的詢問可以「後面的檔案也這樣處理」。"""
         self._epub_info = None
+        if is_pdf(path):
+            return self._read_pdf_document(path, remember)
         if is_epub(path) or is_docx(path):
             kind = "EPUB" if is_epub(path) else "Word 檔"
             try:
@@ -1205,6 +1217,55 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
                     dialogs.error(self, "讀取失敗", f"無法讀取這個 {kind}：\n{path}\n\n{error}")
                 return None, 0, encoding
         return self._read_text_document(path, encoding, remember)
+
+    def _read_pdf_document(self, path: str, remember: dict | None = None):
+        """要密碼的 PDF 跳輸入框，打錯可以再試。合併好幾個檔時不問密碼（一個一個問會打斷整批），
+        記成讀不了、最後一起列出。"""
+        password = ""
+        while True:
+            try:
+                text = self._read_pdf_pages(path, password, with_progress=remember is None)
+            except PdfPasswordError:
+                if remember is not None:
+                    remember["error"] = i18n.T("需要密碼，請先單獨開啟這個檔")
+                    return None, 0, PDF_ENCODING
+                password = dialogs.ask_password(self, os.path.basename(path), wrong=bool(password))
+                if password is None:
+                    self._show_status("已取消開啟：沒有輸入密碼")
+                    return None, 0, PDF_ENCODING
+                continue
+            except PdfError as error:
+                log.warning("讀取 PDF 失敗：%s（%r）", error, error.__cause__)
+                if remember is not None:
+                    remember["error"] = str(error)
+                else:
+                    dialogs.error(self, "讀取失敗", f"無法讀取這個 PDF：\n{path}\n\n{error}")
+                return None, 0, PDF_ENCODING
+            if text is None:
+                self._show_status("已取消開啟")
+            return text, 0, PDF_ENCODING
+
+    def _read_pdf_pages(self, path: str, password: str, with_progress: bool):
+        """PDF 一頁一頁取文字，慢（幾十頁就要幾秒）：有進度條、可以取消（取消回傳 None）。
+        合併時外面已經有一個進度條，不再疊一個。"""
+        if not with_progress:
+            return read_pdf_text(path, password)
+        progress = QProgressDialog(i18n.T("讀取 PDF…"), i18n.T("取消"), 0, 0, self)
+        progress.setWindowTitle(i18n.T("開啟檔案"))
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(400)          # 很快讀完的不閃一下進度條
+        progress.setAutoClose(False)
+
+        def report(done: int, total: int) -> bool:
+            progress.setMaximum(total)
+            progress.setValue(done)
+            return progress.wasCanceled()
+
+        try:
+            return read_pdf_text(path, password, report)
+        finally:
+            progress.close()
+            progress.deleteLater()
 
     def _read_text_document(self, path: str, encoding: str, remember: dict | None = None):
         """先嚴格解碼；編碼不符時問過使用者才容錯開啟。
@@ -1497,14 +1558,14 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     def _on_format_option_toggled(self, label: str, on: bool, description: str):
         """排版設定的開關：切換之後說一句它會做什麼（開關本身不放滑鼠提示）。"""
         if on:
-            message = i18n.T(f"已開啟「{label}」：{description}（一鍵排版、目錄右鍵「套用格式」時使用）")
+            message = i18n.T(f"已開啟「{label}」：{description}")
         else:
             message = i18n.T(f"已關閉「{label}」")
         self._show_status(message, translated=True)
 
     def _on_format_choice_changed(self, label: str, value: str):
         """排版設定的下拉：換了之後說一句現在是什麼、什麼時候用。"""
-        self._show_status(i18n.T(f"{label}改成「{value}」（一鍵排版、目錄右鍵「套用格式」時使用）"),
+        self._show_status(i18n.T(f"{label}改成「{value}」"),
                           translated=True)
 
     # ------------------------------------------------------------------
@@ -1901,7 +1962,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._document_dirty = False
         self._saved_text_hash = hash("")
         self._set_document_actions_enabled(False)
-        self._show_status("已關閉檔案，可以重新選擇檔案")
+        self._show_status("已關閉檔案，可以重新開啟檔案")
 
     def _title_check(self):
         return build_title_check(self.title_tail_allowed, self.title_tail_custom, self.max_title_length)
@@ -2111,7 +2172,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._toc_hint_template = None
         self._toc_hint_format = None
         if not any(line.strip() for line in self.raw_lines):
-            for bar in (self.preview_bar, self.toc_hint, self.order_hint):
+            for bar in (self.file_notice, self.preview_bar, self.toc_hint, self.order_hint):
                 bar.hide()
             return
         self._update_preview_bar()
@@ -2150,7 +2211,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.chapter_panel.set_merge_titles(False)
         self.chapter_panel.set_infer_volumes(False)
         self._merge_titles = self._infer_volumes = False
-        self._sync_auto_apply_available()
         self._rebuild_preview_toc()
         self._show_status("已取消這本書的預覽；開下一本書時照原本的開關預覽")
 
@@ -2162,7 +2222,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._suspended_previews = None
         self.chapter_panel.set_merge_titles(self._merge_titles)
         self.chapter_panel.set_infer_volumes(self._infer_volumes)
-        self._sync_auto_apply_available()
 
     def _update_order_hint(self):
         """有章放錯位置時，目錄上方提示「依章號重排」（跟缺章檢查的「順序錯亂」同一套判斷）。"""
@@ -2181,6 +2240,15 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     def _book_key(self) -> str:
         """「這本書不再提示」記在哪本書名下：有書名用書名（接續更新後檔名會換），沒有就用檔名。"""
         return self.metadata_bar.title_input.text().strip() or os.path.basename(self.input_file or "")
+
+    def _show_file_notice(self, warnings: list):
+        """開檔後的警告（沒有就收起來）。按 ✕ 之後同一本書、同樣的警告不再顯示。"""
+        self._file_notice_key = f"{self._book_key()}|file|{'|'.join(warnings)}" if warnings else None
+        if not warnings or self._toc_notice_dismissed(self._file_notice_key):
+            self.file_notice.hide()
+            return
+        i18n.set_text(self.file_notice.label, "".join(warnings))
+        self.file_notice.show()
 
     def _toc_notice_dismissed(self, key: str) -> bool:
         return key in self._ui_state.get("dismissed_toc_notices", [])
@@ -2283,7 +2351,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             self._show_status(f"已加入辨識章節的組合「{rule['name']}」，目錄收進 {len(self.chapter_raw_map)} 項")
             return
         # 組合加了目錄還是沒變（那幾行被 [::X]、標題結尾或長度限制擋掉）：直接給使用者看是哪幾行
-        self._show_status(f"已加入組合「{rule['name']}」，但目錄沒有變多：在可疑章節看看是哪幾行、為什麼沒收進來")
+        self._show_status(f"已加入組合「{rule['name']}」，但目錄項目沒有增加；可在「可疑章節」查看未收錄的行")
         self.open_suspect_chapters(f"preset:{template_id}")
 
     def _style_virtual_volumes(self):
@@ -2646,7 +2714,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             # 大檔在背景辨識，舊結果先收起來。
             if self._toc_behind():
                 self.chapter_panel.clear_report()
-                self._show_status("目錄更新中，好了就顯示檢查結果")
+                self._show_status("目錄更新中，完成後顯示檢查結果")
                 self._when_toc_current(lambda: None)
             return
         results = self._find_collection_missing_from_toc()
@@ -2933,21 +3001,22 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     @action
     def one_click_format(self):
         """一鍵排版：照排版設定卡片目前的設定排整份（卡片就是一鍵排版的設定，改了自動記住；
-        第一次用是內建的常用組合，見 _default_one_click_options）。不做合併下行標題：
-        那是猜測，要在章節管理預覽過再套用。
+        第一次用是內建的常用組合，見 _default_one_click_options）。章節管理的預覽開關
+        （自動合併標題、自動補齊卷號與卷名）開著時，目錄上看到的預覽先寫進本文，跟排版算同一步。
 
         排版前先檢查缺章與高信心廣告：排版會重排整份文字，事後比較難回頭
         確認原本的問題，所以有狀況時先問過再動手。"""
         if not self.editor.toPlainText().strip():
             return
         options = self.options_panel.current_options(self.structure_mode)
-        if not describe_options(options) and not self._auto_apply_preview:
+        applies_preview = self._merge_titles or self._infer_volumes
+        if not describe_options(options) and not applies_preview:
             dialogs.info(self, "沒有開啟任何項目",
                          "排版設定目前沒有開啟任何項目，先打開要套用的開關或選擇下拉選項。")
             return
         self._sync_raw_lines()
-        # 「自動套用到一鍵排版」：章節管理的預覽先寫進本文，跟排版算同一步；取消時整個退回
-        preview = self._toc_preview_lines() if self._auto_apply_preview else None
+        # 章節管理的預覽先寫進本文，跟排版算同一步；取消時整個退回
+        preview = self._toc_preview_lines() if applies_preview else None
         before = None
         message = "已套用一鍵排版，可以按 Ctrl+Z 復原"
         if preview is not None:
@@ -3075,9 +3144,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             self, "套用格式到選取的章",
             f"將對選取的 {chapter_count} 章（共 {lines_count} 行）套用：\n\n"
             + "\n".join(f"• {item}" for item in items)
-            + "\n\n沒有選到的章節維持原樣，所以整本書可能看起來不一致"
-              "（章節編號樣式、編號間隔這類設定尤其明顯）。\n"
-              "此操作算一步，可以用「上一步」完整復原。\n\n是否繼續？",
+            + "\n\n只會排版選取的章節，其餘章節維持原樣。可用「上一步」復原。\n\n是否繼續？",
         ):
             return
 

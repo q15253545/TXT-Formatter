@@ -7,7 +7,9 @@
 
 import re
 
-_UNSAFE = re.compile(r'[\\/:*?"<>|\r\n\t]')
+from .title_markers import strip_persistent_title_marker
+
+_UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
 MAX_NAME = 80
 
 
@@ -23,7 +25,9 @@ def split_sections(lines, title_rows) -> list:
         body = list(lines[start:end])
         while body and not body[-1].strip():
             body.pop()
-        sections.append((lines[row].strip(), body))
+        # 標題只拿來當檔名：行尾的章節標記（[::]、[::T]）不算標題的一部分；本文裡的那一行照原樣留著
+        title, _marker = strip_persistent_title_marker(lines[row].strip())
+        sections.append((title, body))
     return sections
 
 

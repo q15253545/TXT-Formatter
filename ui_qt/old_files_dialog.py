@@ -31,7 +31,7 @@ class OldFilesDialog(QDialog):
             box.setToolTip(path)
             root.addWidget(box)
             self._boxes.append((box, path))
-        hint = QLabel("移到資源回收筒之後還可以還原；不想再看到這個提示，在匯出設定關掉。")
+        hint = QLabel("移到資源回收筒後仍可還原。可在匯出設定關閉此提示。")
         hint.setObjectName("fileLabel")
         hint.setWordWrap(True)
         root.addWidget(hint)

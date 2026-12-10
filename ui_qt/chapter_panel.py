@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import i18n
-from .widgets import ConditionNote, Divider, HoverIconButton, IconButton, PanelScroll, ToggleSwitch, make_card_header
+from .widgets import Divider, HoverIconButton, IconButton, PanelScroll, ToggleSwitch, make_card_header
 
 MISSING_CHECK_MODES = ["僅檢查中間缺口", "每卷從第1章起算", "同作品跨卷接續"]
 
@@ -27,7 +27,6 @@ class ChapterPanel(QWidget):
     merge_titles_toggled = Signal(bool)
     infer_volumes_toggled = Signal(bool)
     show_markers_toggled = Signal(bool)
-    auto_apply_preview_toggled = Signal(bool)
     # 點檢查結果裡的某一筆：「群組索引|章號|gap 或 dup」
     report_link_activated = Signal(str)
     report_closed = Signal()
@@ -58,7 +57,8 @@ class ChapterPanel(QWidget):
 
         root.addWidget(Divider())
 
-        # 這一段的開關都只是預覽（目錄、本文用非原文色標出來），按「套用到本文」才真的寫進去。
+        # 這一段的開關先是預覽（目錄、本文用非原文色標出來）：一鍵排版時一起寫進本文，
+        # 或在目錄上方的預覽列按「套用到本文」先寫；不想要就按「取消預覽」。
         # 自動合併標題：只有章號的標題（「第1章」）把下一行的章名接上來；同一章的標題重複出現、
         # 中間只有幾行作者的話時只留第一個；只有章號、沒有正文又緊接著另一章有章名的標題
         # （網站的貼文編號）只留有章名的。都是整理標題行，一起開、一起套用。
@@ -70,14 +70,6 @@ class ChapterPanel(QWidget):
         self.infer_volumes_toggle = ToggleSwitch("自動補齊卷號與卷名")
         self.infer_volumes_toggle.toggled.connect(self._on_infer_volumes_toggled)
         root.addWidget(self.infer_volumes_toggle)
-        # 一鍵排版時先把上面幾個開關的預覽寫進本文，跟排版算同一步
-        self.auto_apply_toggle = ToggleSwitch("自動套用到一鍵排版")
-        self.auto_apply_toggle.clicked.connect(lambda checked: self.auto_apply_preview_toggled.emit(checked))
-        root.addWidget(self.auto_apply_toggle)
-        # 兩個預覽開關都關著時沒有東西可以套用：開關變灰，寫出原因
-        self.auto_apply_note = ConditionNote("要先打開「自動合併標題」或「自動補齊卷號與卷名」才有作用")
-        root.addWidget(self.auto_apply_note)
-        # 開關只是預覽；「套用到本文」「取消預覽」在目錄上方的預覽列，跟預覽的目錄在一起
 
         root.addWidget(Divider())
         # 章節標記（[::] 這類，寫在檔案裡保存目錄的手動調整）顯示與否；匯出時要不要拿掉在匯出設定
@@ -120,13 +112,6 @@ class ChapterPanel(QWidget):
         self.infer_volumes_toggle.blockSignals(True)
         self.infer_volumes_toggle.setChecked(on)
         self.infer_volumes_toggle.blockSignals(False)
-
-    def set_auto_apply_available(self, available: bool):
-        self.auto_apply_toggle.setEnabled(available)
-        self.auto_apply_note.setVisible(not available)
-
-    def set_auto_apply(self, on: bool):
-        self.auto_apply_toggle.setChecked(on)
 
     def _build_report_pane(self) -> QWidget:
         """檢查章節的結果：固定顯示在按鈕下方，不再用狀態列（狀態列會被下
@@ -192,7 +177,6 @@ class ChapterPanel(QWidget):
     def set_report_theme(self, tokens):
         self._tokens = tokens
         self.report_close_button.set_colors(tokens.icon, tokens.icon_hover, tokens.text_faint)
-        self.auto_apply_note.set_colors(tokens)
         if self._report is not None:
             self._render_report()
 

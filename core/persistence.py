@@ -5,6 +5,8 @@ import re
 import json
 from pathlib import Path
 
+from . import safe_regex
+
 # 設定檔放在使用者的應用程式資料夾。TXT_FORMATTER_DATA_DIR 可以把它改到別處——
 # 測試都用這個指到暫存資料夾，才不會蓋掉使用者真正的規則與介面設定。
 _CONFIG_ROOT = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
@@ -46,8 +48,10 @@ def load_user_chapter_rules():
         pattern = str(rule.get("pattern", "")).strip()
         try:
             level = int(rule.get("level", 2))
-            re.compile(pattern)
-        except (ValueError, TypeError, re.error):
+            # 跟存的時候（辨識章節視窗）、實際比對用同一套：用 re 檢查的話，regex 才有的寫法
+            # （\p{Han}、(?>…)、a++）存得進去、下次開程式卻整條不見
+            safe_regex.compile(pattern, re.IGNORECASE)
+        except (ValueError, TypeError, *safe_regex.errors):
             continue
         if name and pattern and level in (1, 2):
             item = {"name": name, "pattern": pattern, "level": level,

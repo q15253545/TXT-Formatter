@@ -25,9 +25,17 @@ _DOCUMENT_TYPES = {"application/xhtml+xml", "text/html", "application/x-dtbook+x
 
 _BLOCKS = {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre", "tr", "section",
            "article", "header", "footer", "dt", "dd", "figcaption", "caption", "hr", "table", "ul", "ol"}
-_SKIPPED = {"script", "style", "head", "title", "svg", "math", "rt", "rp"}
+_SKIPPED = {"script", "style", "head", "title", "svg", "math"}
+# 注音、拼音（ruby 的 rt、rp）不取。HTML 允許不寫 </rt>（到下一個 rt／rp、</ruby> 為止），
+# 所以不跟 _SKIPPED 一起數深度：少一個結尾標籤，後面整本的字都會被當成注音丟掉。
+_RUBY_NOTES = {"rt", "rp"}
+_RUBY_BASE = {"ruby", "rb"}
 _HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 _SPACES = re.compile(r"[ \t\r\n\f\v]+")
+
+
+# 壓縮資料壞掉、用了不支援的壓縮法、個別檔案加了密碼（RuntimeError）
+_DAMAGED = (zipfile.BadZipFile, zlib.error, OSError, NotImplementedError, RuntimeError)
 
 
 class EpubError(Exception):
@@ -44,6 +52,7 @@ class _TextExtractor(HTMLParser):
         self.lines: list[str] = []
         self._current: list[str] = []
         self._skip_depth = 0
+        self._in_ruby_note = False
         self._heading_depth = 0
 
     def _flush(self):
@@ -56,9 +65,14 @@ class _TextExtractor(HTMLParser):
         tag = tag.lower()
         if tag in _SKIPPED:
             self._skip_depth += 1
+        elif tag in _RUBY_NOTES:
+            self._in_ruby_note = True
+        elif tag in _RUBY_BASE:
+            self._in_ruby_note = False
         elif tag == "br":
             self._line_break()
         elif tag in _BLOCKS:
+            self._in_ruby_note = False
             self._flush()
             if tag in _HEADINGS:
                 self._heading_depth += 1
@@ -80,13 +94,16 @@ class _TextExtractor(HTMLParser):
         tag = tag.lower()
         if tag in _SKIPPED:
             self._skip_depth = max(0, self._skip_depth - 1)
+        elif tag in _RUBY_NOTES or tag in _RUBY_BASE:
+            self._in_ruby_note = False
         elif tag in _BLOCKS:
+            self._in_ruby_note = False
             self._flush()
             if tag in _HEADINGS:
                 self._heading_depth = max(0, self._heading_depth - 1)
 
     def handle_data(self, data):
-        if not self._skip_depth:
+        if not self._skip_depth and not self._in_ruby_note:
             self._current.append(data)
 
     def close(self):
@@ -123,7 +140,7 @@ def _decode(data: bytes, href: str) -> str:
 def _opf_path(archive: zipfile.ZipFile) -> str:
     try:
         container = ElementTree.fromstring(archive.read("META-INF/container.xml"))
-    except ElementTree.ParseError as error:
+    except (ElementTree.ParseError, *_DAMAGED) as error:
         raise EpubError("書的設定檔（container.xml）損壞。請重新下載這本書，或用其他工具修復後再試。") from error
     except KeyError:
         names = [name for name in archive.namelist() if name.lower().endswith(".opf")]
@@ -165,7 +182,7 @@ def read_epub(path: str) -> tuple:
         opf_path = _opf_path(archive)
         try:
             opf = ElementTree.fromstring(archive.read(opf_path))
-        except (KeyError, ElementTree.ParseError) as error:
+        except (KeyError, ElementTree.ParseError, *_DAMAGED) as error:
             raise EpubError("書的目錄檔（OPF）不見了或損壞，讀不出章節順序。請重新下載這本書再試。") from error
         base = posixpath.dirname(opf_path)
         metadata = opf.find(f"{_OPF}metadata")
@@ -180,12 +197,16 @@ def read_epub(path: str) -> tuple:
             href = item.get("href")
             if item.get("id") and href:
                 manifest[item.get("id")] = (posixpath.normpath(posixpath.join(base, unquote(href))),
-                                            item.get("media-type", ""))
+                                            item.get("media-type", ""),
+                                            "nav" in (item.get("properties") or "").split())
         spine = opf.find(f"{_OPF}spine")
         order = [manifest[ref.get("idref")] for ref in (spine.iter(f"{_OPF}itemref") if spine is not None else ())
                  if ref.get("idref") in manifest]
-        documents = [href for href, media in order if media in _DOCUMENT_TYPES or href.lower().endswith(
-            (".xhtml", ".html", ".htm"))]
+        readable = [(href, is_nav) for href, media, is_nav in order
+                    if media in _DOCUMENT_TYPES or href.lower().endswith((".xhtml", ".html", ".htm"))]
+        # EPUB 3 的導覽頁（properties="nav"）是給閱讀器畫目錄用的：有些書把它排進閱讀順序，
+        # 讀進來就是一整頁章名清單，每個章名在本文裡多出現一次。整本只有導覽頁的才照讀。
+        documents = [href for href, is_nav in readable if not is_nav] or [href for href, _nav in readable]
         if not documents:
             raise EpubError("書裡沒有可以讀的章節檔")
         encrypted = _encrypted_documents(archive)
@@ -198,7 +219,7 @@ def read_epub(path: str) -> tuple:
             except KeyError as error:
                 # 目錄（spine）列了卻不在檔案裡：略過的話會變成少章的書卻顯示匯入成功
                 raise EpubError(f"缺少章節檔：{href}") from error
-            except (zipfile.BadZipFile, zlib.error, OSError, NotImplementedError) as error:
+            except _DAMAGED as error:
                 raise EpubError(f"章節檔 {href} 損壞。請重新下載這本書再試。") from error
             markup = _decode(data, href)
             chunk = _document_lines(markup)

@@ -17,8 +17,9 @@ from .reflow import QUOTE_PAIRS
 from .word_count import char_count
 
 SPLIT_OFF = "不拆分"
-SPLIT_HIGH = "只拆高信心"
-SPLIT_MEDIUM = "拆高、中信心"
+# 選項講的是結果；程式裡的高、中信心是「這個句末拆開有多確定」
+SPLIT_HIGH = "只拆明顯的"
+SPLIT_MEDIUM = "多拆一些"
 SPLIT_CHOICES = (SPLIT_OFF, SPLIT_HIGH, SPLIT_MEDIUM)
 
 LOW_LENGTH = 300
@@ -123,8 +124,8 @@ def plan_split(line: str):
 def split_long_paragraphs(lines: list, protected_rows, level: str) -> tuple:
     """排版的「長段落」。protected_rows（章節標題…）不拆。
 
-    回傳（新的行, 舊行號 → 新行號）：拆開的行對到拆出來的第一段。level 不是「只拆高信心」
-    「拆高、中信心」就原樣回傳。"""
+    回傳（新的行, 舊行號 → 新行號）：拆開的行對到拆出來的第一段。level 不是 SPLIT_HIGH、
+    SPLIT_MEDIUM 就原樣回傳。"""
     allowed = {SPLIT_HIGH: {HIGH}, SPLIT_MEDIUM: {HIGH, MEDIUM}}.get(level)
     protected = set(protected_rows)
     new_lines: list = []

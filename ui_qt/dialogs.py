@@ -5,7 +5,9 @@
 介面不一致。這裡統一包一層，按鈕文字固定用中文。
 """
 
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QLabel, QMessageBox
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QLabel, QLineEdit, QMessageBox,
+)
 
 from .widgets import dialog_frame
 
@@ -68,3 +70,30 @@ def decode_failure(parent, filename: str, encoding: str, choices: list, remember
         remember.update(action=result["action"], label=label)
     dialog.deleteLater()
     return result["action"], label
+
+
+def ask_password(parent, filename: str, wrong: bool = False):
+    """開加了密碼的檔：回傳輸入的密碼，取消回傳 None。wrong：上一次輸入的不對，多一句說明。
+    密碼只拿來開這一次，不存起來。"""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("需要密碼")
+    layout, footer = dialog_frame(dialog, enter_submits=True)
+    text = QLabel(("密碼不對，請再試一次。\n\n" if wrong else "") + f"「{filename}」有密碼保護，請輸入開啟密碼。")
+    text.setWordWrap(True)
+    layout.addWidget(text)
+    field = QLineEdit()
+    field.setEchoMode(QLineEdit.EchoMode.Password)
+    layout.addWidget(field)
+    buttons = QDialogButtonBox()
+    cancel_button = buttons.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
+    open_button = buttons.addButton("開啟", QDialogButtonBox.ButtonRole.AcceptRole)
+    open_button.setObjectName("primary")
+    open_button.setDefault(True)
+    open_button.clicked.connect(dialog.accept)
+    cancel_button.clicked.connect(dialog.reject)
+    footer.addWidget(buttons)
+    field.setFocus()
+    accepted = dialog.exec() == QDialog.DialogCode.Accepted
+    password = field.text() if accepted else None
+    dialog.deleteLater()
+    return password

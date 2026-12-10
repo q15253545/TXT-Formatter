@@ -26,7 +26,7 @@ from .widgets import ChoiceMenuButton, ContextPreview, ScopeToggle, char_opcodes
 
 # 每種問題該怎麼看待，寫在勾選框的提示裡。
 _KIND_TIPS = {
-    "unclosed": "這一行有開引號，但到行尾都沒有收尾——通常是一段對話被硬生生斷成兩行。",
+    "unclosed": "這一行有開引號，但到行尾都沒有收尾——通常是一段對話被斷成兩行。",
     "unpaired": "收尾引號找不到對應的開引號，或巢狀順序錯亂。",
     "leading_punct": "行首就是逗號、句號這類標點，代表上一行被截斷了。",
     "missing_separator": "上一句的收尾引號後面直接接下一句的開引號，兩個人的對話黏在同一行。",
@@ -58,7 +58,7 @@ _CHANGED_ROLE = Qt.ItemDataRole.UserRole + 20   # 要標紅的字元位置
 _FOCUS_ROLE = Qt.ItemDataRole.UserRole + 21     # 第一個改動的位置（太長時從這附近開始顯示）
 
 
-_WAITING_TEXT = "準備中：第一次打開要先整理本文，整理好就會自動檢查"
+_WAITING_TEXT = "準備中，完成後自動檢查"
 _WARM_CHUNK_LINES = 600
 _WARM_SLICE = 0.04      # 每批最多算這麼久就把執行權還給畫面
 

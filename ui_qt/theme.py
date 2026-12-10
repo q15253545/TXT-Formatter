@@ -51,7 +51,7 @@ class Tokens:
     toggle_text: str
     toggle_text_inactive: str
     toggle_shadow: str
-    primary_bg: str       # 主要按鈕（選擇檔案、一鍵排版、匯出 TXT、套用格式…）
+    primary_bg: str       # 主要按鈕（開啟檔案、一鍵排版、匯出 TXT、套用格式…）
     primary_hover: str
     primary_text: str
     ad_mark_text: str     # 內容檢查「在本文標示顏色」：廣告
@@ -60,7 +60,7 @@ class Tokens:
 
 
 # 配色邏輯：每個主題只有三種跟互動有關的顏色角色——
-#   主要按鈕色 primary_*：選擇檔案、一鍵排版、匯出 TXT、套用格式的實心底色。
+#   主要按鈕色 primary_*：開啟檔案、一鍵排版、匯出 TXT、套用格式的實心底色。
 #   互動色 icon_hover：滑鼠移上去的文字、圖示、外框；鍵盤焦點框；開啟中按鈕的外框、
 #       文字與圖示（checked_border／checked_text 一律等於它）；目錄滑鼠移上去的字色。
 #       一定要跟 control_text 不同，移上去才看得出變化。

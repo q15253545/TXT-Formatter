@@ -6,6 +6,7 @@
 """
 
 import zipfile
+import zlib
 import xml.etree.ElementTree as ElementTree
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -52,7 +53,8 @@ def read_docx_text(path: str) -> str:
     try:
         with zipfile.ZipFile(path) as archive:
             data = archive.read("word/document.xml")
-    except zipfile.BadZipFile as error:
+    except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError) as error:
+        # 不是 zip、壓縮資料壞掉、不支援的壓縮法、檔案加了密碼；找不到檔、沒有權限（OSError）交給呼叫端
         raise DocxError("檔案已損壞，或不是真正的 Word 檔（.docx）。舊版的 .doc 請先用 Word 另存成 .docx。") from error
     except KeyError as error:
         raise DocxError("檔案裡找不到正文，可能不是 Word 文件。請用 Word 打開後另存成 .docx 再試。") from error

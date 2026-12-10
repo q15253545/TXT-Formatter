@@ -180,7 +180,6 @@ class WindowStateMixin:
             "mark_confidence": sorted(self.review_bar.mark_confidence()),
             # 取消預覽只暫停這本書：記住的是原本的開關
             "infer_volumes": (self._suspended_previews or (None, self._infer_volumes))[1],
-            "auto_apply_preview": self._auto_apply_preview,
             "merge_titles": (self._suspended_previews or (self._merge_titles, None))[0],
             "disabled_words": sorted(self.disabled_words),
             "special_levels": dict(self.special_levels),
@@ -245,11 +244,8 @@ class WindowStateMixin:
             self._pending_side_panel = state["side_panel"]
         self._infer_volumes = bool(state.get("infer_volumes"))
         self.chapter_panel.set_infer_volumes(self._infer_volumes)
-        self._auto_apply_preview = bool(state.get("auto_apply_preview"))
-        self.chapter_panel.set_auto_apply(self._auto_apply_preview)
         self._merge_titles = bool(state.get("merge_titles"))
         self.chapter_panel.set_merge_titles(self._merge_titles)
-        self._sync_auto_apply_available()
         if isinstance(state.get("disabled_words"), list):
             self.disabled_words = frozenset(str(word) for word in state["disabled_words"])
         if isinstance(state.get("special_levels"), dict):

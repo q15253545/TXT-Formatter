@@ -11,6 +11,7 @@
 
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from statistics import median
 
@@ -70,6 +71,31 @@ def _display_width(text: str) -> int:
         else:
             width += 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1
     return width
+
+
+# 開檔時只看前面這麼多行有字的行：整本是不是硬換行，前面幾千行就看得出來，不必整本量寬度
+HARD_WRAP_SAMPLE_LINES = 2000
+HARD_WRAP_MIN_LINES = 50
+
+
+def looks_hard_wrapped(lines) -> bool:
+    """整本是不是照固定寬度斷行（PDF 取出來的字、舊論壇的固定欄寬）：開檔後提示用「整理段落換行」。
+    夠長的行有四成以上擠在同一個寬度（差兩格以內：一行裡夾了半形字會差一點），而且那些行過半不是停在句尾。
+    正常的書一段一行，長短不一，不會擠在同一個寬度；詩、歌詞每行都短，不到最短寬度。"""
+    measured = []
+    for line in lines:
+        body = line.strip()
+        if not body or PROTECTED_LINE.match(body):
+            continue
+        measured.append((_display_width(body), bool(TERMINAL.search(body))))
+        if len(measured) >= HARD_WRAP_SAMPLE_LINES:
+            break
+    long_lines = [(width, terminal) for width, terminal in measured if 24 <= width <= 180]
+    if len(long_lines) < HARD_WRAP_MIN_LINES:
+        return False
+    common = Counter(width for width, _terminal in long_lines).most_common(1)[0][0]
+    cluster = [terminal for width, terminal in long_lines if abs(width - common) <= 2]
+    return len(cluster) >= len(measured) * 0.4 and sum(not terminal for terminal in cluster) * 2 >= len(cluster)
 
 
 def _physical_lines(text: str) -> list[PhysicalLine]:

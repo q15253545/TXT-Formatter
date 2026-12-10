@@ -9,8 +9,8 @@
 import re
 from functools import lru_cache
 
-# 檔名簡繁轉換的目標選項；「保留原文」不做任何轉換。
-SCRIPT_KEEP = "保留原文"
+# 檔名簡繁轉換的目標選項；「保留原樣」不做任何轉換（跟排版設定的下拉同一個說法）。
+SCRIPT_KEEP = "保留原樣"
 SCRIPT_TRAD = "繁體"
 SCRIPT_SIMP = "簡體"
 SCRIPT_CHOICES = (SCRIPT_TRAD, SCRIPT_SIMP, SCRIPT_KEEP)

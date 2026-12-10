@@ -32,14 +32,29 @@ def write_text_atomic(path: str, text: str, encoding: str = "utf-8"):
         raise
 
 
+# Windows 存的 Big5 其實是 cp950：多了「裏、恒、銹、碁、粧、嫺、墻」和一些框線字，標準 big5 解不開。
+# 不直接整個換成 cp950：兩者有 11 個符號對應不同（「／」「＼」「•」…），會改到現在讀得好好的書；
+# 所以先照 big5 讀，解不開才換 cp950。
+_WIDER_CODECS = {"big5": "cp950"}
+
+
 def read_text(path: str, encoding: str) -> str:
     """嚴格解碼；編碼不符時拋出 UnicodeError。"""
-    with open(path, "r", encoding=encoding, errors="strict") as source:
+    try:
+        with open(path, "r", encoding=encoding, errors="strict") as source:
+            return source.read()
+    except UnicodeError:
+        wider = _WIDER_CODECS.get(encoding.lower())
+        if wider is None:
+            raise
+    with open(path, "r", encoding=wider, errors="strict") as source:
         return source.read()
 
 
 def read_text_lossy(path: str, encoding: str) -> tuple[str, int]:
-    """容錯解碼，回傳（內容, 解不開而被替換掉的字元數）。"""
+    """容錯解碼，回傳（內容, 解不開而被替換掉的字元數）。走到這裡表示嚴格解碼（含 cp950）都失敗了：
+    Big5 直接用 cp950，少掉幾個字算幾個。"""
+    encoding = _WIDER_CODECS.get(encoding.lower(), encoding)
     with open(path, "r", encoding=encoding, errors="replace") as source:
         content = source.read()
     return content, content.count("�")

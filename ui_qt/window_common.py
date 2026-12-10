@@ -3,6 +3,7 @@
 
 import bisect
 import difflib
+import os
 import re
 import sys
 
@@ -24,15 +25,23 @@ AUTO_TOC_REFRESH_SECONDS = 0.15   # 重建目錄在這之內的書，打字停�
 
 DEFAULT_STRUCTURE_MODE = "自動判斷"
 
-# 能開的檔案：TXT，和 Word（.docx，只取文字）；存檔一律是 TXT
-OPENABLE_EXTENSIONS = (".txt", ".docx", ".epub")
-OPEN_FILE_FILTER = "文字檔 (*.txt *.docx *.epub);;所有檔案 (*)"
+# 能開的檔案：TXT，和只取文字的 Word（.docx）、EPUB、PDF；存檔一律是 TXT（或匯出 EPUB）
+OPENABLE_EXTENSIONS = (".txt", ".docx", ".epub", ".pdf")
+OPEN_FILE_FILTER = "文字檔 (*.txt *.docx *.epub *.pdf);;所有檔案 (*)"
+NOT_OPENABLE_MESSAGE = "請拖曳 TXT、Word（.docx）、EPUB 或 PDF 檔案。"
 WORD_ENCODING = "docx"        # detected_encoding 的值：Word 檔沒有文字編碼
 EPUB_ENCODING = "epub"        # EPUB 也一樣（裡面的 XHTML 自己宣告編碼）
+PDF_ENCODING = "pdf"          # PDF 也是（字是照字型對照表取出來的）
+_PACKAGED_ENCODINGS = {".docx": WORD_ENCODING, ".epub": EPUB_ENCODING, ".pdf": PDF_ENCODING}
 
 
 def openable(path: str) -> bool:
     return bool(path) and path.lower().endswith(OPENABLE_EXTENSIONS)
+
+
+def packaged_encoding(path: str) -> str | None:
+    """Word、EPUB、PDF 讀出來就是 Unicode，沒有文字編碼可偵測、可選：回傳代替編碼名稱的值；TXT 回傳 None。"""
+    return _PACKAGED_ENCODINGS.get(os.path.splitext(path)[1].lower())
 
 # 本文字級縮放：基準跟 theme.py 樣式表 * 規則的 font-size 一致。
 EDITOR_BASE_FONT_PX = 14
@@ -54,7 +63,7 @@ MARKER_GUIDE = [
 MIN_WINDOW_WIDTH = 680
 MIN_WINDOW_HEIGHT = 420       # 書籍資料收起時；展開時再加上它的高度（_update_minimum_height）
 # 章節管理的預覽開關：狀態列說明的結尾
-_PREVIEW_NOTE = "（預覽，在目錄上方按「套用到本文」才寫入）"
+_PREVIEW_NOTE = "（預覽：一鍵排版時一起寫進本文，也可以先在目錄上方按「套用到本文」）"
 
 
 class _LayoutWatcher(QObject):
@@ -94,7 +103,7 @@ WARM_WAITING_SLICE = 0.04
 # 拖動視窗時才不會一直來回切換。
 COMPACT_TOOLBAR_WIDTH = 880
 FULL_TOOLBAR_WIDTH = 940
-COMPACT_ARROW_WIDTH = 26     # 只顯示圖示時，選擇檔案、匯出 TXT 旁邊的箭頭寬度
+COMPACT_ARROW_WIDTH = 26     # 只顯示圖示時，開啟檔案、匯出 TXT 旁邊的箭頭寬度
 _NUMBER_WITHOUT_UNIT = re.compile(r"^第\s*(" + CN_NUM_FLOAT_PATTERN + r")[\s　]+\S")
 PENDING_LINE_MAP_LIMIT = 32     # 行號位移累積幾次就折成一張表（見 _push_line_map）
 MERGE_WARN_BYTES = 30_000_000   # 合併的檔合計超過這麼大先問（合成一份後排版、檢查都很慢）

@@ -57,10 +57,6 @@ class MetadataBar(QWidget):
         self.status_badge.setObjectName("badge")
         self.status_badge.hide()
         summary_layout.addWidget(self.status_badge)
-        self.encoding_badge = QLabel("")
-        self.encoding_badge.setObjectName("badge")
-        self.encoding_badge.hide()
-        summary_layout.addWidget(self.encoding_badge)
         # 說明（章節標記、本文字色、自動補齊卷、設定檔位置）
         self.help_button = IconButton("circle-help", "說明", size=16)
         summary_layout.addWidget(self.help_button)
@@ -227,10 +223,6 @@ class MetadataBar(QWidget):
             self.status_badge.style().unpolish(self.status_badge)
             self.status_badge.style().polish(self.status_badge)
 
-    def set_encoding_badge(self, text: str):
-        self.encoding_badge.setText(text)
-        self.encoding_badge.setVisible(bool(text))
-
     def book_title(self) -> str:
         return self.title_input.text().strip()
 
@@ -300,4 +292,3 @@ class MetadataBar(QWidget):
         self.set_filename(i18n.T("尚未開啟檔案"))
         self._filename_placeholder = True
         self.set_status_badge("")
-        self.set_encoding_badge("")

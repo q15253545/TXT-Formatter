@@ -38,9 +38,8 @@ _MARKER_TEXT = {"include": "[::]", "auto_work": "[::W]", "auto_title": "[::T]"}
 # 正文少於這麼多字（不含空白）的章當成「重貼標題」：只是標題又貼了一次，中間夾著作者的話
 DUPLICATE_BODY_LIMIT = 100
 # 比對正文用的句子：句末標點或換行切開，太短的句子（「嗯。」「好。」）到處都有，不算
-_SENTENCE_SPLIT = re.compile(r"[。！？!?…\n]+")
+_SENTENCE_ENDS = "。！？!?…"       # 句子在這些標點切開（_split_sentences）
 _SENTENCE_MIN = 10
-_SPACES = re.compile(r"\s+")
 SAME_RATIO = 0.9          # 較短那份有九成的句子在另一份裡：同一章的兩個版本
 PARTLY_RATIO = 0.3        # 三成以上：部分相同
 SIMILAR_LENGTH = 1.1      # 字數差一成以內算「差不多長」
@@ -116,8 +115,13 @@ def _text_sentences(text: str) -> frozenset:
 
 
 def _split_sentences(text: str) -> set:
-    text = _SPACES.sub("", text)
-    return {part for part in _SENTENCE_SPLIT.split(text) if len(part) >= _SENTENCE_MIN}
+    """去掉所有空白（含換行），在句末標點切開，留下夠長的句子。
+    整本書每一章都要切一次（開重複章節視窗時），所以用字串方法、不用正則：24 MB 的書正則要 0.16 秒，這樣 0.05 秒。"""
+    text = "".join(text.split())
+    for mark in _SENTENCE_ENDS[1:]:
+        if mark in text:
+            text = text.replace(mark, _SENTENCE_ENDS[0])
+    return {part for part in text.split(_SENTENCE_ENDS[0]) if len(part) >= _SENTENCE_MIN}
 
 
 def _relation(previous: dict, current: dict) -> str:
@@ -202,13 +206,18 @@ def find_similar_groups(lines, title_rows, adjacent_groups=()) -> list:
             continue
         chapters.append({"row": row, "end": end, "title": clean, "count": count,
                          "sentences": _text_sentences(text)})
+    # 絕大多數的句子整本只出現一次：先只記第一次出現在哪一章，第二次出現才開清單
+    # （每個句子都開一個清單的話，十幾萬個句子光建清單就要 0.1 秒）
+    first_seen: dict = {}
     where: dict = {}
     for position, chapter in enumerate(chapters):
         for sentence in chapter["sentences"]:
-            where.setdefault(sentence, []).append(position)
+            earlier = first_seen.setdefault(sentence, position)
+            if earlier != position:
+                where.setdefault(sentence, [earlier]).append(position)
     shared: dict = {}
     for positions in where.values():
-        if 1 < len(positions) <= COMMON_SENTENCE:
+        if len(positions) <= COMMON_SENTENCE:
             for first_index, first in enumerate(positions):
                 for second in positions[first_index + 1:]:
                     shared[(first, second)] = shared.get((first, second), 0) + 1

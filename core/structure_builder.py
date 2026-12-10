@@ -56,9 +56,16 @@ def _bare_numbered_title(text):
     return float(weak["number"]), weak["body"]
 
 
+# 標題最前面的 Markdown 標題記號（「# 第3章 進城」「## 第一卷」）：別的格式轉成 TXT 留下來的，不是書名或篇名
+_MARKDOWN_HEADING_MARK = re.compile(r"^\s*[#＃]{1,6}(?=\s|$)\s*")
+
+
 def format_custom_title(options: FormatOptions, extra_prefix: str, prefix_tag: str, num_val: float,
                          unit_tag: str, body_title: str, apply_format: bool, number_text=None) -> str:
+    """照排版設定重寫的標題。會走到這裡表示使用者要程式改寫標題（章節編號、編號間隔不是保留原樣）
+    或是在組檔名用的最新卷、最新章：標題前面的 Markdown 記號一起拿掉。"""
     num_style, sep_style = options.num_style, options.sep_style
+    extra_prefix = _MARKDOWN_HEADING_MARK.sub("", extra_prefix)
     # num_val == 0 同時被當成「這個標題沒有編號」的哨兵值（例如外傳、
     # 不帶編號的番外），所以不能單純放寬成 >= 0；只有原始文字確實寫著
     # 0／零時，才視為真正的第 0 章，避免「第0章 序幕」被輸出成「第章 序幕」。
@@ -872,6 +879,12 @@ def render_chapter_title(ctx: BuildContext, state: RenderState, apply_format, cu
     if len(dup_cands) > 1:
         chosen_raw, ch_body, chosen_raw_idx = max(dup_cands, key=lambda x: len(x[1]))
         state.idx = peek
+        # 緊接著重複的標題（「第二章 過河」連寫兩行）目錄上本來就只算一章；「自動合併標題」預覽時也要記成
+        # 會刪掉的行，不然「套用到本文」之後多的那一行還留在本文
+        if ctx.skip_duplicate_titles and not apply_format:
+            for _raw, _body, row in dup_cands:
+                if row != chosen_raw_idx and not ctx._protected_title(row):
+                    state.absorbed_titles[row] = chosen_raw_idx
         best_data = parse_lv2(chosen_raw)
         if best_data:
             arc, vol, ch_prefix, ch_num, ch_unit, ch_body = best_data

@@ -21,8 +21,6 @@ from core.ad_scan import (
 from core.chapter_update import (
     LONGER, MISSING, NEW, append_all, apply_update, dominant_script, plan_update, toc_entries,
 )
-from core.docx_reader import is_docx
-from core.epub_reader import is_epub
 from core.encoding import smart_detect_encoding, strip_invisible_chars
 from core.quote_check import PROBLEM_LABELS
 from core.script_convert import (
@@ -42,7 +40,7 @@ from .quote_check_dialog import QuoteCheckDialog
 from .script_convert_dialog import ScriptConvertDialog
 from .recognition_dialog import RecognitionDialog
 from .word_count_dialog import WordCountDialog
-from .window_common import AUTO_TOC_REFRESH_SECONDS, MARK_SCAN_DELAY_MS, OPEN_FILE_FILTER, prefer_foreground
+from .window_common import AUTO_TOC_REFRESH_SECONDS, MARK_SCAN_DELAY_MS, OPEN_FILE_FILTER, packaged_encoding, prefer_foreground
 
 # 標點校對預設不勾的檢查項目（只能列出、數量常很多）
 QUOTE_DEFAULT_OFF = frozenset({"masked"})
@@ -147,7 +145,7 @@ class ToolWindowsMixin:
             # 大檔：目錄在背景辨識，視窗先停用（舊結果的行號已經不對，不能讓人照著勾、套用），好了再重算
             dialog._tool_waiting = True
             dialog.setEnabled(False)
-            self._show_status("目錄更新中，好了就重新檢查")
+            self._show_status("目錄更新中，完成後重新檢查")
 
             def ready():
                 if not shiboken6.isValid(dialog) or dialog not in self._tool_dialogs.values():
@@ -166,7 +164,7 @@ class ToolWindowsMixin:
         回傳 True＝已經改成等一下再開。"""
         if not self._toc_behind():
             return False
-        self._show_status("目錄更新中，好了就開視窗")
+        self._show_status("目錄更新中，完成後開啟視窗")
         self._when_toc_current(reopen)
         return True
 
@@ -441,7 +439,7 @@ class ToolWindowsMixin:
             if self._mark_scan_running or self._mark_timer.isActive():
                 # 刪掉一筆、改了本文之後會重掃（大檔要零點幾秒）：這時按的記下來，掃好就跳，不用再按一次
                 self._mark_pending_step = forward
-                self._show_status("正在重新找要檢查的內容，找好就跳到" + ("下一筆" if forward else "上一筆"))
+                self._show_status("正在重新尋找要檢查的內容，完成後跳到" + ("下一筆" if forward else "上一筆"))
             else:
                 self._show_status("沒有要檢查的內容（逐筆檢查的篩選、非正文內容視窗勾的偵測類型都會影響）")
             return
@@ -896,7 +894,7 @@ class ToolWindowsMixin:
     def _load_update_source(self, path: str):
         """讀新檔、辨識章節（照目前的辨識設定）、跟本文比對：回傳（新檔的行, 目錄項目, 比對結果, 繁簡轉換）。"""
         content, _damaged, _encoding = self._read_document(
-            path, None if is_docx(path) or is_epub(path) else smart_detect_encoding(path))
+            path, packaged_encoding(path) or smart_detect_encoding(path))
         if content is None:
             return None
         content, _boms, _zero_width, _breaks = strip_invisible_chars(content)

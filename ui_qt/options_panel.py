@@ -9,8 +9,8 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QGridLayout, QLabel, QStyle, QStyleOptionComboBox, QVBoxLayout, QWidget,
 )
 
-from core.format_options import FormatOptions
-from core.paragraph_split import SPLIT_CHOICES, SPLIT_OFF
+from core.format_options import KEEP_ORIGINAL, FormatOptions
+from core.paragraph_split import SPLIT_CHOICES, SPLIT_HIGH, SPLIT_MEDIUM, SPLIT_OFF
 from core.text_format import QUOTE_KEEP, QUOTE_STYLES
 from . import i18n
 from .widgets import Divider, PanelScroll, ToggleSwitch, make_card_header
@@ -51,8 +51,10 @@ def indent_choice(options: FormatOptions) -> str:
     return "不縮排" if options.remove_indent else "保留原樣"
 
 
-NUM_STYLE_CHOICES = ["保留原文", "中文數字", "阿拉伯數字"]
-SEP_STYLE_CHOICES = ["保留原文", "半形空格", "全形空格", "冒號"]
+NUM_STYLE_CHOICES = [KEEP_ORIGINAL, "中文數字", "阿拉伯數字"]
+SEP_STYLE_CHOICES = [KEEP_ORIGINAL, "半形空格", "全形空格", "冒號"]
+# 以前存下來的選項名稱 → 現在的（第 109 輪改了用詞；設定檔裡存的是選項的字）
+LEGACY_CHOICES = {"保留原文": KEEP_ORIGINAL, "只拆高信心": SPLIT_HIGH, "拆高、中信心": SPLIT_MEDIUM}
 PUNCT_CHOICES = ["不轉換", "轉全形", "轉半形"]
 DIGIT_CHOICES = ["不轉換", "轉全形", "轉半形"]
 
@@ -72,9 +74,9 @@ def describe_options(options: FormatOptions) -> list:
         items.append(f"長段落：{options.long_paragraph}")
     if options.quote_style != QUOTE_KEEP:
         items.append(f"對話引號：{options.quote_style}")
-    if options.num_style != "保留原文":
+    if options.num_style != KEEP_ORIGINAL:
         items.append(f"章節編號：{options.num_style}")
-    if options.sep_style != "保留原文":
+    if options.sep_style != KEEP_ORIGINAL:
         items.append(f"編號間隔：{options.sep_style}")
     if options.normalize_punct:
         items.append("標點符號：轉全形")
@@ -128,43 +130,64 @@ class OptionsPanel(QWidget):
             self._checkboxes[field] = checkbox
             grid.addWidget(checkbox, index, 0)
         body.addLayout(grid)
-        body.addWidget(Divider())
 
-        combos = QGridLayout()
-        combos.setHorizontalSpacing(10)
-        combos.setVerticalSpacing(8)
-        combos.setColumnStretch(1, 1)
-        body.addLayout(combos)
+        # 照對象分三段，中間一條分隔線：段落（上面兩個開關也是）、標題、符號
+        combos = self._combo_grid(body)
 
         punct_default = "轉全形" if initial.normalize_punct else "轉半形" if initial.halfwidth_punct else "不轉換"
         digit_default = "轉全形" if initial.fullwidth_digits else "轉半形" if initial.halfwidth_digits else "不轉換"
         # 標籤最多四個字：標籤欄寬是最長的標籤，太長會把每個下拉都擠窄
         self.paragraph_combo = self._add_combo(combos, 0, "段落之間", list(PARAGRAPH_CHOICES),
                                                paragraph_choice(initial))
-        self.title_spacing_combo = self._add_combo(combos, 1, "標題前後", list(TITLE_SPACING_CHOICES),
-                                                   title_spacing_choice(initial))
-        self.indent_combo = self._add_combo(combos, 2, "段首縮排", list(INDENT_CHOICES), indent_choice(initial))
+        self.indent_combo = self._add_combo(combos, 1, "段首縮排", list(INDENT_CHOICES), indent_choice(initial))
         # 長段落：在引號外的句末拆開，分高、中信心（core/paragraph_split.py）
-        self.long_combo = self._add_combo(combos, 3, "長段落", list(SPLIT_CHOICES),
+        self.long_combo = self._add_combo(combos, 2, "長段落", list(SPLIT_CHOICES),
                                           initial.long_paragraph if initial.long_paragraph in SPLIT_CHOICES
                                           else SPLIT_OFF)
+
+        body.addWidget(Divider())
+        combos = self._combo_grid(body)
+        self.title_spacing_combo = self._add_combo(combos, 0, "標題前後", list(TITLE_SPACING_CHOICES),
+                                                   title_spacing_choice(initial))
+        # 章節編號、編號間隔有一個不是保留原樣，標題就照設定重寫，前面的 Markdown 記號（#）一起拿掉
+        self.num_style_combo = self._add_combo(combos, 1, "章節編號", NUM_STYLE_CHOICES, initial.num_style)
+        self.sep_style_combo = self._add_combo(combos, 2, "編號間隔", SEP_STYLE_CHOICES, initial.sep_style)
+
+        body.addWidget(Divider())
+        combos = self._combo_grid(body)
         # 對話引號：有方向的引號照原本的內外層對應，一行一行轉（core/text_format.convert_quotes）
-        self.quote_combo = self._add_combo(combos, 4, "對話引號", list(QUOTE_STYLES), initial.quote_style)
-        self.num_style_combo = self._add_combo(combos, 5, "章節編號", NUM_STYLE_CHOICES, initial.num_style)
-        self.sep_style_combo = self._add_combo(combos, 6, "編號間隔", SEP_STYLE_CHOICES, initial.sep_style)
-        self.punct_combo = self._add_combo(combos, 7, "標點符號", PUNCT_CHOICES, punct_default)
-        self.digit_combo = self._add_combo(combos, 8, "數字", DIGIT_CHOICES, digit_default)
+        self.quote_combo = self._add_combo(combos, 0, "對話引號", list(QUOTE_STYLES), initial.quote_style)
+        self.punct_combo = self._add_combo(combos, 1, "標點符號", PUNCT_CHOICES, punct_default)
+        self.digit_combo = self._add_combo(combos, 2, "數字", DIGIT_CHOICES, digit_default)
+        self._align_combo_labels()
 
         body.addStretch(1)
 
         # 這張卡片就是一鍵排版的設定：改了自動記住，排版由工具列的「一鍵排版」或目錄右鍵「套用格式」來做，
         # 卡片上不另外放套用、保存按鈕（兩組設定容易搞不清楚哪一組會生效）。
         root.addWidget(Divider())
-        self.usage_label = QLabel("一鍵排版、目錄右鍵「套用格式」都用這組設定，改了自動記住。")
+        self.usage_label = QLabel("用於一鍵排版和目錄右鍵的「套用格式」，變更會自動儲存。")
         self.usage_label.setObjectName("fileLabel")
         self.usage_label.setWordWrap(True)
         self.usage_label.setContentsMargins(16, 10, 16, 12)
         root.addWidget(self.usage_label)
+
+    def _combo_grid(self, body: QVBoxLayout) -> QGridLayout:
+        combos = QGridLayout()
+        combos.setHorizontalSpacing(10)
+        combos.setVerticalSpacing(8)
+        combos.setColumnStretch(1, 1)
+        body.addLayout(combos)
+        self._combo_grids = getattr(self, "_combo_grids", []) + [combos]
+        return combos
+
+    def _align_combo_labels(self):
+        """三段各是一個格線：標籤欄用同一個寬度，下拉才會上下對齊成一直線。"""
+        labels = [grid.itemAtPosition(row, 0).widget() for grid in self._combo_grids for row in range(grid.rowCount())
+                  if grid.itemAtPosition(row, 0) is not None]
+        width = max(label.sizeHint().width() for label in labels)
+        for label in labels:
+            label.setMinimumWidth(width)
 
     def _on_combo_activated(self, label_text: str, combo: QComboBox):
         self.choice_changed.emit(label_text, i18n.combo_value(combo))
@@ -254,8 +277,9 @@ class OptionsPanel(QWidget):
                                     ("sep_style", self.sep_style_combo, SEP_STYLE_CHOICES),
                                     ("punct", self.punct_combo, PUNCT_CHOICES),
                                     ("digit", self.digit_combo, DIGIT_CHOICES)):
-            if state.get(key) in choices:
-                i18n.set_combo_value(combo, state[key])
+            value = LEGACY_CHOICES.get(state.get(key), state.get(key))
+            if value in choices:
+                i18n.set_combo_value(combo, value)
 
     def set_options(self, options: FormatOptions):
         """照一組排版設定擺好開關與下拉（沒存過設定時的常用組合）。"""
