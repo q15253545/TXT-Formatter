@@ -66,7 +66,13 @@ def get_insert_suggestions(raw_lines, recognized_indices, insert_index):
     next_ch = next((record for record in chapters if record["index"] >= insert_index), None)
     same_group_prev = prev_ch
     if next_ch and prev_ch and next_ch["group"] != prev_ch["group"]:
-        same_group_prev = None
+        # 前後兩章不同卷：插入的位置在哪一卷就接哪一邊（卷的最後面接前一章，新的一卷開頭才從下一章算）
+        volume = next((record for record in reversed(records)
+                       if record["level"] == 1 and record["index"] < insert_index), None)
+        if volume is None or volume["group"] != prev_ch["group"]:
+            same_group_prev = None
+        else:
+            next_ch = None
     chapter_number = suggest_number(same_group_prev, next_ch)
     chapter_reference = (next_ch or same_group_prev or {}).get("reference", "第1章")
     suggestions["章"] = {"number": chapter_number, "reference": chapter_reference}

@@ -68,6 +68,7 @@ class SuspectsPage(QWidget):
             self._set_all_checked)
         setup_columns(self.table, {0: "contents", 1: "contents", 2: "contents"})
         self.table.itemChanged.connect(self._on_item_changed)
+        self.table.batchChecked.connect(self._update_status)
         self.table.itemSelectionChanged.connect(self._on_selected)
         enable_sorting(self.table)
         # 選到一列：下面顯示那一行加上前後文，比較好判斷是不是標題（跟掃描視窗一樣）
@@ -239,7 +240,8 @@ class SuspectsPage(QWidget):
             self._checked.add(index)
         else:
             self._checked.discard(index)
-        self._update_status()
+        if not self.table.batch_checking:       # 一次勾很多列：全部改完才更新一次（batchChecked）
+            self._update_status()
 
     def _on_selected(self):
         rows = self.table.selectionModel().selectedRows()

@@ -756,6 +756,10 @@ class RecognitionDialog(QDialog):
                  title_tail_allowed: str = DEFAULT_TITLE_TAIL_ALLOWED, title_tail_custom: str = "",
                  disabled_words=frozenset(), max_title_length: int = MAX_TITLE_LENGTH, special_levels=None):
         super().__init__(parent)
+        self._custom_count_timer = QTimer(self)
+        self._custom_count_timer.setSingleShot(True)
+        self._custom_count_timer.setInterval(120)
+        self._custom_count_timer.timeout.connect(self._update_custom_counts)
         self.setWindowTitle("辨識章節")
         self._plain = [dict(rule) for rule in rules if not managed_rule(rule)]
         self.combos = {2: [], 1: []}
@@ -906,7 +910,8 @@ class RecognitionDialog(QDialog):
         """標題長度、章名結尾改了：組合的收錄數照新的設定重算。"""
         for page in self.pages.values():
             page.show_current()
-        self._update_custom_counts()
+        # 自訂特殊標題的行數要掃整本：拉桿一格一格拖的時候不跟著算，停下來才算一次
+        self._custom_count_timer.start()
 
     # ------------------------------------------------------------------ 特殊標題
 

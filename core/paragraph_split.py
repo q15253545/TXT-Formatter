@@ -10,6 +10,7 @@
 - 不到 LOW_LENGTH 字不拆。
 """
 
+import bisect
 import math
 import re
 
@@ -89,10 +90,15 @@ def _choose(points, total: int) -> list:
     previous = 0
     for part in range(1, pieces):
         ideal = total * part / pieces
-        usable = [point for point in points if point - previous >= MIN_PIECE and total - point >= MIN_PIECE]
-        if not usable:
+        # points 照位置排好：用二分找可用的範圍和最靠近 ideal 的那個（每挑一個就整份重篩的話，
+        # 一行幾十萬字的檔要好幾秒）。一樣近的取前面那個。
+        low = bisect.bisect_left(points, previous + MIN_PIECE)
+        high = bisect.bisect_right(points, total - MIN_PIECE)
+        if low >= high:
             break
-        best = min(usable, key=lambda point: abs(point - ideal))
+        after = bisect.bisect_left(points, ideal, low, high)
+        nearest = [points[index] for index in (after - 1, after) if low <= index < high]
+        best = min(nearest, key=lambda point: abs(point - ideal))
         if best <= previous:
             continue
         chosen.append(best)

@@ -21,7 +21,7 @@ _LEAD_SEP = r"(?:[\.．、:：\-—]\s*)?"
 
 PRESET_RULES = [
     {"preset": "hash_number", "name": "井號數字", "example": "#1 標題、#12. 標題",
-     "pattern": rf"^[#＃](?![#＃])\s*{_NUMBER}\s*{_LEAD_SEP}{_TITLE}$"},
+     "pattern": rf"^[#＃](?![#＃])\s*{_NUMBER}(?![0-9０-９])\s*{_LEAD_SEP}{_TITLE}$"},
     {"preset": "dot_number", "name": "數字加點", "example": "1. 標題、12．標題",
      "pattern": rf"^{_NUMBER}\s*[\.．]\s*(?![0-9０-９]){_TITLE}$"},   # 3.14 是小數，不是章號
     {"preset": "comma_number", "name": "數字頓號", "example": "1、標題",

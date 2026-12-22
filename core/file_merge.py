@@ -87,6 +87,8 @@ def merge_texts(parts, title_from_name: bool) -> str:
         body = text.strip("\n")
         if title_from_name and not starts_with_heading(body):
             title = title_from_filename(name)
-            body = f"{title}\n{body}" if body else title
+            # 書名、簡介比較長的第一個檔，標題在開頭幾行之後：檔裡已經有這一行就不再補
+            if title not in {line.strip() for line in body.split("\n")}:
+                body = f"{title}\n{body}" if body else title
         chunks.append(body)
     return "\n\n".join(chunk for chunk in chunks if chunk)

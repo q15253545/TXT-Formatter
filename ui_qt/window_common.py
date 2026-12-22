@@ -116,10 +116,18 @@ _MARKER_REGEX = QRegularExpression(r"\s*\[::[XxWwTt]?\]\s*$")
 _HEADING_NUMBER_REGEX = re.compile(r"^第\s*" + CN_NUM_FLOAT_PATTERN + r"\s*[章回節节折幕卷集篇部]")
 
 
+_last_opcodes = (None, None)
+
+
 def _line_opcodes(old: list, new: list) -> list:
     """difflib 的 opcodes，但先跳過頭尾相同的行：打字、刪幾行廣告通常只動到中間一小段，
     整份十幾萬行交給 SequenceMatcher 要 0.15 秒，停下來存一步復原時會頓一下。
     autojunk 要開著（預設）：小說大量空行會讓比對退化成平方時間。"""
+    # 復原一步會比對同一組新舊內容兩次（放回游標、搬行號）：記住上一次的結果
+    global _last_opcodes
+    key = (len(old), len(new), hash(tuple(old)), hash(tuple(new)))
+    if _last_opcodes[0] == key:
+        return _last_opcodes[1]
     limit = min(len(old), len(new))
     start = 0
     while start < limit and old[start] == new[start]:
@@ -133,6 +141,7 @@ def _line_opcodes(old: list, new: list) -> list:
     opcodes += [(tag, a + start, b + start, c + start, d + start) for tag, a, b, c, d in middle]
     if end_old < len(old):
         opcodes.append(("equal", end_old, len(old), end_new, len(new)))
+    _last_opcodes = (key, opcodes)
     return opcodes
 
 

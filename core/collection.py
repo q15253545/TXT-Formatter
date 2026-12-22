@@ -43,6 +43,8 @@ def analyze_collection_structure(lines, mode="自動判斷"):
     combined = {}
     work_counts = Counter()
     for index, raw_line in enumerate(lines):
+        if "第" not in raw_line:          # 合集表頭一定有「第N卷」：整本每一行都會問，沒有「第」的不用再看
+            continue
         text, marker = strip_persistent_title_marker(raw_line.strip())
         if marker == "exclude" or not text:
             continue
@@ -75,31 +77,32 @@ def analyze_collection_structure(lines, mode="自動判斷"):
     # 作品名必須有 [::] 明確標記、已出現於完整合集表頭，
     # 或位於第一卷／集前。不再把第二卷前的任意正文當作書名。
     work_lines = {}
-    for index, raw_line in enumerate(lines):
-        text, marker = strip_persistent_title_marker(raw_line.strip())
+    # 作品名稱的下一行（中間可以隔空行）一定是「第N卷」：只看有「第」的行的上一行，不必每一行都當成作品名稱試一次
+    previous = None
+    for peek, next_line in enumerate(lines):
+        if not next_line or next_line.isspace():
+            continue
+        index, previous = previous, peek
+        if index is None or "第" not in next_line:
+            continue
+        next_text, next_marker = strip_persistent_title_marker(next_line.strip())
+        volume_data = parse_lv1(next_text)
+        if next_marker == "exclude" or not volume_data or volume_data[2] <= 0:
+            continue
+        # 各章重複的「第一卷…第04章」不是新作品起點。
+        if parse_mixed_volume_chapter_header(next_text) or COLLECTION_COMBINED_REGEX.match(next_text):
+            continue
+        text, marker = strip_persistent_title_marker(lines[index].strip())
         if marker == "exclude" or not plausible_work_name(text):
             continue
         if marker != "include" and (parse_lv1(text) or parse_lv2(text) or parse_special(text)):
             continue
-        peek = index + 1
-        while peek < len(lines) and not lines[peek].strip():
-            peek += 1
-        if peek >= len(lines):
-            continue
-        next_text, next_marker = strip_persistent_title_marker(lines[peek].strip())
-        # 各章重複的「第一卷…第04章」不是新作品起點。
-        if parse_mixed_volume_chapter_header(next_text):
-            continue
-        if COLLECTION_COMBINED_REGEX.match(next_text):
-            continue
-        volume_data = parse_lv1(next_text)
-        if next_marker != "exclude" and volume_data and volume_data[2] > 0:
-            is_explicit = marker in {"include", "auto_work"}
-            is_known = text in combined_work_names
-            bracketed = ((text.startswith("《") and text.endswith("》"))
-                         or (text.startswith("【") and text.endswith("】")))
-            if is_explicit or is_known or bracketed or mode == "多作品合集":
-                work_lines[index] = text
+        is_explicit = marker in {"include", "auto_work"}
+        is_known = text in combined_work_names
+        bracketed = ((text.startswith("《") and text.endswith("》"))
+                     or (text.startswith("【") and text.endswith("】")))
+        if is_explicit or is_known or bracketed or mode == "多作品合集":
+            work_lines[index] = text
 
     repeated_works = {work for work, count in work_counts.items() if count >= 3}
     explicit_works = {

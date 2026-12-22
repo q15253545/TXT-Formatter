@@ -269,10 +269,16 @@ def apply_keep_choices(lines, choices) -> list:
     result = list(lines)
     replace = {}
     delete = set()
+    # 同一章可能同時在相鄰重複和內容重複兩組裡：有一組說要留就留，不然兩組各刪一邊，每一份都被刪掉
+    wanted = {row for group, keep in choices if any(keep) and not all(keep)
+              for row, kept in zip(group["rows"], keep) if kept}
     for group, keep in choices:
         if all(keep) or not any(keep):
             continue
         rows = group["rows"]
+        keep = [kept or row in wanted for row, kept in zip(rows, keep)]
+        if all(keep):
+            continue
         if any(count < DUPLICATE_BODY_LIMIT for count in group["counts"]):
             dropped = {row for row, kept in zip(rows, keep) if not kept}
             if rows[0] in dropped:

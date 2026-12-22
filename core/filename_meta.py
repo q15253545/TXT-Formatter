@@ -5,7 +5,11 @@ import re
 
 from core.cn_numerals import chinese_to_arabic
 
-_FILENAME_UNSAFE_REGEX = re.compile(r'[\\/:*?"<>|]')
+_FILENAME_UNSAFE_REGEX = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
+
+
+# 檔名裡的缺章註記：「缺3-12、15」「缺第2卷3-5等25章」
+_MISSING_NOTE = re.compile(r"[、,，]?\s*缺\s*(?=[第\d])[第卷部篇集季\d\s\-–~～、,，]*\d(?:\s*等\s*\d+\s*章)?")
 
 
 def extract_filename_metadata(filename):
@@ -38,8 +42,11 @@ def extract_filename_metadata(filename):
     if not title:
         cleaned = re.sub(r"\[[^\]]*\]|【[^】]*】|《[^》]*》", " ", base)
         cleaned = re.split(r"作者\s*[：:]", cleaned, maxsplit=1)[0]
-        cleaned = re.sub(r"\b\d+\s*[-~～—至]\s*\d+\s*(?:章|回)?", " ", cleaned)
+        cleaned = _MISSING_NOTE.sub(" ", cleaned)
+        # 不用 \b：中文字後面直接接數字（「山路1-90」）不算單字邊界
+        cleaned = re.sub(r"第?\s*(?<![0-9０-９])\d+\s*[-~～—至]\s*\d+\s*(?:章|回)?", " ", cleaned)
         cleaned = re.sub(r"(?:未\s*完[結结]|已\s*完[結结]|完[結结]|完本|連載中|连载中|連載|连载)", " ", cleaned)
+        cleaned = re.sub(r"[（(][\s、,，+]*[)）]", " ", cleaned)        # 拿掉狀態之後剩下的空括號
         title = re.sub(r"\s+", " ", cleaned).strip(" _-◎，,")
     return title, author, status
 
@@ -47,11 +54,17 @@ def extract_filename_metadata(filename):
 # 匯出檔名格式：{變數} 換成書籍資料；[ ] 括起來的是可省略的段落，裡面的變數有一個沒有值就整段不寫
 # （例如沒有卷，「[第{volume}卷]」就不出現）。連載中（含未指定）與已完結各用一個格式。
 FILENAME_VARIABLES = (("title", "書名"), ("author", "作者"), ("volume", "最新卷"), ("chapter", "最新章"),
-                      ("extra", "番外"), ("extra_count", "番外章數"), ("volume_count", "卷數"),
+                      ("missing", "缺章"), ("extra", "番外"), ("extra_count", "番外章數"), ("volume_count", "卷數"),
                       ("status", "連載狀態"))
 # 整段【更新至…】也包在 [ ] 裡：目錄還沒有章節時不會寫出「【更新至第章】」
-DEFAULT_ONGOING_TEMPLATE = "《{title}》[【更新至[第{volume}卷]第{chapter}章[+{extra}]】]作者：{author}"
-DEFAULT_COMPLETED_TEMPLATE = "《{title}》（完結[+{extra}]）作者：{author}"
+DEFAULT_ONGOING_TEMPLATE = "《{title}》[【更新至[第{volume}卷]第{chapter}章[（缺{missing}）][+{extra}]】]作者：{author}"
+DEFAULT_COMPLETED_TEMPLATE = "《{title}》（完結[、缺{missing}][+{extra}]）作者：{author}"
+# 加缺章變數之前的預設：設定檔裡存的還是這個（使用者沒改過）就換成新的預設
+LEGACY_DEFAULT_TEMPLATES = {
+    "《{title}》[【更新至[第{volume}卷]第{chapter}章[+{extra}]】]作者：{author}": DEFAULT_ONGOING_TEMPLATE,
+    "《{title}》（完結[+{extra}]）作者：{author}": DEFAULT_COMPLETED_TEMPLATE,
+}
+MISSING_MAX_SEGMENTS = 3
 
 _NUMBER_REGEX = re.compile(r"[0-9０-９]+(?:[.．][0-9０-９]+)?|[零〇一二兩两三四五六七八九十百千万萬億亿兆]+")
 _TEMPLATE_TOKEN = re.compile(r"\{([A-Za-z_]+)\}|\[|\]")
@@ -69,13 +82,27 @@ def filename_number(text: str) -> str:
     return re.sub(r"[卷部篇集季章回節节折幕]$", "", re.sub(r"^第", "", text)).strip()
 
 
-def filename_fields(title, author, status, last_vol, last_ch, extra_count=0, volume_count=0) -> dict:
+def missing_text(groups) -> str:
+    """檔名裡的缺章：groups 是 [(卷的寫法, [(起, 迄), …])]，照本文順序；卷的寫法是空字串就只寫章號
+    （章號全書不重複）。「3-12、15」「第2卷3-5、第3卷8」；超過 MISSING_MAX_SEGMENTS 段只寫第一段：「3-12等25章」。"""
+    segments, total = [], 0
+    for volume, ranges in groups:
+        for index, (first, last) in enumerate(ranges):
+            total += last - first + 1
+            segments.append((volume if index == 0 else "") + (str(first) if first == last else f"{first}-{last}"))
+    if len(segments) > MISSING_MAX_SEGMENTS:
+        return f"{segments[0]}等{total}章"
+    return "、".join(segments)
+
+
+def filename_fields(title, author, status, last_vol, last_ch, extra_count=0, volume_count=0, missing="") -> dict:
     """檔名變數的值；沒有值的是空字串（數量是 0 也算沒有值）。"""
     return {
         "title": (title or "").strip(),
         "author": (author or "").strip(),
         "volume": filename_number(last_vol),
         "chapter": filename_number(last_ch),
+        "missing": missing or "",
         "extra": "番外" if extra_count else "",
         "extra_count": str(extra_count) if extra_count else "",
         "volume_count": str(volume_count) if volume_count else "",

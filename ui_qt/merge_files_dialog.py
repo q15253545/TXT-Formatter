@@ -40,6 +40,7 @@ class MergeFilesDialog(QDialog):
         order_row.addStretch(1)
         root.addLayout(order_row)
 
+        self._stat_cache: dict = {}
         self.status_label = QLabel("")
         self.status_label.setObjectName("fileLabel")
         self.status_label.setWordWrap(True)
@@ -70,6 +71,13 @@ class MergeFilesDialog(QDialog):
         footer.addWidget(buttons)
         self._refresh(0)
 
+    def _stats(self, path, text) -> tuple:
+        """（字數, 第一行, 開頭有沒有章節標題）：每個檔只算一次，上移、下移不用整批重數。"""
+        key = (path, id(text))
+        if key not in self._stat_cache:
+            self._stat_cache[key] = (char_count(text), first_line(text)[:40], starts_with_heading(text))
+        return self._stat_cache[key]
+
     def _refresh(self, selected: int):
         self.table.setRowCount(len(self._parts))
         without_title = 0
@@ -79,11 +87,11 @@ class MergeFilesDialog(QDialog):
             order.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.table.setItem(row, 0, order)
             self.table.setItem(row, 1, make_item(name, row))
-            count = make_item(f"{char_count(text):,}", row)
+            count = make_item(f"{self._stats(path, text)[0]:,}", row)
             count.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.table.setItem(row, 2, count)
-            self.table.setItem(row, 3, make_item(first_line(text)[:40], row))
-            if not starts_with_heading(text):
+            self.table.setItem(row, 3, make_item(self._stats(path, text)[1], row))
+            if not self._stats(path, text)[2]:
                 without_title += 1
         text = f"共 {len(self._parts)} 個檔案"
         if without_title:

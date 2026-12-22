@@ -90,7 +90,8 @@ COMBO_LV2_NUM_REGEX = re.compile(
 SUBTITLE_NUMBER_PATTERN = r"(?:[0-9０-９]+|[一二兩两三四五六七八九十百千萬万億亿兆〇零]+)"
 WEAK_HASH_TITLE_REGEX = re.compile(
     r"^\s*[#＃]\s*(" + SUBTITLE_NUMBER_PATTERN +
-    r")\s*(?:[\.．,，、:：\-—]+\s*)?(.+?)\s*$"
+    # 號碼後面不能還是數字：只有「#12」時，號碼不會退一位變成第 1 章、章名「2」
+    r")(?![0-9０-９])\s*(?:[\.．,，、:：\-—]+\s*)?(.+?)\s*$"
 )
 WEAK_BRACKET_TITLE_REGEX = re.compile(
     r"^\s*[\(（\[]\s*(" + SUBTITLE_NUMBER_PATTERN +
@@ -213,6 +214,38 @@ def chapter_range_end(text):
     return int(end) if _valid_range(start, end) else None
 
 
+# 標題樣式的開頭有好幾段都吃得下空白（外框、篇名、分隔）：一行開頭是括號或「-」再接一長串空白時會反覆回溯，
+# 一千個空白就要一秒多。真正的標題連對齊用的空白也不會這麼長，超過就不比。
+HEADING_MAX_LENGTH = 300
+_FRAMES = {"【": "】", "[": "]", "(": ")"}
+
+
+def _unframe(line: str) -> str:
+    """「【第3章 山路】」整行包在一對括號裡：拿掉外框再比。標題樣式只吃開頭那個括號，
+    不拿掉的話結尾的括號會留在章名裡（「第三章 山路】」）。裡面還有同一種括號的（「【第3章】山路【上】」）不動。"""
+    text = line.strip()
+    close = _FRAMES.get(text[:1])
+    if close and len(text) > 2 and text.endswith(close) and text.count(text[0]) == 1 and text.count(close) == 1:
+        return text[1:-1]
+    return line
+
+
+def _framed(parse):
+    """整行包在一對括號裡的標題：照原樣認得出來才拿掉外框重比一次（章名不帶結尾的括號）。
+    先拿掉再比的話，「【一、山路】」這種括號訊息會被當成弱格式的標題，多出目錄項。"""
+    def parse_line(line):
+        if len(line) > HEADING_MAX_LENGTH:
+            return None
+        result = parse(line)
+        if result is not None:
+            inner = _unframe(line)
+            if inner is not line:
+                result = parse(inner) or result
+        return result
+    return parse_line
+
+
+@_framed
 def parse_lv2(line):
     # 自動辨識只收正規格式（第N章／回／節…、番外）；英文 Chapter N 是辨識章節的常用寫法。
     # COMBO_LV2_NUM_REGEX 給連續編號、保留標題間隔這些「已經確定是標題」之後的處理使用。
@@ -220,8 +253,9 @@ def parse_lv2(line):
         line = _LEADING_DOT.sub(lambda match: match.group(1), line)
     if "o" in line or "O" in line:
         line = _OCR_ZERO.sub(lambda match: match.group(1) + match.group(2).replace("o", "0").replace("O", "0"), line)
+    # 樣式裡一定要有「第」／「番外」這幾個字：行裡沒有就不用比（正文絕大多數的行都沒有，開檔快很多）
     for regex, prefix in ((COMBO_LV2_REGEX, "第"), (COMBO_LV2_EXTRA_REGEX, "番外")):
-        match = regex.match(line)
+        match = regex.match(line) if prefix in line else None
         if match:
             fields = match.groupdict(default="")
             if fields["arc"] and prefix == "第":
@@ -246,7 +280,15 @@ def parse_lv2(line):
 _CHAPTER_IN_ARC = re.compile(r"第\s*" + CN_NUM_PATTERN + r"\s*[章回節节折幕]")
 
 
+_VOLUME_HINT = re.compile("[部卷篇集季外章]")
+assert all(any(char in _VOLUME_HINT.pattern for char in name) for name in ("外傳", "外传", "終章", "终章") + NAMED_VOLUMES)
+
+
+@_framed
 def parse_lv1(line):
+    # 卷的樣式一定有這幾個字的其中一個（第N卷、卷N、外傳、終章、後記卷…）：沒有就不用比
+    if not _VOLUME_HINT.search(line):
+        return None
     m = LV1_A_REGEX.match(line)
     if m and m.group("arc") and _CHAPTER_IN_ARC.search(m.group("arc")):
         return None
@@ -535,7 +577,13 @@ def heading_number(text: str):
     return int(parsed[3]) if float(parsed[3]).is_integer() else None
 
 
+_SPECIAL_HINT = re.compile("[言介序楔引記记尾間间]")     # 每個特殊標題的字至少有其中一個
+
+
+@_framed
 def parse_special(line):
+    if not _SPECIAL_HINT.search(line):
+        return None
     m = COMBO_SPECIAL_REGEX.match(line)
     if m:
         fields = m.groupdict(default="")
@@ -658,8 +706,9 @@ def resolve_chapter_number(number, number_text, previous):
 
 def original_number_text(text, unit):
     """取出標題中該單位對應的原始編號文字，供保留原本的數字系統。"""
+    # 「第38-40章」「第3、4章」：兩個號碼連同中間的符號一起回傳
     match = re.search(r"(?:第|番外)\s*(" + CN_NUM_FLOAT_PATTERN + r"(?:\s*" + RANGE_SEP + r"\s*" + CN_NUM_PATTERN
-                      + r")?)\s*" + re.escape(unit), text)
+                      + r"|\s*[、，,]\s*[0-9０-９]{1,4})?)\s*" + re.escape(unit), text)
     if match:
         return match.group(1)
     weak = parse_weak_numbered_title(text)

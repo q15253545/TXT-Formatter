@@ -74,7 +74,7 @@ def _drop_page_numbers(page_lines: list) -> list:
     for edge in (0, -1):
         numbered = sum(1 for page in page_lines if page and _PAGE_NUMBER.fullmatch(page[edge]))
         if _enough_pages(numbered, len(page_lines)):
-            page_lines = [page[1:] if edge == 0 else page[:-1]
+            page_lines = [(page[1:] if edge == 0 else page[:-1])
                           if page and _PAGE_NUMBER.fullmatch(page[edge]) else page
                           for page in page_lines]
     return page_lines

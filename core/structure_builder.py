@@ -15,6 +15,7 @@ result.tree 畫進真正的目錄元件——這些都牽涉具體的 UI／文�
 不屬於「辨識」本身。
 """
 
+import json
 import re
 from dataclasses import dataclass, field, replace
 
@@ -38,7 +39,7 @@ from .reflow import collapse_inline_spaces, reflow_lines
 from .user_rules import match_user_chapter_rule
 
 
-_RANGE_TEXT = re.compile(r"(" + CN_NUM_PATTERN + r")\s*(" + RANGE_SEP + r")\s*(" + CN_NUM_PATTERN + r")")
+_RANGE_TEXT = re.compile(r"(" + CN_NUM_PATTERN + r")\s*(" + RANGE_SEP + r"|[、，,])\s*(" + CN_NUM_PATTERN + r")")
 _BARE_NUMBER = re.compile(r"^[#＃]?\s*([0-9０-９]{1,6}|[零〇一二兩两三四五六七八九十百千]{1,8})\s*[.．、:：]?$")
 
 
@@ -80,7 +81,7 @@ def format_custom_title(options: FormatOptions, extra_prefix: str, prefix_tag: s
             final_num = str(num_val)
         else:
             num_int = int(num_val)
-            # 「第38-40章」：範圍的兩端一起換寫法，連接符號照原文
+            # 「第38-40章」「第3、4章」：兩個號碼一起換寫法，連接符號照原文
             span = _RANGE_TEXT.fullmatch(str(number_text or "").strip())
             if span and num_style in ("中文數字", "阿拉伯數字"):
                 convert = arabic_to_chinese if num_style == "中文數字" else str
@@ -152,6 +153,22 @@ def _same_number_named_line(heading_line, candidate, invalid_tail_regex) -> str:
     return strip_title_body(named[5]).rstrip("。．.").strip()
 
 
+_MESSAGE_BRACKETS = {"【": "】", "〔": "〕", "[": "]", "［": "］"}
+
+
+def _starts_bracket_run(raw_lines, row, total) -> bool:
+    """這一行整行包在括號裡，下一行也用同一種括號開頭：是一串系統訊息（「【傳送中……】」「【警告！…】」）
+    的第一行，不是章名。單獨一行的「【山路】」照樣可以當章名。"""
+    line = raw_lines[row].strip()
+    close = _MESSAGE_BRACKETS.get(line[:1])
+    if close is None or not line.endswith(close):
+        return False
+    peek = row + 1
+    while peek < total and not raw_lines[peek].strip():
+        peek += 1
+    return peek < total and raw_lines[peek].strip().startswith(line[0])
+
+
 def find_merge_subtitle(raw_lines, start_index, total, invalid_tail_regex):
     """尋找獨立章號後的拆行章名，回傳清理後章名與其原始行號。"""
     from .reflow import PARAGRAPH_INDENT, DIALOGUE_OR_SENTENCE_REGEX
@@ -179,9 +196,16 @@ def find_merge_subtitle(raw_lines, start_index, total, invalid_tail_regex):
         return "", None
     if not cleaned:
         return "", None
+    if not has_number_prefix and _starts_bracket_run(raw_lines, peek, total):
+        return "", None
     # 帶有對話引號或句末標點的行幾乎必定是正文；標題極少長這樣。
     if not has_number_prefix and DIALOGUE_OR_SENTENCE_REGEX.search(candidate):
         return "", None
+    # 「1998 年，山路還沒有修好。」：數字後面只隔空白、後面是一整句的是正文，不是「1998」號的章名
+    if has_number_prefix and DIALOGUE_OR_SENTENCE_REGEX.search(cleaned):
+        weak = parse_weak_numbered_title(candidate)
+        if weak and weak["style_key"] == "一般:空格":
+            return "", None
     # A repost header ("author  2016-02-08 05:31:58 report views: 1200") or an author / word-count /
     # publish line right under a bare heading is not its chapter name.
     # Author chatter asking for tips / votes ("please tip", "monthly votes") isn't a chapter name either.
@@ -901,7 +925,9 @@ def render_chapter_title(ctx: BuildContext, state: RenderState, apply_format, cu
     if ctx.skip_duplicate_titles and not apply_format and ch_num:
         duplicate = _find_duplicate_heading(ctx, state.idx, (arc, vol, ch_prefix, ch_num, ch_unit), ch_body,
                                             chosen_raw)
-        if duplicate is not None:
+        # 這一行只有章號、後面那一行才有章名：刪掉後面的會把章名丟掉，兩行都留著
+        if duplicate is not None and (ch_body or not strip_title_body(
+                (parse_lv2(strip_persistent_title_marker(ctx.raw_lines[duplicate].strip())[0]) or ('',) * 6)[5])):
             state.absorbed_titles[duplicate] = chosen_raw_idx
     if ch_num and ch_prefix == '第':
         ch_num = resolve_chapter_number(ch_num, original_number_text(chosen_raw, ch_unit), state.last_chapter_number)
@@ -956,6 +982,8 @@ def render_special_title(ctx: BuildContext, state: RenderState, apply_format, m_
         extra_prefix += vol.strip() + ' '
     if apply_format and not state.opts.keep_separator:
         title = ctx.format_custom_title(extra_prefix, '', 0.0, spec_tag, spec_body, apply_format)
+    elif apply_format and title_raw_idx == state.idx and parse_special(line_str) == m_spec:
+        title = line_str.strip()        # 保留原樣：整行照原文（外框、冒號都留著），跟章、卷一樣
     else:
         title = f'{extra_prefix}{spec_tag} {spec_body}'.strip()
     if state.collection_active and state.current_work_node:
@@ -1302,6 +1330,61 @@ def _build_with_reflow(ctx: BuildContext, write_text: bool) -> StructureResult:
     return result
 
 
+# 「一定是正文」的行：沒有章節標記，卷章同行、辨識章節的組合、卷／章／特殊標題、結尾行全部對不上。
+# 這個判斷只看這一行的字和辨識設定，跟它在第幾行、前後文、開了哪些預覽都無關，所以記下來：
+# 同一本書每次重建目錄（改字、開關預覽、套用、重新掃描）絕大多數的行都不用再判斷一次。
+# 設定一變（_plain_key）就整組換新；集合一律換新的、不就地清空，背景辨識的那一輪手上還拿著舊的。
+_PLAIN_LIMIT = 1_500_000
+_plain_state = (None, set(), set())            # （設定, 正文行, 空白行）
+
+
+def _plain_key(ctx: BuildContext):
+    check = ctx.invalid_tail_regex
+    tail = getattr(check, "tail_regex", check)
+    return (json.dumps(ctx.user_chapter_rules, ensure_ascii=False, sort_keys=True, default=str),
+            getattr(tail, "pattern", None), title_length_limit(check), _split_short_volumes(ctx),
+            tuple(sorted(ctx.special_levels.items())))
+
+
+def _plain_lines(ctx: BuildContext):
+    global _plain_state
+    key = _plain_key(ctx)
+    if _plain_state[0] != key or len(_plain_state[1]) > _PLAIN_LIMIT:
+        _plain_state = (key, set(), set())
+    return _plain_state[1], _plain_state[2]
+
+
+def clear_plain_lines():
+    """換檔、關檔：上一本書的行不用留著。"""
+    global _plain_state
+    _plain_state = (None, set(), set())
+
+
+def _render_body(ctx: BuildContext, state: RenderState, opts, apply_format: bool, raw_line: str):
+    """正文行照排版選項寫出去（不排版就照原樣）。"""
+    if not apply_format:
+        state.processed_render_lines.append(raw_line)
+        return
+    body = ctx.format_punctuation_and_dialogue(raw_line)
+    if opts.remove_extra_spaces:
+        # 段尾（半形／全形）空白全部刪掉；段落中間兩個中文字之間的空白
+        # 直接刪掉，中英數之間收斂成一個半形空格（collapse_inline_spaces）。
+        # 段首縮排不算「多餘」空格，要留著——要不要縮排交給「增加縮排」
+        # ／「去除縮排」決定，不能因為勾了這項就把縮排也一併吃掉。
+        content = body.strip()
+        indent = body[:len(body) - len(body.lstrip())]
+        body = indent + collapse_inline_spaces(content) if content else ''
+    elif opts.auto_indent or opts.remove_indent:
+        body = body.lstrip()
+    if opts.auto_indent:
+        body = ('    ' if opts.halfwidth_indent else '　　') + body.lstrip()
+    elif opts.remove_indent:
+        body = body.lstrip()
+    state.processed_render_lines.append(body)
+    if opts.add_paragraph_empty:
+        state.processed_render_lines.append('')
+
+
 def build_document_structure(ctx: BuildContext, apply_format: bool = False,
                               write_text: bool = True) -> StructureResult:
     """協調辨識與輸出；各類標題由獨立處理函式更新 RenderState。
@@ -1343,14 +1426,32 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
     state.current_work_node, state.current_work_name = ('', '')
     state.processed_render_lines = []
     state.invalid_tail_regex = ctx.invalid_tail_regex
+    plain_body, plain_blank = _plain_lines(ctx)
+    # 使用者或合集分析點名的行（指定層級、排版時記下的標題、合集的作品與表頭）不走捷徑
+    named_rows = (set(ctx.auto_titles) | set(ctx.force_lv1_chapters) | set(ctx.force_lv2_chapters)
+                  | set(state.collection_combined) | set(state.collection_work_lines))
+    raw_lines = ctx.raw_lines
+    drop_blank = apply_format and opts.remove_extra_empty
     while state.idx < state.total:
         title_raw_idx = state.idx
-        raw_line = ctx.raw_lines[state.idx]
+        raw_line = raw_lines[title_raw_idx]
+        named = title_raw_idx in named_rows
+        if not named:
+            if raw_line in plain_body:
+                _render_body(ctx, state, opts, apply_format, raw_line)
+                state.idx += 1
+                continue
+            if raw_line in plain_blank:
+                if not drop_blank:
+                    state.processed_render_lines.append('')
+                state.idx += 1
+                continue
         line_str, persistent_marker = strip_persistent_title_marker(raw_line.strip())
         manual_marked = persistent_marker == 'include' and bool(line_str)
         excluded_marked = persistent_marker == 'exclude'
-        mixed_data = (None if excluded_marked
-                      else parse_mixed_volume_chapter_header(line_str, _split_short_volumes(ctx)))
+        mixed_parsed = (None if excluded_marked
+                        else parse_mixed_volume_chapter_header(line_str, _split_short_volumes(ctx)))
+        mixed_data = mixed_parsed
         collection_record = state.collection_combined.get(state.idx) if not excluded_marked else None
         collection_work_name = state.collection_work_lines.get(state.idx) if not excluded_marked else None
         custom_title = None if excluded_marked else ctx.match_custom_title(line_str)
@@ -1363,7 +1464,7 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
         if mixed_data is not None and not (manual_marked or custom_title or stored_title) \
                 and not _mixed_header_allowed(ctx, mixed_data, state.invalid_tail_regex):
             mixed_data = None
-        auto_title = is_valid_auto_title(line_str, state.invalid_tail_regex)
+        valid_auto = auto_title = is_valid_auto_title(line_str, state.invalid_tail_regex)
         if auto_title and _repeats_previous_heading(ctx, state.idx, line_str, state.invalid_tail_regex):
             auto_title = False
         if not auto_title and mixed_data is None and _period_title_fits(state, line_str):
@@ -1392,15 +1493,15 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
                 and not _chapter_with_end_note(line_str):
             is_title = False
         if not line_str:
-            if apply_format:
-                if not opts.remove_extra_empty:
-                    state.processed_render_lines.append('')
-            else:
+            if not drop_blank:
                 state.processed_render_lines.append('')
+            if not (persistent_marker or named):
+                plain_blank.add(raw_line)
             state.idx += 1
             continue
         if apply_format and opts.remove_indent:
             line_str = line_str.lstrip()
+        no_heading_parsed = False
         if is_title:
             if state.collection_active and collection_work_name:
                 state.current_work_name = collection_work_name
@@ -1427,6 +1528,7 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
             m_spec = parse_special(line_str)
             m_lv1 = parse_lv1(line_str)
             m_lv2 = parse_lv2(line_str)
+            no_heading_parsed = m_spec is None and m_lv1 is None and m_lv2 is None and not special_level
             is_lv1 = False
             is_lv2 = False
             if title_raw_idx in ctx.force_lv1_chapters:
@@ -1463,28 +1565,12 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
             if m_spec:
                 render_special_title(ctx, state, apply_format, m_spec, line_str, title_raw_idx, manual_marked)
                 continue
-        body = raw_line
-        if apply_format:
-            body = ctx.format_punctuation_and_dialogue(body)
-            if opts.remove_extra_spaces:
-                # 段尾（半形／全形）空白全部刪掉；段落中間兩個中文字之間的空白
-                # 直接刪掉，中英數之間收斂成一個半形空格（collapse_inline_spaces）。
-                # 段首縮排不算「多餘」空格，要留著——要不要縮排交給「增加縮排」
-                # ／「去除縮排」決定，不能因為勾了這項就把縮排也一併吃掉。
-                content = body.strip()
-                indent = body[:len(body) - len(body.lstrip())]
-                body = indent + collapse_inline_spaces(content) if content else ''
-            elif opts.auto_indent or opts.remove_indent:
-                body = body.lstrip()
-            if opts.auto_indent:
-                body = ('    ' if opts.halfwidth_indent else '　　') + body.lstrip()
-            elif opts.remove_indent:
-                body = body.lstrip()
-            state.processed_render_lines.append(body)
-            if opts.add_paragraph_empty:
-                state.processed_render_lines.append('')
-        else:
-            state.processed_render_lines.append(ctx.raw_lines[state.idx])
+        # 走到這裡是正文。記下「只看這一行就知道是正文」的：沒有標記、不是被點名的行、各種標題與結尾行都對不上，
+        # 而且不是靠前後文才排除的（句號結尾的章名要看上一章的章號，開頭附近有「第」的一律不記）。
+        if (not persistent_marker and not named and mixed_parsed is None and custom_title is None and end_mark is None
+                and (no_heading_parsed or not valid_auto) and "第" not in line_str[:4]):
+            plain_body.add(raw_line)
+        _render_body(ctx, state, opts, apply_format, raw_line)
         state.idx += 1
     if apply_format:
         state.last_found_vol = ctx.format_punctuation_and_dialogue(state.last_found_vol)

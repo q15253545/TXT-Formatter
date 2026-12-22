@@ -6,6 +6,7 @@ import os
 from PySide6.QtCore import QFile
 from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QLabel
 
+from . import i18n
 from .widgets import dialog_frame, size_dialog
 
 
@@ -26,7 +27,8 @@ class OldFilesDialog(QDialog):
             self, intro=f"已匯出「{new_name}」。資料夾裡還有同一本書的舊檔，要移到資源回收筒嗎？")
         self._boxes = []
         for path, note, checked in files:
-            box = QCheckBox(os.path.basename(path) + (f"（{note}）" if note else ""))
+            # 檔名是內容：簡體介面也照實際的檔名顯示（這裡是問要不要把檔案移走），只有附註跟著介面轉
+            box = i18n.skip(QCheckBox(os.path.basename(path) + (f"（{i18n.T(note)}）" if note else "")))
             box.setChecked(checked)
             box.setToolTip(path)
             root.addWidget(box)

@@ -8,6 +8,7 @@
 """
 
 import errno
+import io
 import os
 import tempfile
 
@@ -49,6 +50,23 @@ def read_text(path: str, encoding: str) -> str:
             raise
     with open(path, "r", encoding=wider, errors="strict") as source:
         return source.read()
+
+
+def read_text_cut_tail(path: str, encoding: str):
+    """檔案最後一個字只有一半（下載、複製到一半就斷了）：去掉結尾那幾個位元組（最多 3 個）之後整份嚴格解得開，
+    回傳（內容, 去掉的位元組數）；不是這種情況回傳 None。那半個字本來就救不回來，不必為它整份改用容錯開啟。"""
+    with open(path, "rb") as source:
+        raw = source.read()
+    for codec in dict.fromkeys((encoding, _WIDER_CODECS.get(encoding.lower(), encoding))):
+        for cut in (1, 2, 3):
+            if cut >= len(raw):
+                break
+            try:
+                # 跟 open(path, "r") 一樣把 \r\n 換成 \n
+                return io.TextIOWrapper(io.BytesIO(raw[:-cut]), encoding=codec, errors="strict").read(), cut
+            except UnicodeError:
+                continue
+    return None
 
 
 def read_text_lossy(path: str, encoding: str) -> tuple[str, int]:

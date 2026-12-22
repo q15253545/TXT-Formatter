@@ -22,7 +22,7 @@ def _load_json(path, fallback):
     try:
         with open(path, "r", encoding="utf-8") as source:
             return json.load(source)
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return fallback
 
 
@@ -51,7 +51,7 @@ def load_user_chapter_rules():
             # 跟存的時候（辨識章節視窗）、實際比對用同一套：用 re 檢查的話，regex 才有的寫法
             # （\p{Han}、(?>…)、a++）存得進去、下次開程式卻整條不見
             safe_regex.compile(pattern, re.IGNORECASE)
-        except (ValueError, TypeError, *safe_regex.errors):
+        except (ValueError, TypeError, OverflowError, *safe_regex.errors):
             continue
         if name and pattern and level in (1, 2):
             item = {"name": name, "pattern": pattern, "level": level,
@@ -88,7 +88,7 @@ def load_window_state():
         return None
     try:
         geometry = [int(state[key]) for key in ("x", "y", "width", "height")]
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     if geometry[2] < 200 or geometry[3] < 150:
         return None
@@ -99,7 +99,11 @@ def load_window_state():
 def load_ui_state() -> dict:
     """上次關閉時的介面狀態（主題、各種勾選…）；沒有或壞掉就是空的。各欄位的型別由讀的地方檢查。"""
     state = _load_json(UI_STATE_FILE, {})
-    return state if isinstance(state, dict) else {}
+    if not isinstance(state, dict):
+        return {}
+    # 清單裡只會有字串、數字；混進清單或物件（檔案被改壞）的話，讀的地方轉成集合會出錯、程式開不起來
+    return {key: [item for item in value if not isinstance(item, (list, dict))] if isinstance(value, list) else value
+            for key, value in state.items()}
 
 
 def save_ui_state(state: dict) -> bool:

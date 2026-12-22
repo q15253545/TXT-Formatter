@@ -51,10 +51,10 @@ from core.file_split import section_filenames, split_sections
 from core.chapter_update import dominant_script
 from core.encoding import detect_line_ending, looks_misdecoded, smart_detect_encoding, strip_invisible_chars
 from core.reflow import looks_hard_wrapped
-from core.file_io import describe_file_error, read_text, read_text_lossy, write_text_atomic
+from core.file_io import describe_file_error, read_text, read_text_cut_tail, read_text_lossy, write_text_atomic
 from core.filename_meta import (
     DEFAULT_COMPLETED_TEMPLATE, DEFAULT_ONGOING_TEMPLATE, build_smart_filename, extract_filename_metadata,
-    filename_fields, filename_template_for, same_book_files,
+    filename_fields, filename_number, filename_template_for, missing_text, same_book_files,
 )
 from core.format_options import FormatOptions
 from core.script_convert import SCRIPT_SIMP, SCRIPT_TRAD, convert_script
@@ -134,12 +134,14 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.title_tail_allowed = DEFAULT_TITLE_TAIL_ALLOWED
         self.title_tail_custom = ""     # 使用者在「標題結尾」分頁自己加的標點
         self.disabled_words = frozenset()           # 「辨識章節」關掉的章節單位、特殊標題
+        self._cut_tail_read = False                 # 這次讀檔去掉了結尾不成字的位元組
         self.special_levels = {}                    # 「辨識章節」改成卷或章的特殊標題（只記跟預設不同的）
         self._side_width = 0                        # 功能卡片最後的寬度：關掉再打開時照這個寬度
         self.max_title_length = MAX_TITLE_LENGTH    # 「辨識格式 → 標題長度」
         self.filename_ongoing = DEFAULT_ONGOING_TEMPLATE     # 匯出檔名格式（連載中／未指定）
         self.filename_completed = DEFAULT_COMPLETED_TEMPLATE  # 匯出檔名格式（已完結）
         self.filename_script = SCRIPT_TRAD                    # 匯出檔名轉繁體／簡體；跟著介面繁簡切換
+        self._filename_script_chosen = False                  # 在匯出設定自己選過：不再跟著介面換
         self.absorbed_titles: dict = {}             # 重複標題的預覽：重複那一行 → 保留的標題行
         self.absorbed_title_items: set = set()
         self._infer_volumes = False     # 章節管理的「自動補齊卷號與卷名」開關
@@ -237,6 +239,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._warm_lines = None
         self._warm_position = 0
         self._warm_phase = 0                # index into WARM_PHASES; phase 0 is what the scan windows need
+        self._hint_after_warm = False       # the TOC hint's whole-book scan is waiting for the warming to finish
         self._warm_waiters: list = []      # run once phase 0 of the idle-time cache warming is done
         self._warm_timer = QTimer(self)
         self._warm_timer.setSingleShot(True)
@@ -263,6 +266,8 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         # 使用者把所有修改都復原掉時就不該再問。
         self._document_dirty = False
         self._saved_text_hash = None
+        # 有一份文件在整理：開了檔、合併了檔，或在空白的本文區打字、貼上（未命名的新文件）
+        self._document_open = False
 
         app_log.set_error_callback(self._show_unhandled_error)
 
@@ -488,7 +493,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
 
         self.editor = Editor()
         self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-        self.editor.setPlaceholderText("開啟或把 TXT 檔案拖曳到這裡開始使用（Ctrl+O）")
+        self.editor.setPlaceholderText("開啟或把 TXT 檔案拖曳到這裡，也可以直接貼上文字（Ctrl+O）")
         self.editor.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.editor.customContextMenuRequested.connect(self._show_editor_context_menu)
         self.editor.undo_requested.connect(self._undo)
@@ -831,28 +836,37 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         box.exec()
         clicked = box.clickedButton()
         if clicked is save_button:
+            partial = self.export_format == "EPUB" or self.export_split
             if not self.save_file_as():
                 return False                # 沒匯出（取消或失敗）：留在原地
             if not self._document_dirty:
                 return True
-            return self._confirm_stripped_export()
+            return self._confirm_stripped_export(partial)
         return clicked is discard_button
 
-    def _confirm_stripped_export(self) -> bool:
+    def _confirm_stripped_export(self, partial: bool = False) -> bool:
         """匯出時移除了章節標記：寫出去的檔案重新開啟時沒有手動調整過的目錄，
         工作狀態其實沒有保存下來。不能直接放行（會把這些調整一起丟掉），
         讓使用者決定要不要另存一份保留標記的檔案。"""
-        box = QMessageBox(QMessageBox.Icon.Warning, i18n.T("章節標記沒有保存"),
-                          i18n.T("剛才匯出的檔案已移除章節標記，重新開啟時不會保留手動調整過的目錄。\n\n"
-                                 "要另外存一份保留標記的檔案嗎？"), parent=self)
-        keep_button = box.addButton(i18n.T("另存保留標記的檔案"), QMessageBox.ButtonRole.AcceptRole)
+        # partial：剛才匯出的是 EPUB 或每章一個檔，沒有一份完整的 TXT；另存時固定存成一個 TXT
+        # （照匯出設定再匯出一次的話還是 EPUB，這個詢問永遠過不去）
+        if partial:
+            box = QMessageBox(QMessageBox.Icon.Warning, i18n.T("尚未存成 TXT"),
+                              i18n.T("剛才匯出的不是完整的 TXT，之後要繼續整理需要另存一份。\n\n"
+                                     "要另存一份 TXT（保留章節標記）嗎？"), parent=self)
+        else:
+            box = QMessageBox(QMessageBox.Icon.Warning, i18n.T("章節標記沒有保存"),
+                              i18n.T("剛才匯出的檔案已移除章節標記，重新開啟時不會保留手動調整過的目錄。\n\n"
+                                     "要另外存一份保留標記的檔案嗎？"), parent=self)
+        keep_button = box.addButton(i18n.T("另存 TXT" if partial else "另存保留標記的檔案"),
+                                    QMessageBox.ButtonRole.AcceptRole)
         discard_button = box.addButton(i18n.T("不保存，直接繼續"), QMessageBox.ButtonRole.DestructiveRole)
         box.addButton(i18n.T("取消"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(keep_button)
         box.exec()
         clicked = box.clickedButton()
         if clicked is keep_button:
-            return bool(self.save_file_as(strip_markers=False)) and not self._document_dirty
+            return bool(self.save_file_as(strip_markers=False, whole_txt=True)) and not self._document_dirty
         return clicked is discard_button
 
     def closeEvent(self, event):
@@ -871,6 +885,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         if getattr(self, "_settings_reset", False):     # 還原預設後沒能自己重開：不寫回舊設定
             event.accept()
             return
+        self._close_tool_dialogs()      # 工具視窗的勾選在它關閉時才記下來
         geometry = self.normalGeometry() if self.isMaximized() else self.geometry()
         save_window_state(geometry.x(), geometry.y(), geometry.width(), geometry.height(),
                           self.isMaximized())
@@ -1037,6 +1052,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             removed_boms = removed_zero_width = line_breaks = 0
         else:
             encoding = packaged_encoding(path) or encoding or smart_detect_encoding(path)
+            self._cut_tail_read = False
             try:
                 content, damaged, encoding = self._read_document(path, encoding)
             except OSError as error:
@@ -1074,6 +1090,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
 
         self._history = []
         self._history_position = -1
+        self._document_open = True
         self._set_editor_text(content)
         # 換過整份內容之後游標會留在最後一行，剛開檔卻應該從頭看起。
         self.editor.moveCursor(QTextCursor.MoveOperation.Start)
@@ -1100,6 +1117,8 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         warnings = []
         if damaged:
             warnings.append(f"有 {damaged} 個字元無法以 {encoding.upper()} 解碼（顯示為 �），存檔會永久遺失。")
+        if merged is None and self._cut_tail_read:
+            warnings.append("檔案結尾的最後一個字不完整，已略過；檔案可能沒有下載完整。")
         if not packaged and looks_misdecoded(content):
             warnings.append("文字看起來像亂碼：編碼可能不對，在書籍資料的「讀取編碼」換一種。")
         self._show_file_notice(warnings)
@@ -1138,6 +1157,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._warm_timer.stop()
         self._warm_lines = None
         self._warm_waiters.clear()
+        self._hint_after_warm = False
         clear_line_caches()
 
     def _caches_cold(self, phase: int = 0) -> bool:
@@ -1175,6 +1195,9 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             if self._warm_phase >= len(WARM_PHASES):
                 self._warm_lines = None
                 freeze_line_caches()
+                if self._hint_after_warm:
+                    self._hint_after_warm = False
+                    self._toc_hint_timer.start()
                 return
         warm = WARM_PHASES[self._warm_phase]
         # A scan window waiting gets bigger slices (one per 40 ms) so its results come sooner; the window still
@@ -1279,6 +1302,11 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
                 return read_text(path, encoding), 0, encoding
             except (UnicodeError, LookupError) as error:
                 log.warning("以 %s 嚴格解碼失敗：%s", encoding, error)
+                cut_tail = None if isinstance(error, LookupError) else read_text_cut_tail(path, encoding)
+            if cut_tail is not None:
+                log.warning("檔案結尾有 %d 個位元組不成字，已略過", cut_tail[1])
+                self._cut_tail_read = True
+                return cut_tail[0], 0, encoding
             choices = [label for label, codec in ENCODING_CODECS.items() if codec != encoding]
             saved = remember.get("decode") if remember is not None else None
             if saved is not None and not (saved.get("action") == "retry"
@@ -1392,6 +1420,9 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             return          # 只是套標題粗體／隱藏標記，正文一個字都沒變
         self._text_version += 1
         self._document_dirty = True
+        if not self._document_open and not self._restoring_history:
+            # 等這次輸入結束再建立：建目錄會套標題格式，不能在文字變動的通知裡改文件
+            QTimer.singleShot(0, self._start_untitled_document)
         if self.find_bar.isVisible():
             # 搜尋結果記的是字元位置，正文一變就全部作廢，不能再拿去取代。
             self.find_bar.invalidate()
@@ -1401,6 +1432,42 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             return
         self._typing_checkpoint_timer.start(TYPING_CHECKPOINT_DELAY_MS)
         self._update_history_buttons()
+
+    def _start_untitled_document(self):
+        """沒開檔時在本文區打字或貼上：當成未命名的新文件（跟記事本、Word 一樣），目錄、排版、匯出都能用。
+        跟合併出來的本文一樣沒有原檔路徑，關閉前會提醒匯出。"""
+        if self._document_open or not self._has_document():
+            return
+        self._document_open = True
+        self.input_file = ""
+        self.detected_encoding = "utf-8"
+        self._epub_info = None
+        self._cut_tail_read = False
+        # 從網頁貼來的文字常帶 BOM、零寬字元：跟開檔一樣先拿掉
+        text = self.editor.toPlainText()
+        clean, removed_boms, removed_zero_width, _breaks = strip_invisible_chars(text)
+        if clean != text:
+            self._set_editor_text(clean)
+            self.editor.moveCursor(QTextCursor.MoveOperation.End)
+        self._sync_raw_lines()
+        self._rebuild_toc()
+        self._autofill_book_metadata()
+        self.metadata_bar.set_filename(i18n.T("未命名"))
+        self.metadata_bar.encoding_combo.setEnabled(False)     # 沒有檔案可以換編碼重讀
+        self._set_footer_encoding("UTF-8 · LF")
+        self._show_file_notice([])
+        status = i18n.T("已建立新文件")
+        if removed_boms:
+            status += i18n.T(f"；已移除 {removed_boms} 個 BOM 字元")
+        if removed_zero_width:
+            status += i18n.T(f"；已移除 {removed_zero_width} 個零寬字元")
+        self._show_status(status, translated=True)
+        self._set_document_actions_enabled(True)
+        if self._pending_side_panel:
+            self._open_pending_side_panel()
+        self._document_dirty = True
+        self._saved_text_hash = None
+        self._warm_scan_caches()
 
     @timed
     def _checkpoint_document(self):
@@ -1581,7 +1648,8 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         for widget in QApplication.topLevelWidgets():
             if widget.isVisible() or widget is self:
                 i18n.retranslate(widget)
-        self.filename_script = SCRIPT_SIMP if simplified else SCRIPT_TRAD
+        if not self._filename_script_chosen:
+            self.filename_script = SCRIPT_SIMP if simplified else SCRIPT_TRAD
         self.metadata_bar.refresh_language()
         self.chapter_panel.refresh_language()
         self._update_cursor_position_label()
@@ -1639,15 +1707,15 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._show_status(i18n.T("目錄已選到：") + self.toc_full_labels.get(item, item.text(0)), translated=True)
 
     @action
-    def save_file_as(self, *, strip_markers: bool | None = None):
+    def save_file_as(self, *, strip_markers: bool | None = None, whole_txt: bool = False):
         """匯出 TXT（匯出設定選 EPUB 時匯出 EPUB）。strip_markers 為 None 時照「匯出時移除章節標記」的設定。
         只能用名稱傳：按鈕的 clicked 會帶一個 checked=False 進來，當成位置參數就蓋掉設定了。"""
         content = self.editor.toPlainText()
         if not content.strip():
             return False
-        if self.export_format == "EPUB":
+        if self.export_format == "EPUB" and not whole_txt:
             return self._export_epub()
-        if self.export_split:
+        if self.export_split and not whole_txt:
             return self._export_split(strip_markers)
         default_name = self._suggest_export_filename()
         # 上次匯出的資料夾；還沒匯出過就放在原檔旁邊
@@ -1698,19 +1766,25 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
 
     def _epub_sections(self):
         """目錄的每一項一段：（EpubSection 清單, 第一個目錄項目之前的行）。卷底下的章縮一層。"""
-        entries = sorted((row, item) for item, row in self.chapter_raw_map.items()
-                         if 0 <= row < len(self.raw_lines))
-        sections = []
-        for position, (row, item) in enumerate(entries):
-            end = entries[position + 1][0] if position + 1 < len(entries) else len(self.raw_lines)
-            title, _marker = strip_persistent_title_marker(self.raw_lines[row].strip())
+        def depth_of(item):
             depth, parent = 0, item.parent()
             while parent is not None:
                 depth += 1
                 parent = parent.parent()
+            return depth
+
+        # 卷和它的第一章寫在同一行時兩個節點同一個行號：卷排前面、正文歸給章，
+        # 標題各用目錄上的名稱（整行原文是「卷＋章」，兩段都寫它就重複了）
+        entries = sorted(((row, depth_of(item), item) for item, row in self.chapter_raw_map.items()
+                          if 0 <= row < len(self.raw_lines)), key=lambda entry: entry[:2])
+        shared = {row for row, count in Counter(entry[0] for entry in entries).items() if count > 1}
+        sections = []
+        for position, (row, depth, item) in enumerate(entries):
+            end = entries[position + 1][0] if position + 1 < len(entries) else len(self.raw_lines)
+            title = "" if row in shared else strip_persistent_title_marker(self.raw_lines[row].strip())[0]
             body, _count = strip_export_markers("\n".join(self.raw_lines[row + 1:end]))
             sections.append(EpubSection(title or self.toc_full_labels.get(item, item.text(0)), depth,
-                                        body.split("\n")))
+                                        body.split("\n") if end > row else []))
         front_end = entries[0][0] if entries else len(self.raw_lines)
         front, _count = strip_export_markers("\n".join(self.raw_lines[:front_end]))
         return sections, front.split("\n")
@@ -1843,6 +1917,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     def _filename_fields(self) -> dict:
         """匯出檔名的變數：書籍資料的欄位，加上目錄裡的卷數與番外章數
         （章名有「番外」、或放在名稱有「番外」的卷底下的章都算）。"""
+        self._current_toc()
         extra = volumes = 0
         for item, record in self.chapter_records.items():
             if record.get("kind") == "volume":
@@ -1854,7 +1929,37 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
                     extra += 1
         bar = self.metadata_bar
         return filename_fields(bar.book_title(), bar.author(), bar.status(), bar.last_vol_text(),
-                               bar.last_ch_text(), extra, volumes)
+                               bar.last_ch_text(), extra, volumes, self._filename_missing())
+
+    def _filename_missing(self) -> str:
+        """檔名的缺章：跟「檢查章節」同一份結果（照缺章檢查範圍）。合集不寫（分不清是哪一部）；
+        節、自訂特殊標題各自的編號不算。每卷重新數的書帶卷號，章號全書不重複的只寫章號。"""
+        groups = group_formal_chapters(
+            self.chapter_records, lambda node: node.parent(),
+            lambda node: self.toc_full_labels.get(node, node.text(0)))
+        if any(group["work"] is not None for group in groups):
+            return ""
+        found, seen, repeated = [], set(), False
+        for group, report in zip(groups, self._find_collection_missing_from_toc()):
+            record = self.chapter_records[group["nodes"][0]]
+            if record.get("special") or group["label"].endswith("（節）"):
+                continue
+            repeated = repeated or not seen.isdisjoint(group["numbers"])
+            seen.update(group["numbers"])
+            if report["missing_ranges"]:
+                found.append((self._filename_volume(group), report["missing_ranges"]))
+        return missing_text([(volume if repeated else "", ranges) for volume, ranges in found])
+
+    @staticmethod
+    def _filename_volume(group) -> str:
+        """缺章前面的卷：「第二卷 山路」「卷二」都寫成「第2卷」（單位照原本的）；卷沒有號碼（上卷）就照原字寫。"""
+        if group["label"] == "全書":
+            return ""
+        name = (group["label"].split(" / ")[-1].split() or [""])[0]
+        number = filename_number(name)
+        if not number.isdigit():
+            return name
+        return f"第{number}{next((char for char in name if char in '卷部篇集季'), '卷')}"
 
     def _suggest_export_filename(self) -> str:
         if not self.metadata_bar.book_title():
@@ -1864,6 +1969,12 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             return os.path.splitext(os.path.basename(self.input_file))[0] + ".txt"
         template = filename_template_for(self.metadata_bar.status(), self.filename_ongoing, self.filename_completed)
         return convert_script(build_smart_filename(self._filename_fields(), template), self.filename_script)
+
+    def _current_toc(self):
+        """大檔打字後目錄不會自己更新：要拿目錄算東西（檔名的最新章、缺章）之前先更新。"""
+        if self.raw_lines:
+            self._sync_raw_lines()
+            self._ensure_toc_current()
 
     @action
     def open_filename_dialog(self):
@@ -1876,7 +1987,8 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             return
         self._ask_old_files_on_export = dialog.result_ask_old_files
         self.filename_ongoing, self.filename_completed = dialog.result_ongoing, dialog.result_completed
-        self.filename_script = dialog.result_script
+        if dialog.result_script != self.filename_script:
+            self.filename_script, self._filename_script_chosen = dialog.result_script, True
         self._strip_markers_on_export = dialog.result_strip_markers
         self._set_export_format(dialog.result_format)
         self.export_split = dialog.result_split
@@ -1914,7 +2026,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         關閉之後沒有「上一步」可以復原，這是刻意的——關閉前的內容已經
         用「另存新檔」或原始檔案保住了，不需要靠復原堆疊撐著。
         """
-        if not self.input_file and not self.editor.toPlainText().strip():
+        if not self._document_open and not self.editor.toPlainText().strip():
             return
         if self._document_dirty:
             if not self._confirm_discard_changes():
@@ -1924,6 +2036,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.close_find_bar()
         self.stop_review()
         self._drop_line_caches()
+        self._document_open = False
         self.input_file = ""
         self.raw_lines = [""]
         self.chapter_index_map = {}
@@ -2181,6 +2294,12 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         key = (self.input_file, len(self.raw_lines), len(self.chapter_raw_map), self.max_title_length,
                tuple(rule.get("pattern") for rule in self.user_chapter_rules))
         if key != self._toc_hint_key:
+            if self._toc_looks_sparse(self._handled_title_rows()) and self._caches_cold(1):
+                # 要整本掃一次的判斷等背景的逐行快取算好再做（_warm_step 做完會再叫一次）：
+                # 大檔剛開檔就掃會卡三四倍久
+                self._hint_after_warm = True
+                self.toc_hint.hide()
+                return
             self._toc_hint_key, self._toc_hint_result = key, self._find_toc_hint()
         text, self._toc_hint_template, self._toc_hint_format = self._toc_hint_result
         self._toc_hint_notice = f"{self._book_key()}|hint|{self._toc_hint_template or self._toc_hint_format}"
@@ -2265,13 +2384,16 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         缺章報告的「沒被認成章節」、目錄上方的提示）時都不算，不然合併掉的網站編號「第40章」會被當成漏掉的章。"""
         return set(self.chapter_raw_map.values()) | set(self.absorbed_titles)
 
+    def _toc_looks_sparse(self, known) -> bool:
+        return len(known) <= 5 or len(self.raw_lines) > 400 * len(known)
+
     def _find_toc_hint(self):
         """（提示文字, 要加的內建組合, 要看的可疑章節格式）；沒有要提示的回傳 (None, None, None)。"""
         known = self._handled_title_rows()
         kinds = Counter(record.get("kind") for record in self.chapter_records.values())
         # 目錄是空的或太稀（只認到零星幾個「第N章」，整本其實是另一種寫法）：看整本最多的常用寫法。
         # 平常的書每章幾十到一兩百行，不用整本掃（開檔時快取還沒算好，整本掃會卡）
-        if len(known) <= 5 or len(self.raw_lines) > 400 * len(known):
+        if self._toc_looks_sparse(known):
             counts = Counter(candidate["format"] for candidate in
                              scan_chapter_candidates(self.raw_lines, known, self.max_title_length)
                              if candidate["confidence"] == "高" and candidate["format"].startswith("preset:"))

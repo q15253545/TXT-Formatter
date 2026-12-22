@@ -35,6 +35,13 @@ def status_text(item) -> str:
     return f"本文缺少：補在「{item['after']}」後面"
 
 
+def _shown_status(item) -> str:
+    """狀態欄的字照介面語言；裡面的章名是內容，照原文。"""
+    if item["status"] not in (SAME, LONGER, NEW) and item["suggested"] and item["after"] is not None:
+        return i18n.T("本文缺少：補在「{title}」後面").format(title=item["after"])
+    return i18n.T(status_text(item))
+
+
 def _count_text(item) -> str:
     body = "—" if item["body_count"] is None else f"{item['body_count']:,}"
     return f"{body} → {item['new_count']:,}"
@@ -151,7 +158,7 @@ class ChapterUpdateDialog(QDialog):
                 check_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
             self.table.setItem(row, 0, check_item)
             # 章節標題是書的內容，不跟著介面切換繁簡（表格的格子本來就不翻）
-            cells = (make_item(item["title"], index), make_item(i18n.T(status_text(item)), index),
+            cells = (make_item(item["title"], index), make_item(_shown_status(item), index),
                      make_item(_count_text(item), index, item["new_count"]))
             for column, cell in enumerate(cells, start=1):
                 if not self._actionable(item):

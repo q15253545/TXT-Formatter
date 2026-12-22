@@ -54,6 +54,7 @@ class _TextExtractor(HTMLParser):
         self._skip_depth = 0
         self._in_ruby_note = False
         self._heading_depth = 0
+        self._pre_depth = 0
 
     def _flush(self):
         text = _SPACES.sub(" ", "".join(self._current)).strip()
@@ -63,7 +64,10 @@ class _TextExtractor(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
-        if tag in _SKIPPED:
+        if tag == "body":
+            # HTML 允許不寫 </head>：到了 body 就不在 head 裡，不然整個檔的字都被當成 head 丟掉
+            self._skip_depth = 0
+        elif tag in _SKIPPED:
             self._skip_depth += 1
         elif tag in _RUBY_NOTES:
             self._in_ruby_note = True
@@ -76,6 +80,8 @@ class _TextExtractor(HTMLParser):
             self._flush()
             if tag in _HEADINGS:
                 self._heading_depth += 1
+            elif tag == "pre":
+                self._pre_depth += 1
 
     def _line_break(self):
         if self._heading_depth:
@@ -101,10 +107,25 @@ class _TextExtractor(HTMLParser):
             self._flush()
             if tag in _HEADINGS:
                 self._heading_depth = max(0, self._heading_depth - 1)
+            elif tag == "pre":
+                self._pre_depth = max(0, self._pre_depth - 1)
 
     def handle_data(self, data):
-        if not self._skip_depth and not self._in_ruby_note:
-            self._current.append(data)
+        if self._skip_depth or self._in_ruby_note:
+            return
+        if self._pre_depth and "\n" in data:
+            # <pre> 裡的換行就是換行（TXT 轉的 EPUB 常把整章放在 pre 裡）
+            pieces = data.split("\n")
+            for piece in pieces[:-1]:
+                self._current.append(piece)
+                self._flush()
+            data = pieces[-1]
+        self._current.append(data)
+
+    def unknown_decl(self, data):
+        # <![CDATA[…]]> 裡面是正文
+        if data.startswith("CDATA["):
+            self.handle_data(data[len("CDATA["):])
 
     def close(self):
         super().close()

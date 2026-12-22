@@ -10,6 +10,7 @@ from .ad_scan import _LINE_PROFILES, _line_profile, compact_ad_text, forum_line_
 from .chapter_parse import heading_number, heading_word, parse_weak_numbered_title
 from .duplicate_chapters import _text_sentences
 from .quote_check import _check_line
+from .structure_builder import clear_plain_lines
 from .title_markers import strip_persistent_title_marker
 from .user_rules import preset_match
 
@@ -53,6 +54,7 @@ def clear_line_caches():
     上一本留下的循環參考才收得掉。"""
     gc.unfreeze()
     _LINE_PROFILES.clear()
+    clear_plain_lines()
     for cached in (compact_ad_text, forum_line_strength, meta_line_kind, _check_line, preset_match, heading_word, heading_number,
                    parse_weak_numbered_title, _text_sentences):
         cached.cache_clear()

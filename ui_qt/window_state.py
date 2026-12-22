@@ -6,6 +6,8 @@ from PySide6.QtCore import QByteArray, QRect
 from PySide6.QtGui import QGuiApplication
 
 from core.chapter_parse import SPECIAL_LEVELS
+from core.filename_meta import LEGACY_DEFAULT_TEMPLATES
+from core.script_convert import SCRIPT_CHOICES
 from core.persistence import load_window_state
 
 from . import i18n, icons
@@ -187,6 +189,10 @@ class WindowStateMixin:
             "filename_ongoing": self.filename_ongoing,
             "filename_completed": self.filename_completed,
         })
+        if self._filename_script_chosen:
+            state["filename_script"] = self.filename_script
+        else:
+            state.pop("filename_script", None)
         return state
 
     def _restore_ui_state(self):
@@ -255,7 +261,9 @@ class WindowStateMixin:
             self.max_title_length = state["max_title_length"]
         for key in ("filename_ongoing", "filename_completed"):
             if isinstance(state.get(key), str) and state[key].strip():
-                setattr(self, key, state[key])
+                setattr(self, key, LEGACY_DEFAULT_TEMPLATES.get(state[key].strip(), state[key]))
+        if state.get("filename_script") in SCRIPT_CHOICES:
+            self.filename_script, self._filename_script_chosen = state["filename_script"], True
         levels = state.get("mark_confidence")
         if isinstance(levels, list):
             self.review_bar.set_mark_confidence(set(levels))

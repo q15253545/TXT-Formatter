@@ -198,7 +198,7 @@ def find_domain_tokens(compact_text):
                 is_domain = len(pieces) >= 2 and tld in COMMON_TLDS and any(c.isalpha() for c in pieces[-2])
                 # 「10……9……8……7」這種倒數接起來也是四段數字：連續的點不算 IP
                 is_ipv4 = (len(pieces) == 4 and ".." not in host_part
-                           and all(piece.isdigit() and 0 <= int(piece) <= 255 for piece in pieces))
+                           and all(len(piece) <= 3 and piece.isdigit() and int(piece) <= 255 for piece in pieces))
                 if is_domain or is_ipv4:
                     tokens.append(token)
             start = None
@@ -772,9 +772,8 @@ def forum_profile_blocks(lines, title_rows=None):
             cursor = next_text_row(cursor + 1)
         if count >= FORUM_BLOCK_MIN_LINES and strong >= 2:
             blocks.append((start, end))
-            row = end + 1
-        else:
-            row += 1
+        # 不成立也跳到這一段的結尾：從中間任何一行重新開始，走的是同一段剩下的行，行數、論壇用語只會更少
+        row = end + 1
     return blocks
 
 
@@ -1156,7 +1155,15 @@ def _inline_ads(lines, rows):
     candidates = []
     for row, ranges in spans.items():
         fixed = lines[row]
-        for start, end in sorted(ranges, reverse=True):
+        # 同一行緊鄰的兩個網址，後一個往前帶的共同文字會蓋到前一個：重疊的範圍先併成一段再刪，
+        # 不然第二次刪用的是已經變短的字串上的舊位置，會吃到後面的正文
+        merged = []
+        for start, end in sorted(ranges):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        for start, end in reversed(merged):
             fixed = fixed[:start] + fixed[end:]
         fixed = fixed.rstrip()
         if fixed.strip() and fixed != lines[row]:

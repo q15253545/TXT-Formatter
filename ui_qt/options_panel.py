@@ -277,7 +277,10 @@ class OptionsPanel(QWidget):
                                     ("sep_style", self.sep_style_combo, SEP_STYLE_CHOICES),
                                     ("punct", self.punct_combo, PUNCT_CHOICES),
                                     ("digit", self.digit_combo, DIGIT_CHOICES)):
-            value = LEGACY_CHOICES.get(state.get(key), state.get(key))
+            value = state.get(key)
+            if not isinstance(value, str):
+                continue
+            value = LEGACY_CHOICES.get(value, value)
             if value in choices:
                 i18n.set_combo_value(combo, value)
 

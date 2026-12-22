@@ -508,7 +508,7 @@ class FindBar(QWidget):
         cursor = self._get_cursor()
         return cursor[0] if cursor else None
 
-    def _run_search(self, *, resume_at: int | None = None, select: bool = True):
+    def _run_search(self, *, resume_at: int | None = None, select: bool = True, skip_empty: bool = False):
         """resume_at：從這個位置接著找（取代一筆之後、或游標的位置）；沒給就從游標開始。
         select=False：只更新結果與目前第幾筆，不移動本文的游標（正文改過後重找、切換主題）。
         只接受關鍵字參數，免得按鈕的 clicked(bool) 被當成位置傳進來。"""
@@ -536,7 +536,7 @@ class FindBar(QWidget):
             if resume_at is not None and self._matches:
                 # 取代完第 5 筆應該停在下一筆，不是跳回整份文字的第一筆——
                 # 使用者刻意跳過的那幾筆又會被選到，一不注意就取代錯了。
-                self._seek(pattern, content, resume_at, forward=True)
+                self._seek(pattern, content, resume_at, forward=True, skip_empty=skip_empty)
             elapsed = time.monotonic() - started
             self._last_elapsed = elapsed
             if self._timed_out:
@@ -594,7 +594,7 @@ class FindBar(QWidget):
             return None
         return cursor
 
-    def _seek(self, pattern, content, position: int, forward: bool):
+    def _seek(self, pattern, content, position: int, forward: bool, skip_empty: bool = False):
         """Make the match nearest to `position` current: the first one starting at or after it (forward), or the
         last one starting before it; past either end, wrap around. The result list only holds one page, so first
         get to the page that covers `position` (the pages are consecutive and start at the document start)."""
@@ -604,7 +604,10 @@ class FindBar(QWidget):
             if not self._load_next_page(pattern, content):
                 break
         if forward:
-            index = next((i for i, match in enumerate(self._matches) if match.start() >= position), None)
+            # skip_empty：剛取代的是空字串的命中（$、\b、(?=…)），取代後同一個位置還是同一個命中：
+            # 略過它才會往下一筆走，不然每按一次都改在同一處。同位置有字的命中照樣算。
+            index = next((i for i, match in enumerate(self._matches) if match.start() >= position
+                          and not (skip_empty and match.start() == position == match.end())), None)
             if index is None:                       # after the last match: back to the first
                 if len(self._page_starts) > 1:
                     self._load_first_page(pattern, content)
@@ -706,7 +709,7 @@ class FindBar(QWidget):
         # 這一筆前面的文字沒動過，所以取代後的位置直接用舊位置加上新字串長度。
         resume_at = match.start() + len(replacement)
         self._on_replace_one(match.start(), match.end(), replacement)
-        self._run_search(resume_at=resume_at)
+        self._run_search(resume_at=resume_at, skip_empty=match.start() == match.end())
 
     def _on_replace_all_clicked(self):
         if self._is_stale():

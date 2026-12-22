@@ -37,7 +37,7 @@ def chinese_to_arabic(cn_str: str) -> float:
                 return parse_integer(left or "一") * CN_NUM[unit] + parse_integer(right)
         result, pending = 0, 0
         for char in value:
-            number = CN_NUM.get(char, int(char) if char.isdigit() else 0)
+            number = CN_NUM.get(char, int(char) if char.isdecimal() else 0)   # isdigit 連 ①、² 也算，int() 卻不收
             if number >= 10:
                 result += (pending or 1) * number
                 pending = 0

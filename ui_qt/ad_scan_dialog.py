@@ -133,7 +133,7 @@ class _CandidatePane(QWidget):
         self._shown, _total = limit_rows(
             range(len(self._candidates)),
             lambda index: CONFIDENCE_ORDER.get(self._candidates[index]["confidence"], 9))
-        kept = carry_over(state[0], self._candidates, self.candidate_key, state[1]) if state else {}
+        kept = carry_over(state[0], self._candidates, self.candidate_key, state[1], strict_checks=True) if state else {}
         self._selected = {index for index in self._shown
                           if kept.get(index, self._candidates[index]["confidence"] == "高")}
         self.refresh()
