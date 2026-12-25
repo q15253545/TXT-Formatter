@@ -20,7 +20,7 @@ from core.chapter_parse import (
     looks_like_heading, may_have_heading_word, title_tail_groups, weak_candidate_to_user_rule, word_key,
 )
 from core import safe_regex
-from core.persistence import RULES_FILE, _save_json
+from core.persistence import save_user_chapter_rules
 from core.title_blocks import (
     COLUMNS, auto_name, block_rule, blocks_from_sample, confidence, options, template, templates_by_confidence,
 )
@@ -1302,8 +1302,8 @@ class RecognitionDialog(QDialog):
                 self.result_lines, self.result_volume_rows = self.suspects.checked_lines_result()
             elif clicked is not rules_only:
                 return
-        rules = [dict(rule) for rule in self._plain] + self.managed_rules()
-        if not _save_json(RULES_FILE, rules):
+        rules = save_user_chapter_rules([dict(rule) for rule in self._plain] + self.managed_rules())
+        if rules is None:
             dialogs.error(self, "無法保存", "章節規則無法寫入設定檔。")
             self.result_lines, self.result_volume_rows = None, set()
             return

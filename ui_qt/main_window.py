@@ -61,8 +61,8 @@ from core.script_convert import SCRIPT_SIMP, SCRIPT_TRAD, convert_script
 from core.scan_cache import WARM_PHASES, clear_line_caches, freeze_line_caches
 from core.structure_builder import BuildContext, build_document_structure
 from core.persistence import (
-    APP_DATA_DIR, RULES_FILE, UI_STATE_FILE, WINDOW_FILE, _save_json, load_ui_state, load_user_chapter_rules,
-    save_ui_state, save_window_state,
+    APP_DATA_DIR, RULES_FILE, UI_STATE_FILE, WINDOW_FILE, load_ui_state, load_user_chapter_rules,
+    save_ui_state, save_user_chapter_rules, save_window_state, settings_problem,
 )
 from core.title_blocks import TEMPLATE_LABELS, TEMPLATES, block_rule, template
 from core.title_markers import strip_export_markers, strip_persistent_title_marker
@@ -297,6 +297,10 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._set_document_actions_enabled(False)
         self.setAcceptDrops(True)
         self._restore_ui_state()
+        # 設定沒讀成：開程式時說一次，第一次開檔再說一次（雙擊檔案開程式時，前一句馬上被開檔的訊息蓋掉）
+        self._settings_notice = settings_problem()
+        if self._settings_notice:
+            self._show_status(self._settings_notice)
 
     # ------------------------------------------------------------------
     # UI 建構
@@ -1122,6 +1126,9 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             self.detected_encoding.upper() if packaged else
             f"{self.detected_encoding.upper()} · {'LF' if merged is not None else detect_line_ending(path)}")
         status = i18n.T("已載入：") + display_name
+        if self._settings_notice:
+            status += "；" + i18n.T(self._settings_notice)
+            self._settings_notice = ""
         # 會掉字的問題放在目錄上方的提示列（狀態列一閃就過）；其餘只是告知做了什麼，留在狀態列
         warnings = []
         if damaged:
@@ -2477,8 +2484,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         if all(existing.get("pattern") != rule["pattern"] for existing in rules):
             rules.append(rule)
         if rules != self.user_chapter_rules:
-            self.user_chapter_rules = rules
-            _save_json(RULES_FILE, self.user_chapter_rules)
+            self.user_chapter_rules = save_user_chapter_rules(rules) or rules      # 存不進去：只在這次有效
         # 辨識的設定變了：排版時記下的自動標題照新的設定重新辨識（作品名稱照舊）
         self.auto_titles = {row: record for row, record in self.auto_titles.items() if record.get("kind") == "work"}
         before = len(self.chapter_raw_map)

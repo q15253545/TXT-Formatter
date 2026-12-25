@@ -1,8 +1,13 @@
-"""章節規則（辨識章節的組合、自己寫的規則）與視窗狀態的檔案存取。"""
+"""章節規則（辨識章節的組合、自己寫的規則）與視窗狀態的檔案存取。
+
+讀不到分三種：檔案不存在（第一次用、還原預設之後）就用預設值，照常存；檔案在、但讀不到（被別的程式佔用）
+原檔還是好的，不能用預設值蓋掉；內容壞掉的，蓋掉之前先留一份副本。"""
 
 import os
 import re
 import json
+import shutil
+import time
 from pathlib import Path
 
 from . import safe_regex
@@ -16,18 +21,60 @@ RULES_FILE = APP_DATA_DIR / "chapter_rules.json"
 WINDOW_FILE = APP_DATA_DIR / "window.json"
 UI_STATE_FILE = APP_DATA_DIR / "ui_state.json"
 
+_unread: set = set()        # 檔案在、但開程式時讀不到的
+_damaged: set = set()       # 讀得到、內容壞掉的
+# 防毒、同步軟體常常只佔用一下：讀不到先重試。所有設定檔合計這麼多秒，啟動才不會變慢
+_retry_left = 0.5
+_RETRY_STEP = 0.05
 
 
-def _load_json(path, fallback):
+def _read_json(path):
+    global _retry_left
+    while True:
+        try:
+            with open(path, "r", encoding="utf-8") as source:
+                return json.load(source)
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if _retry_left <= 0:
+                raise
+            time.sleep(_RETRY_STEP)
+            _retry_left -= _RETRY_STEP
+
+
+def _load_json(path, fallback, kind):
+    """kind：內容該是哪一種（dict、list），不是就算壞掉。"""
+    _unread.discard(path)
+    _damaged.discard(path)
     try:
-        with open(path, "r", encoding="utf-8") as source:
-            return json.load(source)
-    except (OSError, ValueError, TypeError, RecursionError):
+        value = _read_json(path)
+    except FileNotFoundError:
         return fallback
+    except OSError:
+        _unread.add(path)
+        return fallback
+    except (ValueError, TypeError, RecursionError):
+        value = None
+    if isinstance(value, kind):
+        return value
+    _damaged.add(path)
+    return fallback
+
+
+def _keep_damaged_copy(path):
+    """壞掉的設定檔留一份副本（只留最近一份）：裡面可能還有救得回來的規則、詞表。"""
+    if path.exists() and path.stat().st_size:
+        shutil.copyfile(path, path.with_name(path.name + ".bak"))
+    _damaged.discard(path)
 
 
 def _save_json(path, value):
     try:
+        if path in _unread and path.exists():
+            return False
+        if path in _damaged:
+            _keep_damaged_copy(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(path.suffix + ".tmp")
         with open(temporary, "w", encoding="utf-8") as target:
@@ -38,10 +85,45 @@ def _save_json(path, value):
         return False
 
 
+def ui_state_unread() -> bool:
+    """介面狀態沒讀到、這次不會存（各視窗關閉時會把預設值一起記下來，分不出哪些是使用者改的，不併回原檔）。"""
+    return UI_STATE_FILE in _unread
+
+
+def settings_problem() -> str:
+    """設定沒有讀成時要告訴使用者的一句話；沒事是空字串。"""
+    if UI_STATE_FILE in _unread:
+        return "無法讀取設定檔，這次使用預設設定，變更不會保存"
+    if RULES_FILE in _unread:
+        return "無法讀取章節規則，這次沒有套用，原有規則會保留"
+    if UI_STATE_FILE in _damaged or RULES_FILE in _damaged:
+        return "設定檔已損壞，改用預設設定；原檔會另存副本"
+    return ""
+
+
+def save_user_chapter_rules(rules: list):
+    """存章節規則，回傳存好的規則；存不進去回傳 None。
+
+    開程式時沒讀到原檔的話，使用者看到的是空的清單，不是刪掉了原有的規則：存之前再讀一次，把原有的併回來
+    （同一個寫法用這次的設定）；還是讀不到就不存。"""
+    was_unread = RULES_FILE in _unread
+    if was_unread:
+        existing = load_user_chapter_rules()
+        if RULES_FILE in _unread:
+            return None
+        current = {(rule["pattern"], rule.get("level", 2)): rule for rule in rules}
+        rules = ([current.pop((rule["pattern"], rule["level"]), rule) for rule in existing]
+                 + list(current.values()))
+    if _save_json(RULES_FILE, rules):
+        return rules
+    if was_unread:
+        _unread.add(RULES_FILE)     # 讀到了但寫不進去：使用者的清單裡還是沒有原有的規則，下次存要再併一次
+    return None
+
+
 def load_user_chapter_rules():
-    rules = _load_json(RULES_FILE, [])
     valid = []
-    for rule in rules if isinstance(rules, list) else []:
+    for rule in _load_json(RULES_FILE, [], list):
         if not isinstance(rule, dict):
             continue
         name = str(rule.get("name", "")).strip()
@@ -83,9 +165,7 @@ def load_user_chapter_rules():
 
 def load_window_state():
     """上次關閉時的視窗大小與位置；沒有或壞掉就回傳 None（用預設值）。"""
-    state = _load_json(WINDOW_FILE, None)
-    if not isinstance(state, dict):
-        return None
+    state = _load_json(WINDOW_FILE, {}, dict)
     try:
         geometry = [int(state[key]) for key in ("x", "y", "width", "height")]
     except (KeyError, TypeError, ValueError, OverflowError):
@@ -98,9 +178,7 @@ def load_window_state():
 
 def load_ui_state() -> dict:
     """上次關閉時的介面狀態（主題、各種勾選…）；沒有或壞掉就是空的。各欄位的型別由讀的地方檢查。"""
-    state = _load_json(UI_STATE_FILE, {})
-    if not isinstance(state, dict):
-        return {}
+    state = _load_json(UI_STATE_FILE, {}, dict)
     # 清單裡只會有字串、數字；混進清單或物件（檔案被改壞）的話，讀的地方轉成集合會出錯、程式開不起來
     return {key: [item for item in value if not isinstance(item, (list, dict))] if isinstance(value, list) else value
             for key, value in state.items()}

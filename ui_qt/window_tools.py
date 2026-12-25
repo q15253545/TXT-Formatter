@@ -22,6 +22,7 @@ from core.chapter_update import (
     LONGER, MISSING, NEW, append_all, apply_update, dominant_script, plan_update, toc_entries,
 )
 from core.encoding import smart_detect_encoding, strip_invisible_chars
+from core.persistence import ui_state_unread
 from core.quote_check import PROBLEM_LABELS
 from core.script_convert import (
     DEFAULT_VOCABULARY, convert_with_word_lists, opencc_available, parse_keep_words, parse_vocabulary,
@@ -1027,11 +1028,13 @@ class ToolWindowsMixin:
             self.auto_titles = {row: record for row, record in self.auto_titles.items()
                                 if record.get("kind") == "work"}
         self.rescan_toc()
+        # 規則有自己的檔案；單位、特殊標題、標題長度跟介面狀態存在一起
+        saved = "保存章節規則；其他設定這次不會保存" if ui_state_unread() else "保存辨識章節的設定"
         if added is not None:
             self._checkpoint_document()
-            self._show_status(f"已把 {added} 行加入目錄，並保存辨識章節的設定")
+            self._show_status(f"已把 {added} 行加入目錄，並{saved}")
         elif dialog.result_lines is None or dialog._tool_version == self._text_version:
-            self._show_status("已保存辨識章節的設定")
+            self._show_status(f"已{saved}")
 
     def _add_suspect_lines(self, dialog):
         """可疑章節勾選加入的行：行尾加 [::]、卷級格式設成卷。回傳加了幾行；沒有要加或本文已經改過時回傳 None。"""
