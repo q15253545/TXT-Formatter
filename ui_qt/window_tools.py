@@ -892,9 +892,14 @@ class ToolWindowsMixin:
             return
 
     def _load_update_source(self, path: str):
-        """讀新檔、辨識章節（照目前的辨識設定）、跟本文比對：回傳（新檔的行, 目錄項目, 比對結果, 繁簡轉換）。"""
-        content, _damaged, _encoding = self._read_document(
-            path, packaged_encoding(path) or smart_detect_encoding(path))
+        """讀新檔、辨識章節（照目前的辨識設定）、跟本文比對：回傳（新檔的行, 目錄項目, 比對結果, 繁簡轉換）；
+        沒有讀成（讀不到、使用者取消）回傳 None。"""
+        try:
+            content, _damaged, _encoding = self._read_document(
+                path, packaged_encoding(path) or smart_detect_encoding(path))
+        except OSError as error:
+            self._report_read_failure(path, error)
+            return None
         if content is None:
             return None
         content, _boms, _zero_width, _breaks = strip_invisible_chars(content)

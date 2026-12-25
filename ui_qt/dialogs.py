@@ -58,7 +58,6 @@ def decode_failure(parent, filename: str, encoding: str, choices: list, remember
     lossy_button = buttons.addButton("容錯開啟", QDialogButtonBox.ButtonRole.DestructiveRole)
     retry_button = buttons.addButton("用這個編碼重新讀取", QDialogButtonBox.ButtonRole.AcceptRole)
     retry_button.setObjectName("primary")
-    retry_button.setDefault(True)
     result = {"action": None}
     retry_button.clicked.connect(lambda: (result.update(action="retry"), dialog.accept()))
     lossy_button.clicked.connect(lambda: (result.update(action="lossy"), dialog.accept()))
@@ -88,7 +87,6 @@ def ask_password(parent, filename: str, wrong: bool = False):
     cancel_button = buttons.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
     open_button = buttons.addButton("開啟", QDialogButtonBox.ButtonRole.AcceptRole)
     open_button.setObjectName("primary")
-    open_button.setDefault(True)
     open_button.clicked.connect(dialog.accept)
     cancel_button.clicked.connect(dialog.reject)
     footer.addWidget(buttons)

@@ -103,6 +103,14 @@ from .window_tools import ToolWindowsMixin
 from .window_toc_edit import TocEditMixin
 
 
+def _file_size(path: str) -> int:
+    """檔案大小；檔案不見了、讀不到算 0（真的去讀的時候再說明原因）。"""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
 class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     @property
     def tokens(self):
@@ -967,7 +975,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
                 self.load_file_path(paths[0])
             return
         # 合計很大時先問：合成一份之後排版、檢查都跟著變慢（24 MB 的書一鍵排版約 4 秒）
-        total = sum(os.path.getsize(path) for path in paths if os.path.isfile(path))
+        total = sum(_file_size(path) for path in paths)
         if total > MERGE_WARN_BYTES and not dialogs.confirm(
                 self, "檔案很大",
                 f"這 {len(paths)} 個檔合計 {total / 1e6:.0f} MB。合併成一份之後，排版、檢查都會很慢，"
@@ -1058,8 +1066,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             try:
                 content, damaged, encoding = self._read_document(path, encoding)
             except OSError as error:
-                log.warning("開啟 %s 失敗：%r", path, error)
-                dialogs.error(self, "讀取失敗", f"無法開啟檔案：\n{path}\n\n{describe_file_error(error)}")
+                self._report_read_failure(path, error)
                 return
             if content is None:
                 return
@@ -1221,6 +1228,11 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         if info.get("author"):
             self.metadata_bar.author_input.setText(info["author"])
 
+    def _report_read_failure(self, path: str, error: OSError):
+        """讀不到檔（被別的程式佔用、沒有權限、檔案不見了）：說原因和下一步，目前的本文不動。"""
+        log.warning("開啟 %s 失敗：%r", path, error)
+        dialogs.error(self, "讀取失敗", f"無法開啟檔案：\n{path}\n\n{describe_file_error(error)}")
+
     def _read_document(self, path: str, encoding: str, remember: dict | None = None):
         """remember：合併好幾個檔時給一個 dict——讀不了的 EPUB、Word 不跳錯誤（記在 remember["error"]，
         呼叫端略過這個檔、最後一起列出），編碼不符的詢問可以「後面的檔案也這樣處理」。"""
@@ -1357,14 +1369,14 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         """換編碼＝整份重新讀檔，會丟掉目前的修改，所以要先問過。"""
         if not self.input_file:
             return
-        if not self._confirm_discard_changes():
-            # 使用者取消：下拉選單要轉回原本的編碼，不然顯示的跟實際讀的不一致。
-            current = next((label for label, codec in ENCODING_CODECS.items()
-                            if codec == self.detected_encoding), "自動")
-            self.metadata_bar.set_encoding_choice(current)
-            return
-        encoding = smart_detect_encoding(self.input_file) if choice == "自動" else ENCODING_CODECS[choice]
-        self.load_file_path(self.input_file, encoding=encoding)
+        if self._confirm_discard_changes():
+            encoding = smart_detect_encoding(self.input_file) if choice == "自動" else ENCODING_CODECS[choice]
+            self.load_file_path(self.input_file, encoding=encoding)
+        # 沒有換成（使用者取消、檔案讀不到、編碼不符選了不開）：下拉選單要轉回原本的編碼，
+        # 不然顯示的跟實際讀的不一致。有換成時這裡得到的就是新的編碼。
+        current = next((label for label, codec in ENCODING_CODECS.items()
+                        if codec == self.detected_encoding), "自動")
+        self.metadata_bar.set_encoding_choice(current)
 
     def _set_editor_text(self, text: str, map_row=None):
         """換掉整份內容（行距一起套，避免分兩階段變化）。
@@ -1669,7 +1681,8 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
                           i18n.T("剛才的操作沒有完成，詳細內容已寫入記錄檔：\n")
                           + f"{app_log.LOG_FILE}\n\n{summary}", parent=self)
         open_button = box.addButton(i18n.T("開啟記錄檔資料夾"), QMessageBox.ButtonRole.ActionRole)
-        box.addButton(i18n.T("確定"), QMessageBox.ButtonRole.AcceptRole)
+        # 沒有「取消」類的按鈕時 Qt 不知道 Esc、✕ 要按哪一顆，兩個都會沒反應
+        box.setEscapeButton(box.addButton(i18n.T("確定"), QMessageBox.ButtonRole.AcceptRole))
         box.exec()
         if box.clickedButton() is open_button:
             self.open_log_folder()

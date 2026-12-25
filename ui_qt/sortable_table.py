@@ -168,6 +168,11 @@ class PreviewTable(QTableWidget):
 
     click_again_closes = False     # 下面有前後文預覽時由 ContextPreview.stacked_under 打開
 
+    def __init__(self, *args):
+        super().__init__(*args)
+        # 預設 Tab 只在格子之間繞，永遠到不了下面的按鈕；結果表格都是整列選取，上下鍵就夠了
+        self.setTabKeyNavigation(False)
+
     @staticmethod
     def _has_checkbox(item) -> bool:
         # 格子預設就帶 ItemIsUserCheckable 旗標：有設過勾選狀態的才是真的勾選框

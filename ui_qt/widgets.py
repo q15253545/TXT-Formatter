@@ -605,15 +605,48 @@ class VDivider(QFrame):
         self.setFixedHeight(24)
 
 
-class _EnterStaysLocal(QObject):
-    """輸入框、數字框、表格裡按 Enter 只做那一欄自己的事（加標點、從範例產生…）：沒被吃掉的 Enter
-    會一路傳到對話框，按下預設的主要按鈕（保存並重掃、刪除已勾選項目），視窗就關了或內容被改了。
-    焦點在按鈕上時按 Enter 照常按那顆按鈕（按鈕自己會處理，不會傳到這裡）。"""
+class _DialogEnterKey(QObject):
+    """視窗裡按 Enter 做什麼，由 dialog_frame 統一裝上，每個視窗不用（也不要）自己 setDefault。
 
-    def eventFilter(self, watched, event):
-        return (event.type() == QEvent.Type.KeyPress
+    1. 主要按鈕（objectName 是 primary）就是預設按鈕，在視窗顯示時才設定：按鈕還沒放進視窗就 setDefault 的話，
+       QDialog 不知道有這顆預設按鈕，顯示時會改挑 Tab 順序的第一顆，按 Enter 就變成「取消」。
+       套了樣式表時按鈕列會重排 Tab 順序，Windows 上剛好挑對，所以不能靠試跑一次沒事就當作沒問題。
+    2. 工具視窗（enter_submits=False）：輸入框、數字框、表格裡按 Enter 只做那一欄自己的事（加標點、從範例產生…）。
+       沒被吃掉的 Enter 會一路傳到對話框，按下主要按鈕（保存並重掃、刪除已勾選項目），視窗就關了或內容被改了。
+       焦點在按鈕上時按 Enter 照常按那顆按鈕（按鈕自己會處理，不會傳到這裡）。
+    3. 工具視窗一打開，焦點不能停在主要按鈕上：Tab 順序的第一個是按鈕（上移、換一個檔案…）時，QDialog 會把
+       焦點改給預設按鈕，選檔時多按到的一下 Enter 就直接合併、加入了。改放在表格上。"""
+
+    def __init__(self, dialog, body_host, enter_submits: bool):
+        super().__init__(dialog)
+        self._body_host = body_host
+        self._enter_submits = enter_submits
+
+    def eventFilter(self, dialog, event):
+        if event.type() == QEvent.Type.Show and not event.spontaneous():
+            # 只看按鈕列的：內容裡也可能有一顆實心按鈕（可疑章節的「加入已勾選項目」），它只管那一頁
+            primary = next((button for button in dialog.findChildren(QPushButton, "primary")
+                            if not self._body_host.isAncestorOf(button)), None)
+            if primary is not None:
+                primary.setDefault(False)      # 已經標成預設的話，再設一次 Qt 會直接略過
+                primary.setDefault(True)
+            if not self._enter_submits and dialog.focusWidget() is None:
+                self._focus_content(dialog)
+        return (not self._enter_submits and event.type() == QEvent.Type.KeyPress
                 and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
                 and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier))
+
+    @staticmethod
+    def _focus_content(dialog):
+        stops, widget = [], dialog.nextInFocusChain()
+        while widget is not dialog:
+            if widget.focusPolicy() & Qt.FocusPolicy.TabFocus and widget.isEnabled() and widget.isVisibleTo(dialog):
+                stops.append(widget)
+            widget = widget.nextInFocusChain()
+        if stops and isinstance(stops[0], QPushButton):
+            target = next((stop for stop in stops if isinstance(stop, QAbstractItemView)), None)
+            if target is not None:
+                target.setFocus()
 
 
 def dialog_frame(dialog, margins=(20, 18, 20, 14), enter_submits: bool = False, intro: str = ""):
@@ -621,15 +654,13 @@ def dialog_frame(dialog, margins=(20, 18, 20, 14), enter_submits: bool = False, 
     （跟側邊卡片置底的按鈕同一種做法）。回傳（內容用的 QVBoxLayout, 按鈕列用的 QHBoxLayout）。
 
     enter_submits：只有簡單的確認視窗（新增章節、匯出設定…）在輸入框按 Enter 等於按主要按鈕；
-    工具視窗的 Enter 只做那一欄的事（見 _EnterStaysLocal）。
+    工具視窗的 Enter 只做那一欄的事。主要按鈕的 objectName 設成 primary 就會是預設按鈕（見 _DialogEnterKey）。
     intro：內容最上面一行灰字，一句話說明這個視窗做什麼（不重複視窗標題）。"""
-    if not enter_submits:
-        guard = _EnterStaysLocal(dialog)
-        dialog.installEventFilter(guard)
     outer = QVBoxLayout(dialog)
     outer.setContentsMargins(0, 0, 0, 0)
     outer.setSpacing(0)
     body_host = QWidget()
+    dialog.installEventFilter(_DialogEnterKey(dialog, body_host, enter_submits))
     body = QVBoxLayout(body_host)
     left, top, right, bottom = margins
     body.setContentsMargins(left, top, right, bottom)
