@@ -1,7 +1,7 @@
 """內嵌 SVG 線條圖示。
 
-圖形採用使用者提供的 Lucide 圖示包（/icon，Lucide v1.8.0，ISC 授權，
-授權全文見 icon/LICENSE-LUCIDE.txt）。路徑直接內嵌在這個檔案裡、不在執行
+圖形採用 Lucide v1.8.0（ISC，部分圖示源自 Feather、MIT；授權全文見
+licenses/Lucide.txt）。路徑直接內嵌在這個檔案裡、不在執行
 時讀取外部檔案：顏色在畫的時候才代入，同一份路徑就能跟著主題色與 hover
 狀態換色。用 QSvgRenderer 畫到 QPixmap 上再包成 QIcon。
 """

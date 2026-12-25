@@ -12,7 +12,7 @@ from PySide6.QtGui import (
     QTextCharFormat, QTextCursor, QTextLayout,
 )
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPlainTextEdit,
+    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPlainTextEdit,
     QPushButton, QScrollArea,
     QSizePolicy, QSplitter, QSplitterHandle, QStyle, QStyleOptionViewItem, QTabBar, QTextEdit, QSlider, QSpinBox, QStyledItemDelegate, QToolButton, QVBoxLayout,
     QTreeWidget, QWidget,
@@ -191,6 +191,7 @@ class ThemeButton(QToolButton):
             # 「\t」後面的字會靠右顯示（選單的快速鍵欄位），拿來放目前主題的打勾。
             label = i18n.T(tokens.label) + ("\t✓" if tokens.name == self._current else "")
             action = menu.addAction(icons.make_swatch_icon(tokens.bg, tokens.primary_bg, 16), label)
+            action.setIconVisibleInMenu(True)
             action.setData(tokens.name)
             action.triggered.connect(lambda _checked=False, name=tokens.name: self.themeSelected.emit(name))
         return menu
@@ -434,10 +435,16 @@ class AppWidgetPolisher(QObject):
     5. 按鈕不接受滑鼠點擊取得焦點（只接受 Tab）：「產生」這類一次動作的
        按鈕按完會一直掛著焦點框，看起來像還開著。按鈕行為的規則見 UI_RULES.md。
     6. 捲動區一律預留直向捲軸的位置（見 reserve_scrollbar_gutter）。
-    7. 點得下去的元件用手指游標。"""
+    7. 點得下去的元件用手指游標。
+    8. 選單不畫 Qt 自己帶的圖示（右鍵選單的剪下、貼上…）：那些圖示的顏色跟著 Windows 的深淺色走，
+       不跟本程式的主題，淺色主題會變成白底白圖示。要畫的（主題色塊）自己設 setIconVisibleInMenu。"""
 
     _HINTING = QFont.HintingPreference.PreferFullHinting
     _FONT_EVENTS = (QEvent.Type.Polish, QEvent.Type.FontChange)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_DontShowIconsInMenus)
 
     def eventFilter(self, watched, event):
         # 4. 介面切成簡體時，之後才打開的對話框、右鍵選單在顯示前轉換文字。
@@ -966,6 +973,7 @@ class HoverIconButton(QPushButton):
 
     def __init__(self, icon_name: str, text: str, *, size: int = 16, parent=None):
         super().__init__(text, parent)
+        self.setObjectName("cardButton")        # 圖示、文字靠左：上下好幾顆時圖示才對得齊
         self._icon_name = icon_name
         self._size = size
         self._color = self._hover_color = self._disabled_color = "#000000"
@@ -1932,10 +1940,8 @@ class NoticeBar(QFrame):
         self._relayout_timer.timeout.connect(self._relayout)
         self.hide()
 
-    def add_button(self, text: str, primary: bool = False) -> QPushButton:
+    def add_button(self, text: str) -> QPushButton:
         button = QPushButton(text)
-        if primary:
-            button.setObjectName("primary")
         self._buttons.addWidget(button)
         self._relayout_timer.start()
         return button

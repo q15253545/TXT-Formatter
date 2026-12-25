@@ -80,6 +80,7 @@ class _CandidatePane(QWidget):
     """一張候選表格＋選取按鈕＋狀態列。非正文內容的三個分頁共用。"""
 
     highlighted = Signal(int, int)
+    checksChanged = Signal()                    # 勾選的項目變了（或換了一批候選）
 
     def __init__(self, second_column: str, lines_source=lambda: [], parent=None):
         super().__init__(parent)
@@ -138,6 +139,9 @@ class _CandidatePane(QWidget):
                           if kept.get(index, self._candidates[index]["confidence"] == "高")}
         self.refresh()
 
+    def has_checked(self) -> bool:
+        return bool(self._selected)
+
     def selected_candidates(self) -> list:
         return [self._candidates[index] for index in sorted(self._selected)]
 
@@ -177,6 +181,7 @@ class _CandidatePane(QWidget):
 
     def update_status(self):
         self.header_check.refresh()
+        self.checksChanged.emit()
         if not self._candidates:
             i18n.set_text(self.status_label, self._empty_text)
             return
@@ -313,6 +318,7 @@ class AdScanDialog(QDialog):
         layout.setSpacing(12)
         pane = _CandidatePane("類型", lambda: self._raw_lines)
         pane.highlighted.connect(self.candidateHighlighted.emit)
+        pane.checksChanged.connect(self._update_action_enabled)
         label = QLabel("偵測類型")
         label.setObjectName("fileLabel")
         button = ChoiceMenuButton([(item, AD_CATEGORY_LABELS[item], _CATEGORY_TIPS.get(item, ""))
@@ -331,12 +337,16 @@ class AdScanDialog(QDialog):
         if not self._waiting or not self.isVisible():
             return                  # already scanned, or closed while waiting
         self._waiting = False
-        self.delete_button.setEnabled(True)
         self._run_scan()
 
     def _update_action_label(self, *_args):
         replaces = self.tabs.currentIndex() == ADS_TAB
         i18n.set_text(self.delete_button, "處理已勾選項目" if replaces else "刪除已勾選項目")
+        self._update_action_enabled()
+
+    def _update_action_enabled(self):
+        """目前這一頁沒有勾選就不能按（跟標點校對、重複章節一樣）。"""
+        self.delete_button.setEnabled(not self._waiting and self._current_pane().has_checked())
 
     def _build_repeat_page(self, repeat_settings) -> QWidget:
         """重複段落：整本出現好幾次的同一段文字（廣告常這樣重複貼）。太短的分段符號
@@ -359,6 +369,7 @@ class AdScanDialog(QDialog):
 
         pane = _CandidatePane("次數", lambda: self._raw_lines)
         pane.highlighted.connect(self.candidateHighlighted.emit)
+        pane.checksChanged.connect(self._update_action_enabled)
         layout.addWidget(pane, 1)
         self._panes[REPEAT_TAB] = pane
 

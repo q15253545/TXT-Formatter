@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import i18n
-from .widgets import Divider, HoverIconButton, IconButton, PanelScroll, ToggleSwitch, make_card_header
+from .widgets import Divider, FlowLayout, HoverIconButton, IconButton, PanelScroll, ToggleSwitch, make_card_header
 
 MISSING_CHECK_MODES = ["僅檢查中間缺口", "每卷從第1章起算", "同作品跨卷接續"]
 
@@ -78,8 +78,8 @@ class ChapterPanel(QWidget):
         root.addWidget(self.show_markers_toggle)
         root.addWidget(Divider())
 
-        # 檢查章節：缺章、重複、順序錯亂、字數異常一起列在結果區，每一類旁邊直接是處理的入口
-        # （重複章節、依章號重排、章節字數）。範圍只有看結果時才要選，放在結果區最上面。
+        # 檢查章節：缺章、重複、順序錯亂、字數異常一起列在結果區，處理的入口（重複章節、依章號重排、
+        # 章節字數）是結果區最下面的小按鈕。範圍只有看結果時才要選，放在結果區最上面。
         self.missing_mode_combo = QComboBox()
         self.missing_mode_combo.addItems(MISSING_CHECK_MODES)
         self.missing_mode_combo.currentIndexChanged.connect(lambda _index: self.missing_mode_changed.emit())
@@ -120,7 +120,7 @@ class ChapterPanel(QWidget):
         self.report_pane = QFrame()
         self.report_pane.setObjectName("reportPane")
         pane_layout = QVBoxLayout(self.report_pane)
-        pane_layout.setContentsMargins(12, 8, 6, 10)
+        pane_layout.setContentsMargins(12, 8, 12, 10)
         pane_layout.setSpacing(4)
 
         title_row = QHBoxLayout()
@@ -134,6 +134,7 @@ class ChapterPanel(QWidget):
         title_row.addWidget(self.report_close_button)
         pane_layout.addLayout(title_row)
         pane_layout.addWidget(self.missing_mode_combo)
+        pane_layout.addSpacing(4)
 
         scroll = QScrollArea()
         scroll.setObjectName("panelScroll")
@@ -150,6 +151,19 @@ class ChapterPanel(QWidget):
         i18n.skip(self.report_label)
         scroll.setWidget(self.report_label)
         pane_layout.addWidget(scroll, 1)
+
+        # 連結只用來跳到那一章；會打開視窗處理的是按鈕，固定在結果下面，結果再長也看得到
+        actions = QWidget()
+        action_layout = FlowLayout(actions, h_spacing=6, v_spacing=6)
+        action_layout.setContentsMargins(0, 6, 0, 0)
+        self.report_buttons: dict[str, QPushButton] = {}
+        for key, text in (("duplicates", "重複章節"), ("words", "章節字數"), ("reorder", "依章號重排")):
+            button = QPushButton(text)
+            button.setObjectName("tagChip")
+            button.clicked.connect(lambda _checked=False, key=key: self.report_link_activated.emit(key))
+            action_layout.addWidget(button)
+            self.report_buttons[key] = button
+        pane_layout.addWidget(actions)
         self.report_pane.hide()
         return self.report_pane
 
@@ -185,15 +199,17 @@ class ChapterPanel(QWidget):
             self._render_report()
 
     def _render_report(self):
-        """由上到下分段：總結 → 各卷的缺口／重複／順序錯亂（可點，跳到附近章節）→ 字數異常 → 其他檢查的入口、備註。"""
+        """由上到下分段：總結 → 各卷的缺口／重複／順序錯亂（可點，跳到附近章節）→ 字數異常 → 備註；處理的按鈕在下面。"""
         T = i18n.T
         report = self._report
         tokens = self._tokens
         warn = tokens.warn_text if tokens else "#B4383C"
         ok = tokens.ok_text if tokens else "#1F7A4C"
         muted = tokens.text_muted if tokens else "#647084"
-        accent = tokens.accent if tokens else "#3869D8"
-        link = f'<a href="{{}}" style="color:{accent};text-decoration:none">{{}}</a>'
+        # 互動色，不是重點色：重點色是給按鈕當底色的，深色主題拿來寫字太暗。
+        # 加底線：簡約白、純黑的互動色跟內文幾乎同色，只靠顏色看不出能點
+        link_color = tokens.icon_hover if tokens else "#2F5CC4"
+        link = f'<a href="{{}}" style="color:{link_color};text-decoration:underline">{{}}</a>'
         parts = []
         total, mode = report["total"], T(report["mode"])
         words = report.get("words", [])
@@ -214,14 +230,10 @@ class ChapterPanel(QWidget):
                     continue
                 label = html.escape(group["label"]) if group["label"] != "全書" else T("全書")
                 lines, typos, strays, misplaced = [], [], [], []
-                any_dup = False
                 for entry in group["entries"]:
                     start, end = entry["start"], entry["end"]
                     if entry["kind"] == "dup":
-                        # 第一筆重複旁邊直接是處理的入口（重複章節視窗）
-                        handle = "" if any_dup else "　" + link.format("duplicates", T("處理重複章節"))
-                        any_dup = True
-                        lines.append(link.format(f"{index}|{start}|dup", T(f"第 {start} 章重複")) + handle)
+                        lines.append(link.format(f"{index}|{start}|dup", T(f"第 {start} 章重複")))
                         continue
                     if entry["kind"] == "misplaced":
                         misplaced.append(link.format(f"line|{entry['row']}", T(
@@ -249,8 +261,7 @@ class ChapterPanel(QWidget):
                                      f'{T(f"↳ 還有 {len(found) - 3} 行沒收錄")}</span>')
                 body = "<br>".join(f"· {line}" for line in lines)
                 if misplaced:
-                    body += ((("<br>" if body else "") + f'<span style="font-weight:600">{T("順序錯亂")}</span>'
-                              + "　" + link.format("reorder", T("依章號重排")) + "<br>")
+                    body += ((("<br>" if body else "") + f'<span style="font-weight:600">{T("順序錯亂")}</span><br>')
                              + "<br>".join(f"· {item}" for item in misplaced))
                 for title, note, items in ((T("可能打錯的章號"), T("照前後章的章號算進去了"), typos),
                                            (T("可能不是章節"), T("章號跟前後章接不上，沒有算進檢查"), strays)):
@@ -270,16 +281,15 @@ class ChapterPanel(QWidget):
                 items.append(link.format(f"line|{entry['row']}", html.escape(entry["title"])) + f"（{note}）")
             if len(words) > 5:
                 items.append(f'<span style="color:{muted}">{T(f"還有 {len(words) - 5} 章")}</span>')
-            parts.append(f'<p style="margin-top:8px;margin-bottom:0"><b>{T("字數異常")}</b>　'
-                         + link.format("words", T("看章節字數")) + "<br>"
+            parts.append(f'<p style="margin-top:8px;margin-bottom:0"><b>{T("字數異常")}</b><br>'
                          + "<br>".join(f"· {item}" for item in items) + "</p>")
-        # 其他檢查的入口：內容重複（章號不同、不相鄰）的章只在重複章節視窗裡找，這裡不會列出
-        parts.append(f'<p style="margin-top:8px;margin-bottom:0">{T("更多：")}'
-                     + link.format("duplicates", T("重複章節")) + "　"
-                     + link.format("words", T("章節字數")) + "</p>")
         notes = [T("番外與小數章不列入缺章檢查。")]
         parts.append(f'<p style="margin-top:8px;color:{muted}">' + "<br>".join(notes) + "</p>")
         self.report_label.setText("".join(parts))
+        # 重複章節一直留著：內容重複但章號不同、不相鄰的章只在那個視窗裡找，這裡不會列出
+        kinds = {entry["kind"] for group in report["groups"] for entry in group["entries"]}
+        i18n.set_text(self.report_buttons["duplicates"], "處理重複章節" if "dup" in kinds else "重複章節")
+        self.report_buttons["reorder"].setVisible("misplaced" in kinds)
 
     def set_icon_colors(self, color: str, hover: str = "", disabled: str = ""):
         for _icon_name, _text, signal_name in _ACTIONS:

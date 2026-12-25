@@ -22,20 +22,18 @@ class Tokens:
     text: str            # 主要文字（深灰，不用純黑）
     text_muted: str      # 次要文字／說明文字
     text_faint: str      # 佔位文字、停用狀態
-    accent: str          # 強調色（主要按鈕、勾選框、開關、焦點框）
+    accent: str          # 選取色（勾選框、開關、分頁底線、連結）
     accent_text: str     # 強調色按鈕上的文字顏色
     selection_bg: str     # 目錄樹、表格、清單的選取列
     shadow: str           # 卡片陰影顏色（含透明度）
     icon: str             # 圖示線條顏色——跟 text_muted 分開，深色模式要更亮才看得清楚
     icon_hover: str
-    warn_bg: str          # 「未完結」這類提醒用徽章的底色
-    warn_text: str
+    warn_text: str        # 需要處理的提醒文字（檢查章節、提示列的驚嘆號）
     diff_text: str       # 自動修正預覽裡被改掉的字（紅色，深色模式要更亮）
-    ok_bg: str            # 「已完結」這類完成狀態徽章的底色
-    ok_text: str
+    ok_text: str          # 檢查結果沒問題的文字
     find_match_bg: str    # 搜尋命中的底色（其餘筆數）
     find_current_bg: str  # 目前這一筆命中的底色＝文字選取的顏色
-    jump_bg: str          # 從對話框跳到本文時的整行底色：跟文字選取同色系但較淡，選字時才分得出範圍
+    jump_bg: str          # 跳到本文某一行、逐筆檢查目前這一筆的整行底色：黃色系，跟目錄選取列、文字選取都分得開
     marker_text: str      # 不是原文的內容：顯示中的章節標記（[::]）、目錄的推定卷（UI_RULES.md）
     marker_bg: str
     button_bg: str        # 一般（次要）按鈕
@@ -44,14 +42,14 @@ class Tokens:
     checked_bg: str       # 工具列上「開啟中」的按鈕（排版設定、章節管理…）
     checked_border: str
     checked_text: str     # 開啟中按鈕的文字與圖示；也用在目錄 hover、展開中的摺疊鈕
-    tree_selected_text: str  # 目錄選取列的文字
+    tree_selected_text: str  # 目錄、清單選取列的文字：互動色
     title_text: str       # 本文裡的章節標題（粗體放大）；原則上跟主要文字同色
     toggle_track: str     # 右上角繁／簡切換
     toggle_knob: str
     toggle_text: str
     toggle_text_inactive: str
     toggle_shadow: str
-    primary_bg: str       # 主要按鈕（開啟檔案、一鍵排版、匯出 TXT、套用格式…）
+    primary_bg: str       # 主要按鈕：主視窗只有一鍵排版，工具視窗是置底的主要動作
     primary_hover: str
     primary_text: str
     ad_mark_text: str     # 內容檢查「在本文標示顏色」：廣告
@@ -60,7 +58,7 @@ class Tokens:
 
 
 # 配色邏輯：每個主題只有三種跟互動有關的顏色角色——
-#   主要按鈕色 primary_*：開啟檔案、一鍵排版、匯出 TXT、套用格式的實心底色。
+#   主要按鈕色 primary_*：實心底色，一個視窗只有一顆（主視窗是一鍵排版）。
 #   互動色 icon_hover：滑鼠移上去的文字、圖示、外框；鍵盤焦點框；開啟中按鈕的外框、
 #       文字與圖示（checked_border／checked_text 一律等於它）；目錄滑鼠移上去的字色。
 #       一定要跟 control_text 不同，移上去才看得出變化。
@@ -74,19 +72,19 @@ class Tokens:
 SIMPLE_BLUE = Tokens(
     name="simple_blue", label="簡約藍", is_dark=False,
     bg="#F5F7FA", surface="#FFFFFF", surface_hover="#F6F9FF", surface_active="#F1F5FF", border="#E2E7EE",
-    text="#243044", text_muted="#647084", text_faint="#A9B1BE",
+    text="#243044", text_muted="#566176", text_faint="#A9B1BE",
     accent="#3869D8", accent_text="#FFFFFF",
-    selection_bg="#EDF3FF", shadow="rgba(36, 48, 68, 40)", icon="#243044", icon_hover="#3869D8",
-    warn_bg="#FBE7E7", warn_text="#B4383C", diff_text="#D92D20", ok_bg="#E4F4EA", ok_text="#1F7A4C",
-    find_match_bg="#DCE8FC", find_current_bg="#B6CEF5", jump_bg="#EAF1FD",
+    selection_bg="#DCE7FD", shadow="rgba(36, 48, 68, 40)", icon="#243044", icon_hover="#2F5CC4",
+    warn_text="#B4383C", diff_text="#CF2A1E", ok_text="#1F7A4C",
+    find_match_bg="#DCE8FC", find_current_bg="#B6CEF5", jump_bg="#FFF1CC",
     marker_text="#0F7B6C", marker_bg="#E3F2EF",
     button_bg="#FFFFFF", button_hover="#F6F9FF", button_border="#E2E7EE",
-    checked_bg="#EDF3FF", checked_border="#3869D8", checked_text="#3869D8",
-    tree_selected_text="#243044", title_text="#243044",
-    toggle_track="#E9EDF2", toggle_knob="#FFFFFF", toggle_text="#243044", toggle_text_inactive="#A9B1BE",
+    checked_bg="#DCE7FD", checked_border="#2F5CC4", checked_text="#2F5CC4",
+    tree_selected_text="#2F5CC4", title_text="#243044",
+    toggle_track="#E9EDF2", toggle_knob="#FFFFFF", toggle_text="#243044", toggle_text_inactive="#566176",
     toggle_shadow="#1018271F",
     primary_bg="#3869D8", primary_hover="#315CBE", primary_text="#FFFFFF",
-    ad_mark_text="#C2410C", note_mark_text="#7A4FCF",
+    ad_mark_text="#B93A0A", note_mark_text="#7A4FCF",
     control_text="#243044",
 )
 
@@ -96,57 +94,57 @@ SIMPLE_WHITE = Tokens(
     bg="#F9F9F9", surface="#FFFFFF", surface_hover="#F3F3F3", surface_active="#ECECEC", border="#E5E5E5",
     text="#0D0D0D", text_muted="#5D5D5D", text_faint="#A3A3A3",
     accent="#0D0D0D", accent_text="#FFFFFF",
-    selection_bg="#ECECEC", shadow="rgba(0, 0, 0, 28)", icon="#5D5D5D", icon_hover="#0D0D0D",
-    warn_bg="#FDECEC", warn_text="#C0362C", diff_text="#D92D20", ok_bg="#E7F5EC", ok_text="#1F7A4C",
-    find_match_bg="#E1EBF7", find_current_bg="#C3D8F2", jump_bg="#EEF3FA",
-    marker_text="#2F7D6D", marker_bg="#E6F2EF",
+    selection_bg="#E4E4E4", shadow="rgba(0, 0, 0, 28)", icon="#5D5D5D", icon_hover="#0D0D0D",
+    warn_text="#C0362C", diff_text="#CF2A1E", ok_text="#1F7A4C",
+    find_match_bg="#E1EBF7", find_current_bg="#C3D8F2", jump_bg="#FFF1CC",
+    marker_text="#2B7566", marker_bg="#E6F2EF",
     button_bg="#FFFFFF", button_hover="#F3F3F3", button_border="#D9D9D9",
-    checked_bg="#ECECEC", checked_border="#0D0D0D", checked_text="#0D0D0D",
+    checked_bg="#E4E4E4", checked_border="#0D0D0D", checked_text="#0D0D0D",
     tree_selected_text="#0D0D0D", title_text="#0D0D0D",
     toggle_track="#ECECEC", toggle_knob="#FFFFFF", toggle_text="#0D0D0D", toggle_text_inactive="#5D5D5D",
     toggle_shadow="#0000001F",
     primary_bg="#0D0D0D", primary_hover="#333333", primary_text="#FFFFFF",
-    ad_mark_text="#C2410C", note_mark_text="#6D4FC2",
+    ad_mark_text="#B93A0A", note_mark_text="#6D4FC2",
     control_text="#5D5D5D",
 )
 
-# 淺棕色：米色紙張的閱讀感；除了主要按鈕、勾選框與反白以外都是駝色系
+# 淺棕色：米色紙張的閱讀感；按鈕、開關、選取都是同一個深棕，反白用黃色系
 LIGHT_BROWN = Tokens(
     name="light_brown", label="淺棕色", is_dark=False,
     bg="#F1E7D2", surface="#FBF4E4", surface_hover="#F6EDDA", surface_active="#EADDC5", border="#E4DCC9",
-    text="#4A4130", text_muted="#8C826C", text_faint="#B5AB95",
-    accent="#0284C8", accent_text="#FFFFFF",
-    selection_bg="#F0E5CC", shadow="rgba(74, 65, 48, 30)", icon="#837961", icon_hover="#7A5A32",
-    warn_bg="#F6DCCF", warn_text="#A8432A", diff_text="#C8341F", ok_bg="#DDEBD5", ok_text="#3F7A3A",
-    find_match_bg="#C9DDF3", find_current_bg="#8EBDF0", jump_bg="#DCEAF7",
-    marker_text="#7D6B3A", marker_bg="#ECE3C8",
+    text="#4A4130", text_muted="#6B614B", text_faint="#B5AB95",
+    accent="#75502A", accent_text="#FFFFFF",
+    selection_bg="#E6D7B8", shadow="rgba(74, 65, 48, 30)", icon="#837961", icon_hover="#75502A",
+    warn_text="#A8432A", diff_text="#C2311D", ok_text="#3F7A3A",
+    find_match_bg="#F3DFA0", find_current_bg="#E9C46A", jump_bg="#F6E9BE",
+    marker_text="#766433", marker_bg="#ECE3C8",
     button_bg="#FBF4E4", button_hover="#F6EDDA", button_border="#DBCEB7",
-    checked_bg="#E4D6BC", checked_border="#7A5A32", checked_text="#7A5A32",
-    tree_selected_text="#4A4130", title_text="#4A4130",
-    toggle_track="#EBE5D4", toggle_knob="#FDFBF6", toggle_text="#4A4130", toggle_text_inactive="#8C826C",
+    checked_bg="#E6D7B8", checked_border="#75502A", checked_text="#75502A",
+    tree_selected_text="#75502A", title_text="#4A4130",
+    toggle_track="#EBE5D4", toggle_knob="#FDFBF6", toggle_text="#4A4130", toggle_text_inactive="#6B614B",
     toggle_shadow="#0000001F",
-    primary_bg="#0284C8", primary_hover="#0373AE", primary_text="#FFFFFF",
-    ad_mark_text="#B23A1E", note_mark_text="#6E5494",
+    primary_bg="#75502A", primary_hover="#614122", primary_text="#FFFFFF",
+    ad_mark_text="#A83216", note_mark_text="#6E5494",
     control_text="#4A4130",
 )
 
-# 深色（暖炭）：偏暖的炭黑底、磚紅色的互動色
+# 深色（暖炭）：偏暖的炭黑底；磚紅只用在按鈕與互動，廣告字色與反白用琥珀黃才分得開
 DARK = Tokens(
     name="dark", label="深色", is_dark=True,
     bg="#1C1714", surface="#261F1B", surface_hover="#302824", surface_active="#3A312C", border="#3A322D",
     text="#EDE4DB", text_muted="#A39890", text_faint="#6F655E",
     accent="#A85A48", accent_text="#FFF4EE",
-    selection_bg="#3F3530", shadow="rgba(0, 0, 0, 140)", icon="#BDB0A6", icon_hover="#D4806A",
-    warn_bg="#4A2622", warn_text="#F2A493", diff_text="#FF8F73", ok_bg="#27331F", ok_text="#A8CF8E",
-    find_match_bg="#4E2B25", find_current_bg="#8A3B30", jump_bg="#3E211D",
+    selection_bg="#3F3530", shadow="rgba(0, 0, 0, 140)", icon="#BDB0A6", icon_hover="#E08F79",
+    warn_text="#F2A493", diff_text="#FF8F73", ok_text="#A8CF8E",
+    find_match_bg="#4A3F20", find_current_bg="#6E5A22", jump_bg="#3D3522",
     marker_text="#8FC7B4", marker_bg="#2B3531",
     button_bg="#3A322E", button_hover="#463C37", button_border="#3A322E",
-    checked_bg="#4A2C26", checked_border="#D4806A", checked_text="#D4806A",
-    tree_selected_text="#EDE4DB", title_text="#EDE4DB",
+    checked_bg="#4A2C26", checked_border="#E08F79", checked_text="#E08F79",
+    tree_selected_text="#E08F79", title_text="#EDE4DB",
     toggle_track="#261F1B", toggle_knob="#4A403A", toggle_text="#FFF4EE", toggle_text_inactive="#A39890",
     toggle_shadow="#00000055",
     primary_bg="#A85A48", primary_hover="#BA6A56", primary_text="#FFF4EE",
-    ad_mark_text="#F2926F", note_mark_text="#B9A5E6",
+    ad_mark_text="#E8BE5A", note_mark_text="#B9A5E6",
     control_text="#EDE4DB",
 )
 
@@ -154,19 +152,19 @@ DARK = Tokens(
 BLACK = Tokens(
     name="black", label="純黑", is_dark=True,
     bg="#0A0A0A", surface="#151515", surface_hover="#2E2E2E", surface_active="#333333", border="#262626",
-    text="#C8C8C8", text_muted="#7A7A7A", text_faint="#555555",
+    text="#C8C8C8", text_muted="#8E8E8E", text_faint="#555555",
     accent="#7A7A7A", accent_text="#FFFFFF",
     selection_bg="#303030", shadow="rgba(0, 0, 0, 200)", icon="#A8A8A8", icon_hover="#F0F0F0",
-    warn_bg="#3A1A1C", warn_text="#FF8A8F", diff_text="#FF6B72", ok_bg="#16241A", ok_text="#8CCB9A",
-    find_match_bg="#2A2A2A", find_current_bg="#3E3E3E", jump_bg="#222222",
+    warn_text="#FF8A8F", diff_text="#FF6B72", ok_text="#8CCB9A",
+    find_match_bg="#2A2A2A", find_current_bg="#3E3E3E", jump_bg="#332E1E",
     marker_text="#8FC7B4", marker_bg="#16211E",
     button_bg="#262626", button_hover="#303030", button_border="#262626",
     checked_bg="#363636", checked_border="#F0F0F0", checked_text="#F0F0F0",
-    tree_selected_text="#C8C8C8", title_text="#E8E8E8",
-    toggle_track="#151515", toggle_knob="#3A3A3A", toggle_text="#F0F0F0", toggle_text_inactive="#7A7A7A",
+    tree_selected_text="#F0F0F0", title_text="#E8E8E8",
+    toggle_track="#151515", toggle_knob="#3A3A3A", toggle_text="#F0F0F0", toggle_text_inactive="#8E8E8E",
     toggle_shadow="#00000055",
     primary_bg="#A8A8A8", primary_hover="#B8B8B8", primary_text="#111111",
-    ad_mark_text="#E39A63", note_mark_text="#A99CDF",
+    ad_mark_text="#E8BE5A", note_mark_text="#A99CDF",
     control_text="#C8C8C8",
 )
 
@@ -244,23 +242,9 @@ def build_stylesheet(t: Tokens, chevron_closed_path: str = "", chevron_open_path
         border-bottom: 1px solid {t.border};
     }}
     #badge {{
-        background: {t.surface};
+        background: transparent;
         border: 1px solid {t.border};
         color: {t.text_muted};
-        font-size: 11px;
-        padding: 3px 9px;
-        border-radius: 8px;
-    }}
-    #badgeWarn {{
-        background: {t.warn_bg};
-        color: {t.warn_text};
-        font-size: 11px;
-        padding: 3px 9px;
-        border-radius: 8px;
-    }}
-    #badgeOk {{
-        background: {t.ok_bg};
-        color: {t.ok_text};
         font-size: 11px;
         padding: 3px 9px;
         border-radius: 8px;
@@ -561,6 +545,10 @@ def build_stylesheet(t: Tokens, chevron_closed_path: str = "", chevron_open_path
     QPushButton:focus {{
         border: 1px solid {t.icon_hover};
     }}
+    QPushButton#cardButton {{
+        text-align: left;
+        padding: 8px 12px;
+    }}
     /* 帶下拉選單的按鈕（例如「快速插入」）：箭頭垂直置中放右側，跟目錄的箭頭同款。 */
     QPushButton#menuButton {{
         padding-right: 30px;
@@ -668,11 +656,12 @@ def build_stylesheet(t: Tokens, chevron_closed_path: str = "", chevron_open_path
         border-color: {t.border};
         color: {t.text_faint};
     }}
-    QPushButton#primary[split="left"] {{
+    /* 動作＋旁邊的箭頭（開啟檔案、匯出 TXT）：相鄰的角收小，看起來是同一顆分兩半 */
+    QPushButton#toolbarButton[split="left"] {{
         border-top-right-radius: 3px;
         border-bottom-right-radius: 3px;
     }}
-    QPushButton#primary[split="right"] {{
+    QPushButton#toolbarButton[split="right"] {{
         border-top-left-radius: 3px;
         border-bottom-left-radius: 3px;
         padding: 8px 6px;
@@ -733,8 +722,22 @@ def build_stylesheet(t: Tokens, chevron_closed_path: str = "", chevron_open_path
     }}
     QMenu::separator {{
         height: 1px;
-        background: {t.text_faint};
+        background: {t.border};
         margin: 6px 10px;
+    }}
+    /* 勾選式的選單：跟表格同一種勾選框 */
+    QMenu::indicator {{
+        width: 14px;
+        height: 14px;
+        left: 8px;
+        border: 1.5px solid {t.border};
+        border-radius: 4px;
+        background: {t.surface};
+    }}
+    QMenu::indicator:checked {{
+        border-color: {t.accent};
+        background: {t.accent};
+        image: url({check_path});
     }}
 
     QDialog {{
@@ -836,6 +839,11 @@ def build_stylesheet(t: Tokens, chevron_closed_path: str = "", chevron_open_path
         border-right: 1px solid {t.border};
         padding: 6px 8px;
         font-weight: 600;
+    }}
+    /* 直向、橫向捲軸交會的那一格：不處理的話會畫成一個有框的小方塊 */
+    QAbstractScrollArea::corner {{
+        background: transparent;
+        border: none;
     }}
     QTableCornerButton::section {{
         background: {t.surface};
@@ -1043,9 +1051,9 @@ def build_stylesheet(t: Tokens, chevron_closed_path: str = "", chevron_open_path
         color: {t.text_muted};
         background: transparent;
     }}
-    /* 本文上方的逐筆檢查列：跟目錄上方的提示同一種淡底，看得出「正在檢查」 */
+    /* 本文上方的逐筆檢查列：不加底色，畫面上只有正在看的那一筆有底色 */
     QFrame#reviewBar {{
-        background: {t.selection_bg};
+        background: {t.surface};
         border: none;
         border-bottom: 1px solid {t.border};
     }}
@@ -1053,9 +1061,10 @@ def build_stylesheet(t: Tokens, chevron_closed_path: str = "", chevron_open_path
         font-weight: 600;
     }}
     /* 目錄上方的提示列：好幾條疊在一起時各自有外框、中間留一點距離，圓角才不會黏在一起 */
+    /* 底色比選取列淡，看起來才不像被選取的項目；深色主題再淡一點，裡面的按鈕才看得出來 */
     QFrame#tocHint {{
-        background: {t.selection_bg};
-        border: 1px solid {blend(t.icon_hover, t.selection_bg, 0.35)};   /* 主題的互動色（淺棕是棕色，不是勾選框的藍） */
+        background: {blend(t.selection_bg, t.surface, 0.2 if t.is_dark else 0.45)};
+        border: 1px solid {blend(t.icon_hover, t.selection_bg, 0.35)};
         border-radius: 8px;
     }}
     QFrame#comboPane {{

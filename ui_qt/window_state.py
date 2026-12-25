@@ -2,7 +2,7 @@
 
 MainWindow 的一部分（mixin），只用 MainWindow 的屬性與方法。"""
 
-from PySide6.QtCore import QByteArray, QRect
+from PySide6.QtCore import QRect
 from PySide6.QtGui import QGuiApplication
 
 from core.chapter_parse import SPECIAL_LEVELS
@@ -170,7 +170,7 @@ class WindowStateMixin:
             "metadata_expanded": self.metadata_bar.toggle_button.isChecked(),
             "side_panel": side_panel if self.raw_lines and any(self.raw_lines) else
             (self._pending_side_panel or side_panel),
-            "splitter": bytes(self.splitter.saveState().toHex()).decode("ascii"),
+            "toc_width": self._toc_width,
             "side_width": self.side_card.width() if self.side_card.isVisible() else self._side_width,
             "toc_compact_mode": self.toc_compact_mode,
             "one_click_format": self.options_panel.options_state(),
@@ -235,12 +235,10 @@ class WindowStateMixin:
         tail = state.get("title_tail_allowed")
         if isinstance(tail, str):
             self.title_tail_allowed = tail
-        splitter = state.get("splitter")
-        if isinstance(splitter, str) and splitter:
-            try:
-                self.splitter.restoreState(QByteArray.fromHex(splitter.encode("ascii")))
-            except (ValueError, UnicodeError):
-                pass
+        # 舊版記的是整條分隔線的狀態（splitter），還原時會把功能卡片的寬度分給目錄，不再讀
+        state.pop("splitter", None)
+        if isinstance(state.get("toc_width"), int):
+            self._toc_width = max(0, state["toc_width"])
         if isinstance(state.get("side_width"), int):
             self._side_width = max(0, state["side_width"])
         if state.get("find_regex"):

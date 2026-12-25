@@ -8,7 +8,7 @@ import re
 import sys
 
 from PySide6.QtCore import QEvent, QObject, QRegularExpression, QTimer, Signal
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QSplitter, QWidget
 
 from core.chapter_parse import CN_NUM_FLOAT_PATTERN, compact_toc_label
 
@@ -61,9 +61,20 @@ MARKER_GUIDE = [
 ]
 
 MIN_WINDOW_WIDTH = 680
+TOC_DEFAULT_WIDTH = 280             # 目錄卡片的寬度（使用者拖過就照拖的）；視窗變寬時多出來的都給本文
 MIN_WINDOW_HEIGHT = 420       # 書籍資料收起時；展開時再加上它的高度（_update_minimum_height）
 # 章節管理的預覽開關：狀態列說明的結尾
 _PREVIEW_NOTE = "（預覽：一鍵排版時一起寫進本文，也可以先在目錄上方按「套用到本文」）"
+
+
+class CardSplitter(QSplitter):
+    """主視窗三張卡片的分隔。resized：自己的大小排好之後才發出——視窗的 resizeEvent 那一刻
+    這裡還是舊的寬度，拿來算目錄寬度會算錯（啟動時就設好視窗大小，目錄會偏窄）。"""
+    resized = Signal()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.resized.emit()
 
 
 class _LayoutWatcher(QObject):

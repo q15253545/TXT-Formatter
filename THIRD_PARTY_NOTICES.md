@@ -15,6 +15,7 @@ TXT Formatter 本身的授權見 [LICENSE](LICENSE)（保留所有權利）。�
 | cffi（cryptography 用到） | 2.1.1 | MIT-0 | licenses/cffi.txt | https://github.com/python-cffi/cffi |
 | typing_extensions（pypdf 用到） | 4.15.0 | PSF-2.0 | licenses/Python-PSF.txt | https://github.com/python/typing_extensions |
 | Unicode Character Database 的 EquivalentUnifiedIdeograph.txt（部首字元對照表，`core/unified_ideographs.py`） | 18.0.0 | Unicode License v3 | licenses/Unicode.txt | https://www.unicode.org/Public/UCD/latest/ucd/EquivalentUnifiedIdeograph.txt |
+| Lucide（介面圖示，`ui_qt/icons.py`；部分圖示源自 Feather） | 1.8.0 | ISC（Feather 的部分是 MIT） | licenses/Lucide.txt | https://github.com/lucide-icons/lucide |
 | opencc-python-reimplemented（含 OpenCC 詞典資料） | 0.1.7 | Apache-2.0 | licenses/OpenCC-Apache-2.0.txt、licenses/OpenCC-NOTICE.txt | https://github.com/yichen0831/opencc-python 、https://github.com/BYVoid/OpenCC |
 
 程式是用 PyInstaller 打包的。PyInstaller 的授權（GPL-2.0 加上例外條款）明文允許用它打包、散佈任何程式，

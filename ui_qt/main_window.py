@@ -27,7 +27,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-    QProgressDialog, QSplitter, QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QProgressDialog, QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from core.cn_numerals import chinese_to_arabic
@@ -92,7 +92,7 @@ from . import __version__
 from .window_common import (
     DEFAULT_STRUCTURE_MODE, EDITOR_BASE_FONT_PX, EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, MARKER_GUIDE,
     MARK_SCAN_DELAY_MS, MAX_HIGHLIGHT_SPANS, MAX_HISTORY_CHARS, MAX_HISTORY_STEPS, MIN_HISTORY_STEPS,
-    MERGE_WARN_BYTES, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, OPEN_FILE_FILTER, PENDING_LINE_MAP_LIMIT, TYPING_CHECKPOINT_DELAY_MS, AUTO_TOC_REFRESH_SECONDS, SIDE_RAIL_GAP, WARM_CHUNK_LINES, WARM_NOW_LINES,
+    CardSplitter, MERGE_WARN_BYTES, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, OPEN_FILE_FILTER, PENDING_LINE_MAP_LIMIT, TYPING_CHECKPOINT_DELAY_MS, AUTO_TOC_REFRESH_SECONDS, SIDE_RAIL_GAP, TOC_DEFAULT_WIDTH, WARM_CHUNK_LINES, WARM_NOW_LINES,
     WARM_START_DELAY_MS, WARM_WAITING_SLICE, _LayoutWatcher, _MARKER_REGEX, _MarkScanSignals, _TocBuildSignals,
     _NUMBER_WITHOUT_UNIT, _ToolDialogWatcher, _chapter_line_mapper, _diff_line_mapper, _format_line_mapper,
     EPUB_ENCODING, NOT_OPENABLE_MESSAGE, PDF_ENCODING, WORD_ENCODING, _line_opcodes, _settle, _tree_depth, openable,
@@ -137,6 +137,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._cut_tail_read = False                 # 這次讀檔去掉了結尾不成字的位元組
         self.special_levels = {}                    # 「辨識章節」改成卷或章的特殊標題（只記跟預設不同的）
         self._side_width = 0                        # 功能卡片最後的寬度：關掉再打開時照這個寬度
+        self._toc_width = 0                         # 使用者拖過的目錄寬度；0 是沒拖過，用預設寬度
         self.max_title_length = MAX_TITLE_LENGTH    # 「辨識格式 → 標題長度」
         self.filename_ongoing = DEFAULT_ONGOING_TEMPLATE     # 匯出檔名格式（連載中／未指定）
         self.filename_completed = DEFAULT_COMPLETED_TEMPLATE  # 匯出檔名格式（已完結）
@@ -310,7 +311,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.metadata_bar.close_file_button.clicked.connect(self.clear_all)
         root.addWidget(self.metadata_bar)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter = CardSplitter(Qt.Orientation.Horizontal)
         self.splitter = splitter
         splitter.setChildrenCollapsible(False)
         # 卡片之間留一小段距離就好：太寬會把畫面切得零碎，完全貼齊又分不出
@@ -419,7 +420,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         # 目錄上方的提示列（widgets.NoticeBar），由上到下：
         # 預覽中——章節管理的預覽開關開著：套用到本文、取消預覽都在這裡，跟預覽的目錄在一起；
         self.preview_bar = NoticeBar()
-        self.preview_apply_button = self.preview_bar.add_button("套用到本文", primary=True)
+        self.preview_apply_button = self.preview_bar.add_button("套用到本文")
         self.preview_apply_button.clicked.connect(self.apply_toc_preview)
         self.preview_bar.add_button("取消預覽").clicked.connect(self.cancel_toc_preview)
         # 目錄是空的、本文卻有很多同一種常用寫法（1 標題、#1…）：提示一鍵加成辨識章節的組合；
@@ -560,8 +561,10 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             card.installEventFilter(self._card_watcher)
 
         splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setStretchFactor(2, 3)
+        splitter.setStretchFactor(1, 0)
+        splitter.setStretchFactor(2, 1)
+        splitter.splitterMoved.connect(self._on_card_dragged)
+        splitter.resized.connect(self._fit_toc_width)
 
         splitter_wrap = QWidget()
         splitter_wrap_layout = QHBoxLayout(splitter_wrap)
@@ -571,7 +574,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.side_rail = SideRail([
             ("options", "sliders-horizontal", "排版"),
             ("chapter", "list-tree", "章節"),
-            ("content", "file-check", "檢查"),
+            ("content", "file-check", "內容"),
             ("find", "text-search", "尋找"),
         ])
         self.side_rail.toggled.connect(self._on_side_rail_toggled)
@@ -631,11 +634,10 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         open_group = QHBoxLayout()
         open_group.setSpacing(2)
         self.open_button = self._add_text_button(
-            open_group, "folder-open", "開啟檔案", "", self.open_file, "Ctrl+O", primary=True)
+            open_group, "folder-open", "開啟檔案", "", self.open_file, "Ctrl+O")
         self.open_button.setProperty("split", "left")
         self.open_menu_button = self._add_text_button(
-            open_group, "chevron-down", "", "開啟檔案、接續更新章節、合併多個檔案", self._show_open_menu, None,
-            primary=True)
+            open_group, "chevron-down", "", "開啟檔案、接續更新章節、合併多個檔案", self._show_open_menu, None)
         self.open_menu_button.setProperty("split", "right")
         layout.addLayout(open_group)
         self.open_menu = QMenu(self)
@@ -670,10 +672,10 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         save_group = QHBoxLayout()
         save_group.setSpacing(2)
         self.save_button = self._add_text_button(
-            save_group, "download", "匯出 TXT", "", self.save_file_as, "Ctrl+S", primary=True)
+            save_group, "download", "匯出 TXT", "", self.save_file_as, "Ctrl+S")
         self.save_button.setProperty("split", "left")
         self.filename_button = self._add_text_button(
-            save_group, "chevron-down", "", "匯出設定", self.open_filename_dialog, None, primary=True)
+            save_group, "chevron-down", "", "匯出設定", self.open_filename_dialog, None)
         self.filename_button.setProperty("split", "right")
         layout.addLayout(save_group)
         return header
@@ -2998,12 +3000,13 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     def _resize_cards_for_side_panel(self, sizes, opening: bool):
         """開、關功能卡片時目錄卡片維持原本的寬度，只由本文卡片讓出或拿回：
         關掉時目錄移到左邊那個位置，不是目錄變寬。"""
-        side, tree, editor = sizes
+        side, _tree, editor = sizes
+        tree = self._toc_target_width()
         handle = self.splitter.handleWidth()
         if not opening:
             self._side_width = side
             self._update_minimum_width(settle=True)
-            self.splitter.setSizes([0, tree, editor + side + handle])
+            self.splitter.setSizes([0, tree, max(0, self.splitter.width() - tree - handle)])
             return
         self._update_minimum_width(settle=True)
         side = max(self._side_width, self.side_card.minimumSizeHint().width())
@@ -3013,6 +3016,27 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         editor = max(self.editor_card.minimumSizeHint().width(), available - side - tree - 2 * handle)
         tree = max(self.tree_card.minimumSizeHint().width(), available - side - editor - 2 * handle)
         self.splitter.setSizes([side, tree, editor])
+
+    def _toc_target_width(self) -> int:
+        """目錄該有的寬度：拖過就照拖的，沒拖過用預設；視窗窄的時候照比例縮，本文才不會太擠。"""
+        total = self.splitter.width()
+        if self._toc_width:
+            return min(self._toc_width, total // 2)
+        return min(TOC_DEFAULT_WIDTH, total // 4)
+
+    def _fit_toc_width(self):
+        """視窗大小改變後把目錄調回該有的寬度，其餘都給本文。"""
+        side = self.side_card.width() if not self.side_card.isHidden() else 0
+        handles = self.splitter.handleWidth() * (2 if side else 1)
+        room = self.splitter.width() - side - handles
+        tree = max(self.tree_card.minimumSizeHint().width(),
+                   min(self._toc_target_width(), room - self.editor_card.minimumSizeHint().width()))
+        if room > tree and self.tree_card.width() != tree:
+            self.splitter.setSizes([side, tree, room - tree])
+
+    def _on_card_dragged(self, _position: int, _handle: int):
+        """記住使用者拖出來的目錄寬度（拖功能卡片右邊那條線時目錄也會變，一樣照畫面上的記）。"""
+        self._toc_width = self.tree_card.width()
 
     def _update_minimum_width(self, settle: bool = False):
         """視窗最窄：工具列只剩圖示的寬度，跟目前顯示的卡片都完整放得下的寬度，取大的

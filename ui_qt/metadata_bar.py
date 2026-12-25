@@ -213,15 +213,9 @@ class MetadataBar(QWidget):
         menu.exec(self.filename_label.mapToGlobal(pos))
 
     def set_status_badge(self, text: str):
-        """連載狀態用顏色區分：未完結偏紅提醒、已完結偏綠，其餘維持中性灰。"""
+        """連載狀態一律中性灰框：這是書的資料，不是需要處理的問題。"""
         i18n.set_text(self.status_badge, text)
         self.status_badge.setVisible(bool(text))
-        object_name = {"未完結": "badgeWarn", "已完結": "badgeOk"}.get(text, "badge")
-        if self.status_badge.objectName() != object_name:
-            self.status_badge.setObjectName(object_name)
-            # objectName 換了之後樣式表不會自動重算，要自己踢一次。
-            self.status_badge.style().unpolish(self.status_badge)
-            self.status_badge.style().polish(self.status_badge)
 
     def book_title(self) -> str:
         return self.title_input.text().strip()
