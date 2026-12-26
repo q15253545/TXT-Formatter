@@ -1,120 +1,221 @@
-"""「說明」視窗（「更多」選單、F1）：章節標記、校對標記、設定檔。
-每一節一個粗體標題、後面括號寫這一節的範圍；內容放在淺色底的表格裡，跟介面同一個字級。"""
+"""「說明」視窗（「更多」選單、F1）：快捷鍵、標記與顏色、設定檔。"""
 
-import html
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
-)
+from PySide6.QtCore import QRectF, QSize, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtWidgets import QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget
 
 from . import i18n
-from .theme import S4, S8, S12, S16, S24
-from .widgets import Divider, size_dialog
+from .proof_marks import wave_path
+from .theme import BODY_FONTS, BODY_PX, LINE, S4, S8, S12, S16, S24, active_tokens
+from .widgets import Divider, PanelScroll
+from .window_frame import WindowSize, add_button, dialog_frame
+
+# 兩欄；每一節（標題, [(做什麼, 按鍵)]）
+SHORTCUTS = (
+    (("檔案", (("開啟檔案", "Ctrl+O"), ("匯出", "Ctrl+S"), ("貼上文字成新文件", "Ctrl+V"))),
+     ("編輯", (("復原", "Ctrl+Z"), ("重做", "Ctrl+Y"), ("一鍵排版", "Ctrl+Enter"), ("尋找", "Ctrl+F"), ("取代", "Ctrl+H"),
+              ("尋找：下一個、上一個", "Enter、Shift+Enter"), ("放大、縮小", "Ctrl＋滾輪"), ("縮放回到 100%", "Ctrl+0"),
+              ("重新掃描目錄", "F5"), ("到最前面", "Ctrl+Home"), ("到最後面", "Ctrl+End")))),
+    (("檢查清單", (("下一筆", "F8"), ("上一筆", "Shift+F8"), ("移動", "↑ ↓"), ("到本文那一行", "Enter"), ("收合、展開分組", "← →"),
+                ("勾選", "空白鍵"), ("只處理這一筆", "Delete"))),
+     ("閱讀版面", (("上一章", "←"), ("下一章", "→"), ("離開", "Esc"))),
+     ("視窗", (("換到下一區", "F6"), ("收起清單、關閉視窗", "Esc"), ("說明", "F1"), ("開啟記錄檔資料夾", "Ctrl+Shift+L")))),
+)
+_CUT, _MAYBE, _WAVE, _HIT, _ADDED = range(5)
+_MARKS = ((_CUT, "勾選後會刪去或改掉的字，理由在右側旁註"), (_MAYBE, "找到了，沒有勾選"),
+          (_WAVE, "要分段、要加入目錄，或需手動處理的字"), (_HIT, "目前這一筆"),
+          (_ADDED, "程式加上去、檔案裡沒有的字：章節標記、預覽中的標題"))
+_MARK_W = 84
+
+
+class _Sample(QWidget):
+    """「文字」兩個字，畫上本文裡的那一種標記。"""
+
+    def __init__(self, kind: int):
+        super().__init__()
+        self._kind = kind
+        self.setFixedWidth(_MARK_W)
+
+    def _face(self) -> QFont:
+        font = QFont(list(BODY_FONTS))
+        font.setPixelSize(BODY_PX)
+        return font
+
+    def sizeHint(self):
+        return QSize(_MARK_W, QFontMetrics(self._face()).height())
+
+    def paintEvent(self, _event):
+        tokens, text = active_tokens(), i18n.T("文字")
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setFont(self._face())
+        metrics = painter.fontMetrics()
+        wide, base = metrics.horizontalAdvance(text), metrics.ascent()
+        if self._kind == _HIT:
+            painter.fillRect(QRectF(0, 0, wide, metrics.height()), QColor(tokens.hit))
+        painter.setPen(QColor(tokens.pencil if self._kind == _ADDED else tokens.ink))
+        painter.drawText(0, base, text)
+        mark = QColor(tokens.mark)
+        if self._kind == _CUT:
+            painter.fillRect(QRectF(0, base - metrics.strikeOutPos(), wide, 1.5), mark)
+        elif self._kind == _MAYBE:
+            painter.setPen(QPen(mark, LINE, Qt.PenStyle.DashLine))
+            painter.drawLine(0, base + S4, wide, base + S4)
+        elif self._kind == _WAVE:
+            painter.setPen(QPen(mark, LINE))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(wave_path(0, wide, base + S4))
+        painter.end()
+
+    def refresh_theme(self):
+        self.update()
 
 
 class HelpDialog(QDialog):
-    def __init__(self, tokens, marker_guide, data_dir: Path, parent=None, on_restore=None):
+    """marker_guide：[(標記, 說明)]。on_restore(視窗)：還原預設；open_logs()：打開記錄檔資料夾。"""
+
+    def __init__(self, marker_guide, data_dir: Path, parent=None, on_restore=None, open_logs=None):
         super().__init__(parent)
         self.setWindowTitle("說明")
-        size_dialog(self, 640, 640)
         self._data_dir = Path(data_dir)
-        self._tokens = tokens
+        root, footer = dialog_frame(self, margins=(0, S4, 0, 0), enter_submits=True)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_keys(), "快捷鍵")
+        self.tabs.addTab(self._build_marks(marker_guide), "標記與顏色")
+        self.tabs.addTab(self._build_settings(on_restore, open_logs), "設定")
+        root.addWidget(self.tabs, 1)
+        footer.addStretch(1)
+        self.default_button = add_button(footer, "關閉", self.accept)
+        self._size = WindowSize(self, "help", 620, 560)
+        self.default_button.setFocus()
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        scroll = QScrollArea()
-        scroll.setObjectName("panelScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        content = QWidget()
-        content.setObjectName("panelScrollContent")
-        scroll.setWidget(content)
-        outer.addWidget(scroll, 1)
-        self._body = QVBoxLayout(content)
-        self._body.setContentsMargins(S24, S16, S24, S12)
-        self._body.setSpacing(S8)
+    @staticmethod
+    def _page() -> tuple:
+        scroll = PanelScroll()
+        layout = QVBoxLayout(scroll.content)
+        layout.setContentsMargins(S16, S12, S4, S16)
+        layout.setSpacing(S8)
+        return scroll, layout
 
-        # 標記、路徑也用介面字體（<code> 會換成等寬字，跟旁邊的字對不齊）
-        self._section("章節標記", "由使用者手動標記並寫入本文，便於排版；可設定匯出時移除",
-                      self._table([(f"<span style='color:{tokens.pencil}'>{html.escape(mark)}</span>", detail)
-                                   for mark, detail in marker_guide]))
-        # 表格裡的刪除線、虛線照一般字色畫：Qt 的文字表格沒有另外指定線條顏色的寫法
-        self._section("校對標記", "檢查清單的結果畫在本文上，僅影響顯示；可在本文的「顯示」關閉", self._table([
-            (f"<span style='{style}'>{name}</span>", detail)
-            for style, name, detail in (
-                (f"color:{tokens.mark}; text-decoration:line-through", "紅筆", "勾選要刪、要改的字，理由在右側旁註"),
-                (f"color:{tokens.mark}", "紅色波浪線", "從這裡分段、接回上一行，或需手動處理的字"),
-                (f"color:{tokens.mark}", "紅色虛線", "找到、沒有勾選的字"),
-                (f"background-color:{tokens.hit}", "黃底", "清單目前這一筆"),
-                (f"color:{tokens.pencil}", "藍字", "不是原文：顯示中的章節標記、章節選項的預覽"),
-            )]))
+    @staticmethod
+    def _heading(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("sectionTitle")
+        return label
 
-        # 設定檔：路徑本身就是連結（點了打開資料夾），右邊是還原預設
-        link = QUrl.fromLocalFile(str(self._data_dir)).toString()
-        path_label = QLabel(f"<a href='{link}' style='color:{tokens.key}'>{html.escape(str(self._data_dir))}</a>")
-        path_label.setTextFormat(Qt.TextFormat.RichText)
-        path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        path_label.setOpenExternalLinks(False)
-        path_label.linkActivated.connect(self._open_link)
-        i18n.skip(path_label)
+    @staticmethod
+    def _small(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("fileLabel")
+        label.setWordWrap(True)
+        return label
+
+    def _build_keys(self) -> QWidget:
+        scroll, layout = self._page()
+        columns = QHBoxLayout()
+        columns.setSpacing(S24)
+        for sections in SHORTCUTS:
+            column = QVBoxLayout()
+            column.setSpacing(S4)
+            for index, (title, rows) in enumerate(sections):
+                if index:
+                    column.addSpacing(S12)
+                column.addWidget(self._heading(title))
+                for name, keys in rows:
+                    row = QHBoxLayout()
+                    row.setSpacing(S8)
+                    what = QLabel(name)
+                    what.setWordWrap(True)             # 視窗拉窄、螢幕很小時換行，不要把視窗撐寬
+                    row.addWidget(what, 1)
+                    row.addWidget(self._keys(keys))
+                    column.addLayout(row)
+            column.addStretch(1)
+            columns.addLayout(column, 1)
+        layout.addLayout(columns)
+        layout.addStretch(1)
+        return scroll
+
+    @staticmethod
+    def _keys(keys: str) -> QLabel:
+        label = QLabel(keys.replace("+", " + "))
+        label.setObjectName("fileLabel")
+        return label
+
+    def _build_marks(self, marker_guide) -> QWidget:
+        scroll, layout = self._page()
+        layout.addWidget(self._heading("章節標記"))
+        layout.addLayout(self._table((self._marker(mark), text) for mark, text in marker_guide))
+        layout.addWidget(self._small("標記寫在標題行的結尾，匯出時可以移除"))
+        self._part(layout)
+        layout.addWidget(self._heading("校對標記"))
+        layout.addLayout(self._table((_Sample(kind), text) for kind, text in _MARKS))
+        layout.addWidget(self._small("校對標記只在畫面上，不會寫進檔案；可以在本文的「顯示」關閉"))
+        layout.addStretch(1)
+        return scroll
+
+    @staticmethod
+    def _marker(mark: str) -> QLabel:
+        label = QLabel(mark)
+        label.setObjectName("addedText")
+        label.setFixedWidth(_MARK_W)
+        return i18n.skip(label)
+
+    @staticmethod
+    def _table(rows) -> QGridLayout:
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(0)
+        grid.setVerticalSpacing(S4)
+        grid.setColumnStretch(1, 1)
+        for index, (first, text) in enumerate(rows):
+            label = QLabel(text)
+            label.setWordWrap(True)
+            grid.addWidget(first, index, 0, Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(label, index, 1)
+        return grid
+
+    @staticmethod
+    def _part(layout):
+        layout.addSpacing(S8)
+        layout.addWidget(Divider())
+        layout.addSpacing(S8)
+
+    def _build_settings(self, on_restore, open_logs) -> QWidget:
+        scroll, layout = self._page()
+        layout.addWidget(self._heading("設定檔"))
+        self.path_field = QLineEdit(str(self._data_dir))
+        self.path_field.setReadOnly(True)
+        self.path_field.setAccessibleName("設定檔位置")
+        layout.addWidget(self.path_field)
         row = QHBoxLayout()
-        row.setSpacing(S12)
-        row.addWidget(path_label, 1)
-        self.restore_button = QPushButton("還原預設")
-        self.restore_button.setEnabled(on_restore is not None)
-        if on_restore is not None:
-            self.restore_button.clicked.connect(lambda: on_restore(self))
-        row.addWidget(self.restore_button)
-        self._heading("設定檔", "辨識章節的組合、排版設定、開關與視窗大小")
-        self._body.addLayout(row)
-        self._body.addStretch(1)
+        row.setSpacing(S8)
+        self.folder_button = self._button(row, "開啟設定檔位置", self._open_folder)
+        self.log_button = self._button(row, "開啟記錄檔資料夾", open_logs)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self._part(layout)
+        layout.addWidget(self._heading("還原預設"))
+        what = QLabel("辨識章節的寫法、排版設定、篩選與顯示、視窗大小")
+        what.setObjectName("stateText")
+        what.setWordWrap(True)
+        layout.addWidget(what)
+        row = QHBoxLayout()
+        self.restore_button = self._button(row, "還原預設…", (lambda: on_restore(self)) if on_restore is not None else None)
+        row.addStretch(1)
+        layout.addLayout(row)
+        layout.addStretch(1)
+        return scroll
 
-        buttons = QDialogButtonBox()
-        close_button = buttons.addButton("關閉", QDialogButtonBox.ButtonRole.AcceptRole)
-        close_button.setObjectName("primary")
-        close_button.clicked.connect(self.accept)
-        # 按鈕列跟捲動區分開：上面一條分隔線，不會壓到最後一行說明
-        outer.addWidget(Divider())
-        footer = QWidget()
-        footer.setObjectName("dialogFooter")
-        footer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        button_row = QVBoxLayout(footer)
-        button_row.setContentsMargins(S24, S8, S24, S8)
-        button_row.addWidget(buttons)
-        outer.addWidget(footer)
+    @staticmethod
+    def _button(row, text: str, slot) -> QPushButton:
+        button = QPushButton(text)
+        button.setEnabled(slot is not None)
+        if slot is not None:
+            button.clicked.connect(lambda _checked=False: slot())
+        row.addWidget(button)
+        return button
 
-    def _table(self, rows) -> str:
-        """淺色底、沒有框線的兩欄表格；第一欄不換行。"""
-        cells = "".join(
-            f"<tr><td style='padding:{S4}px {S12}px; white-space:nowrap'>{first}</td>"
-            f"<td style='padding:{S4}px {S12}px {S4}px 0'>{second}</td></tr>"
-            for first, second in rows)
-        return (f"<table width='100%' cellspacing='0' cellpadding='0' "
-                f"bgcolor='{self._tokens.paper}'>{cells}</table>")
-
-    def _heading(self, title: str, note: str):
-        heading = QLabel(f"{html.escape(title)}<span style='font-weight:normal; color:{self._tokens.sub}'>"
-                         f"（{html.escape(note)}）</span>")
-        heading.setObjectName("appTitle")
-        heading.setTextFormat(Qt.TextFormat.RichText)
-        heading.setWordWrap(True)
-        self._body.addWidget(heading)
-
-    def _section(self, title: str, note: str, body_html: str):
-        self._heading(title, note)
-        body = QLabel(body_html)
-        body.setTextFormat(Qt.TextFormat.RichText)
-        body.setWordWrap(True)
-        self._body.addWidget(body)
-        self._body.addSpacing(S8)
-        self._body.addWidget(Divider())
-        self._body.addSpacing(S8)
-
-    def _open_link(self, url: str):
+    def _open_folder(self):
         self._data_dir.mkdir(parents=True, exist_ok=True)
-        QDesktopServices.openUrl(QUrl(url))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._data_dir)))

@@ -93,7 +93,7 @@ def ui_state_unread() -> bool:
 def settings_problem() -> str:
     """設定沒有讀成時要告訴使用者的一句話；沒事是空字串。"""
     if UI_STATE_FILE in _unread:
-        return "無法讀取設定檔，這次使用預設設定，變更不會保存"
+        return "無法讀取設定檔，這次使用預設設定，變更不會儲存"
     if RULES_FILE in _unread:
         return "無法讀取章節規則，這次沒有套用，原有規則會保留"
     if UI_STATE_FILE in _damaged or RULES_FILE in _damaged:

@@ -10,7 +10,7 @@ from core.filename_meta import LEGACY_DEFAULT_TEMPLATES
 from core.script_convert import SCRIPT_CHOICES
 from core.persistence import load_window_state
 
-from . import i18n, icons
+from . import i18n, icons, window_frame
 from .columns import LIST, NARROW, TOC
 from .options_panel import default_options
 from .theme import THEMES
@@ -105,7 +105,7 @@ class WindowStateMixin:
         """關閉前的介面狀態。只記「怎麼用這個程式」的偏好，不記跟某個檔案
         綁在一起的東西（編碼、結構、選取的章節…）。"""
         # 尋找開著時記的是打開它之前的那一張
-        panel = self._before_find[0] if self._panel_key == "find" else self._panel_key
+        panel = self._before_find[0] if self._panel_key == "find" else self._before_reading if self._reading else self._panel_key
         state = dict(self._ui_state)      # 各對話框的勾選已經記在這裡
         state.update({
             "theme": self.theme_name,
@@ -129,6 +129,8 @@ class WindowStateMixin:
             "find_replace_open": self.find_bar.replace_open(),
             "finding_lists": {kind: panel.state() for kind, panel in self.finding_panels.items()},
             "show_proof_marks": self.proof_action.isChecked(),
+            "reading_view": self.reading_action.isChecked() or self._read_before_find,
+            "window_sizes": {key: list(size) for key, size in window_frame.sizes.items()},
             # 取消預覽只暫停這本書：記住的是原本的開關
             "infer_volumes": (self._suspended_previews or (None, self._infer_volumes))[1],
             "merge_titles": (self._suspended_previews or (self._merge_titles, None))[0],
@@ -214,5 +216,9 @@ class WindowStateMixin:
         for kind, panel in self.finding_panels.items():
             panel.restore(lists.get(kind) if isinstance(lists, dict) else None)
         self.proof_action.setChecked(bool(state.get("show_proof_marks", True)))
+        self.reading_action.setChecked(bool(state.get("reading_view")))
+        window_frame.sizes.clear()
+        saved = state.get("window_sizes")
+        window_frame.sizes.update(saved if isinstance(saved, dict) else {})
         # 還原過程中各項會寫狀態文字，最後統一改回來。
         self._show_status("準備就緒")

@@ -175,10 +175,11 @@ def _guard_class(cls):
             if (inspect.isfunction(func) and not getattr(func, _GUARDED, False)
                     and (not name.startswith("__") or name == "__lt__")      # 排序用的 __lt__ 也是 Qt 來叫的
                     and any(name in vars(base) for base in bases)):
-                setattr(owner, name, _guarded(func))
+                setattr(owner, name, guarded(func))
 
 
-def _guarded(func):
+def guarded(func):
+    """包一層（見 guard_overrides）；不是寫成覆寫、掛在物件上的要自己包。"""
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         try:

@@ -207,8 +207,8 @@ class FilesMixin:
     # ---- 拖曳
 
     def _can_drop(self) -> bool:
-        """詢問視窗開著、正在讀檔時不收檔案：會換掉正在問的那一份本文。"""
-        return self.progress is None and QApplication.activeModalWidget() is None
+        """詢問、工具視窗開著、正在讀檔時不收檔案：會換掉正在問的那一份本文。"""
+        return self.progress is None and QApplication.activeModalWidget() is None and not self._tool_dialogs
 
     def _show_drop_overlay(self):
         """拖檔案進來：放置區蓋上來，接下來的拖曳都由它處理（沒開檔時只有「開啟檔案」一區）。"""
@@ -482,6 +482,7 @@ class FilesMixin:
         if self._document_open or not self._has_document():
             return
         self._document_open = True
+        self.reading_action.setChecked(False)       # 正在打字、剛貼上：接著還要編輯
         self.export_records.clear()
         self.input_file = ""
         self.detected_encoding = "utf-8"
@@ -560,27 +561,16 @@ class FilesMixin:
     def merge_files(self, paths: list | None = None):
         """合併多個檔案（每章一個檔）成一份新的本文：照檔名裡的數字排序，可以在視窗裡調整（core/file_merge.py）。"""
         if paths is None:
-            with native_dialog():
-                paths, _ = QFileDialog.getOpenFileNames(
-                    self, i18n.T(_TITLES[MERGE]), self._remembered_dir("last_open_dir"), i18n.T(OPEN_FILE_FILTER))
+            paths = self._pick_files_to_merge(self)
             if not paths:
                 return
-            self._ui_state["last_open_dir"] = os.path.dirname(paths[0])
-        usable = sorted((path for path in paths if openable(path)), key=natural_key)
-        if len(usable) < 2:
+        if sum(openable(path) for path in paths) < 2:
             self._open_dropped_file(paths)
             return
-        # 合計很大時先問：合成一份之後排版、檢查都跟著變慢（24 MB 的書一鍵排版約 4 秒）
-        total = sum(_file_size(path) for path in usable)
-        if total > MERGE_WARN_BYTES and not dialogs.confirm(
-                self, _TITLES[MERGE], f"合計 {total / 1e6:,.0f} MB", "檔案較大，合併後排版與檢查會比較慢，也會用到較多記憶體。",
-                yes="繼續合併"):
+        found = self._read_to_merge(paths, self)
+        if found is None:
             return
-        parts, skipped = self._read_merge_parts(usable)
-        if parts is None:
-            self._show_status("已取消合併")
-            return
-        skipped = [(os.path.basename(path), i18n.T("不支援這種格式")) for path in paths if not openable(path)] + skipped
+        parts, skipped = found
         if len(parts) < 2:
             names = "\n".join(f"{name}（{reason}）" for name, reason in skipped[:10])
             more = f"\n……{len(skipped) - 10:,}" if len(skipped) > 10 else ""
@@ -588,22 +578,56 @@ class FilesMixin:
                            buttons=[(OTHER_FILE, "選擇其他檔案…")], cancel="關閉"):
                 self.merge_files()
             return
-        dialog = MergeFilesDialog(parts, bool(self._ui_state.get("merge_title_from_name", True)), self, skipped)
-        if dialogs.run(dialog) != QDialog.DialogCode.Accepted or not self._confirm_discard_changes(MERGE):
+        dialog = MergeFilesDialog(parts, bool(self._ui_state.get("merge_title_from_name", True)), self, skipped,
+                                  more=lambda paths: self._more_to_merge(paths, dialog),
+                                  leave=lambda: self._confirm_discard_changes(MERGE, dialog))
+        accepted = dialogs.run(dialog) == QDialog.DialogCode.Accepted
+        dialog.deleteLater()
+        if not accepted:
             return
+        parts = dialog.result_parts
         self._ui_state["merge_title_from_name"] = dialog.result_title_from_name
-        text = merge_texts(dialog.result_parts, dialog.result_title_from_name)
-        folder = os.path.basename(os.path.dirname(os.path.abspath(dialog.result_parts[0][0])))
+        text = merge_texts(parts, dialog.result_title_from_name)
+        folder = os.path.basename(os.path.dirname(os.path.abspath(parts[0][0])))
         title = extract_filename_metadata(folder)[0] if folder else ""
         self.load_file_path("", merged=(text, i18n.T(f"合併 {len(parts)} 個檔案"), title), purpose=MERGE)
 
-    def _read_merge_parts(self, paths):
+    def _pick_files_to_merge(self, parent) -> list:
+        with native_dialog():
+            paths, _ = QFileDialog.getOpenFileNames(
+                parent, i18n.T(_TITLES[MERGE]), self._remembered_dir("last_open_dir"), i18n.T(OPEN_FILE_FILTER))
+        if paths:
+            self._ui_state["last_open_dir"] = os.path.dirname(paths[0])
+        return paths
+
+    def _more_to_merge(self, paths: list | None, dialog):
+        """合併視窗的「加入檔案…」、拖進那個視窗：再讀這幾個。沒有要加是 None。"""
+        paths = paths or self._pick_files_to_merge(dialog)
+        size = sum(_file_size(path) for path, _text in dialog.parts())
+        return self._read_to_merge(paths, dialog, size) if paths else None
+
+    def _read_to_merge(self, paths: list, parent, already: int = 0):
+        """讀要合併的檔，照檔名裡的數字排：（[(路徑, 文字)], [(檔名, 沒讀到的原因)]）；使用者取消是 None。
+        合計很大時先問：合成一份之後排版、檢查都跟著變慢（24 MB 的書一鍵排版約 4 秒）。already：已經在視窗裡的合計多大。"""
+        usable = sorted((path for path in paths if openable(path)), key=natural_key)
+        total = already + sum(_file_size(path) for path in usable)
+        if total > MERGE_WARN_BYTES >= already and not dialogs.confirm(
+                parent, _TITLES[MERGE], f"合計 {total / 1e6:,.0f} MB", "檔案較大，合併後排版與檢查會比較慢，也會用到較多記憶體。",
+                yes="繼續合併"):
+            return None
+        parts, skipped = self._read_merge_parts(usable, parent)
+        if parts is None:
+            self._show_status("已取消合併")
+            return None
+        return parts, [(os.path.basename(path), i18n.T("不支援這種格式")) for path in paths if not openable(path)] + skipped
+
+    def _read_merge_parts(self, paths, parent=None):
         """一個一個讀要合併的檔，有進度、可以取消（取消時回傳 (None, 略過的)）。讀不到的檔略過、記下原因，不整批放棄；
-        編碼不符的詢問可以「其餘檔案比照處理」；要密碼的不問（一個一個問會打斷整批）。
+        編碼不符的詢問可以「其餘檔案比照處理」；要密碼的不問（一個一個問會打斷整批）。parent：進度和詢問放在哪個視窗上面。
         回傳（[(路徑, 文字)], [(檔名, 原因)]）。"""
         parts, skipped = [], []
         remember: dict = {}
-        with Progress(self, _TITLES[MERGE]) as progress:
+        with Progress(self, _TITLES[MERGE], over=parent) as progress:
             for index, path in enumerate(paths):
                 name, detail = os.path.basename(path), f"讀取第 {index + 1:,}／{len(paths):,} 個檔案"
                 progress.rename(name)
@@ -614,7 +638,7 @@ class FilesMixin:
                 if report():
                     return None, skipped
                 try:
-                    read = self._read_merge_part(path, progress, report, remember)
+                    read = self._read_merge_part(path, progress, report, remember, parent)
                 except _READ_ERRORS as error:
                     log.warning("開啟 %s 失敗：%r（%r）", path, error, error.__cause__)
                     if isinstance(error, PdfPasswordError):
@@ -631,7 +655,7 @@ class FilesMixin:
                 parts.append((path, strip_invisible_chars(read[0])[0]))
         return parts, skipped
 
-    def _read_merge_part(self, path: str, progress, report, remember: dict):
+    def _read_merge_part(self, path: str, progress, report, remember: dict, parent=None):
         """回傳跟 _read_document 一樣；使用者要取消整個合併是 None，這個檔不要是 SKIP。
         remember：前面勾了「其餘檔案比照處理」的選擇。"""
         encoding, lossy = packaged_encoding(path) or smart_detect_encoding(path), False
@@ -644,7 +668,7 @@ class FilesMixin:
                 if not remember or followed:
                     progress.pause()
                     chosen: dict = {}
-                    action_, label = dialogs.decode_failure(self, os.path.basename(path), problem.encoding, problem.choices,
+                    action_, label = dialogs.decode_failure(parent or self, os.path.basename(path), problem.encoding, problem.choices,
                                                             chosen, title=_TITLES[MERGE], count=problem.count)
                     remember.update(chosen)
                 followed = True
@@ -1057,12 +1081,13 @@ class FilesMixin:
             self._ensure_toc_current()
 
     @action
-    def open_filename_dialog(self):
+    def open_filename_dialog(self, edit_name: bool = False):
+        """匯出設定。edit_name：從匯出檔名旁的「格式…」打開，直接展開這本書用的檔名格式。"""
         dialog = FilenameDialog(self.filename_ongoing, self.filename_completed, self.filename_script,
                                 self._filename_fields(), self.metadata_bar.status(), self,
                                 strip_markers=self._strip_markers_on_export,
                                 ask_old_files=self._ask_old_files_on_export, export_format=self.export_format,
-                                split_chapters=self.export_split)
+                                split_chapters=self.export_split, edit_name=edit_name)
         if dialogs.run(dialog) != QDialog.DialogCode.Accepted:
             return
         self._ask_old_files_on_export = dialog.result_ask_old_files

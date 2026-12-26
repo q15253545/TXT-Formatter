@@ -357,7 +357,7 @@ class FindingsMixin:
     # ------------------------------------------------------------------ 校對標記、旁註欄
 
     def _on_proof_marks_toggled(self, on: bool):
-        self.proof_marks.set_on(on)
+        self.proof_marks.set_on(on and not self._reading)
 
     def _fit_note_room(self):
         """有標記才讓出右側的旁註欄。"""

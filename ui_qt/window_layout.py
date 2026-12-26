@@ -22,7 +22,7 @@ from .notices import BodyNotices
 from .options_panel import OptionsPanel
 from .pages import StatePage
 from .punct_panel import PunctPanel
-from .theme import BAR, BODY_TOP, CTL, LINE, NARROW_BELOW, S8, S12, THEMES, WINDOW_MIN
+from .theme import BAR, BODY_TOP, CTL, LINE, NARROW_BELOW, READ_WIDE, S8, S12, SCROLL_W, THEMES, WINDOW_MIN
 from .toc_tree import TocTree
 from .top_bar import ExportName, TopBar
 from .widgets import (
@@ -33,6 +33,8 @@ from .window_common import ENCODING_CHOICES
 
 # 清單的代號：功能列、設定檔（side_panel）、_open_panel 都用這一組
 PANEL_KEYS = ("chapter", "ad", "punct", "options", "find")
+# 辨識章節視窗開著時照樣能用的快捷鍵：目錄和本文用得到的
+_ALWAYS = {"Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "F5", "F6", "Shift+F6", "Esc"}
 NO_FILE_TOC = "開啟檔案後顯示章節"      # 目錄是空的時寫的字：還沒開檔
 _BRIEF = 420               # 本文欄窄於這裡：編碼只寫名稱
 _ROOMY = 600               # 本文欄窄於這裡：收起行欄位
@@ -74,6 +76,7 @@ class WindowLayoutMixin:
         self._build_findings()
         self.columns = Columns(self.list_column, self.toc_column, self.body_column)
         self.list_column.hide()
+        self._build_covers()
         # 三欄上緣一條線；功能列沒有，標籤才像從清單邊上伸出來
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
@@ -124,7 +127,7 @@ class WindowLayoutMixin:
             ("F8", lambda: self.step_findings(1)),
             ("Shift+F8", lambda: self.step_findings(-1)),
         ):
-            QShortcut(QKeySequence(keys), self, activated=slot)
+            QShortcut(QKeySequence(keys), self, activated=slot if keys in _ALWAYS else self._unless_covered(slot))
 
     # ------------------------------------------------------------------ 上方
 
@@ -164,7 +167,7 @@ class WindowLayoutMixin:
             end_layout.addWidget(button)
         pair = split(end_layout)
         self.save_button = self._add_text_button(pair, "download", "匯出 TXT", self.save_file_as, "Ctrl+S", "left")
-        self.filename_button = self._add_text_button(pair, "chevron-down", "", self.open_filename_dialog, None, "right")
+        self.filename_button = self._add_text_button(pair, "chevron-down", "", lambda: self.open_filename_dialog(), None, "right")
         self.filename_button.setToolTip("匯出設定")
         self.one_click_button = QPushButton("一鍵排版")
         self.one_click_button.setObjectName("primary")
@@ -175,7 +178,7 @@ class WindowLayoutMixin:
         self.metadata_bar.changed.connect(lambda: self._export_name_timer.start())
         self.metadata_bar.given_up.connect(lambda: self.editor.setFocus())
         self.export_name = ExportName()
-        self.export_name.settings_requested.connect(self.open_filename_dialog)
+        self.export_name.settings_requested.connect(lambda: self.open_filename_dialog(edit_name=True))
         # 一次動作會改到好幾欄（開檔、重新掃描）：併成一次再算檔名
         self._export_name_timer = QTimer(self)
         self._export_name_timer.setSingleShot(True)
@@ -192,7 +195,7 @@ class WindowLayoutMixin:
         if shortcut is not None:
             action = QAction(self)
             action.setShortcut(shortcut)
-            action.triggered.connect(slot)
+            action.triggered.connect(self._unless_covered(slot))
             self.addAction(action)
         layout.addWidget(button)
         return button
@@ -461,6 +464,11 @@ class WindowLayoutMixin:
         self.markers_action = menu.addAction("章節標記")
         self.markers_action.setCheckable(True)
         self.markers_action.toggled.connect(self._on_markers_toggled)
+        menu.addSeparator()
+        self.reading_action = menu.addAction("閱讀版面")
+        self.reading_action.setCheckable(True)
+        self.reading_action.toggled.connect(self._fit_reading)
+        self.reading_action.triggered.connect(self._on_reading_chosen)
         self._body_header_layout.addWidget(self.view_button)
         layout.addWidget(self._body_header)
 
@@ -539,14 +547,19 @@ class WindowLayoutMixin:
         self.zoom_stepper = ZoomStepper()
         self.zoom_stepper.stepped.connect(self._on_editor_zoom)
         layout.addWidget(self.zoom_stepper)
+        self._build_reading(layout)
         return foot
 
     def _fit_body(self, width: int):
         """本文欄變寬、變窄：左右留白、底列收掉哪些。"""
         left, right = body_margins(width, self._notes_shown)
+        if self._reading:                       # 窄一點的一欄，放在中間
+            text = READ_WIDE * self.editor.font().pixelSize()
+            left = right = max(left, (width - SCROLL_W - text) // 2)
         self.editor.set_side_margins(left, right)
         self._body_header_layout.setContentsMargins(left, 0, S12, 0)
-        self.cursor_position_label.setVisible(width >= _ROOMY)
+        self.cursor_position_label.setVisible(width >= _ROOMY and not self._reading)
+        self.encoding_button.set_wanted(not self._reading)
         self.encoding_button.set_brief(width < _BRIEF)
         self.body_notices.set_left(left)
 
@@ -567,9 +580,12 @@ class WindowLayoutMixin:
         self.metadata_bar.set_document(enabled)
         self._fit_state_page()
         if not enabled:
-            if self._panel_key not in (None, "find"):
-                self._pending_side_panel = self._panel_key       # 下一次開檔照樣打開
+            if self._reading or self._panel_key not in (None, "find"):
+                self._pending_side_panel = self._before_reading if self._reading else self._panel_key       # 下一次開檔照樣打開
+            self._before_reading = None
+            self._read_before_find = False
             self._set_active_side_panel(None)
+        self._fit_reading()
         self._show_columns()
         self._update_history_buttons()
         self._refresh_export_name()
@@ -587,6 +603,9 @@ class WindowLayoutMixin:
 
     def _set_active_side_panel(self, panel: QWidget | None):
         """打開某一張清單（side_panels 的其中一張），None＝收起來。"""
+        if panel is not None and self._reading:     # 打開清單就離開閱讀版面
+            self._before_reading = None
+            self.leave_reading()
         self._panel_key = next((key for key, widget in self.side_panels.items() if widget is panel), None)
         if panel is not self.find_bar:
             self.editor.setExtraSelections([])      # 關掉搜尋面板就把反白收掉
@@ -617,6 +636,7 @@ class WindowLayoutMixin:
         with_toc = self._narrow and self.tree.isEnabled() and self._document_open
         self.index_tabs.set_narrow(self._narrow, with_toc)
         self.index_tabs.set_active(shown or (TOC_TAB if with_toc else None))
+        self._fit_height()                 # 窄視窗開檔後多了「目錄」那一項，可能就放不下了
         if leaving:                        # 焦點所在的那一欄收起來：不能讓 Qt 隨便挑下一個
             (self.tree if toc else self.side_panels[shown].focus_target()).setFocus()
 
@@ -649,7 +669,9 @@ class WindowLayoutMixin:
     def _open_pending_side_panel(self):
         """開檔後，把上次開著的清單打開。"""
         key, self._pending_side_panel = self._pending_side_panel, None
-        if key in self.side_panels and self._panel_key is None:
+        if self.reading_action.isChecked():       # 閱讀版面沒有清單：離開時再打開
+            self._before_reading = key
+        elif key in self.side_panels and self._panel_key is None:
             front = self._toc_in_front
             self._open_panel(key)
             if front:
@@ -675,7 +697,8 @@ class WindowLayoutMixin:
 
     def _show_find(self):
         if self._panel_key != "find":
-            self._before_find = (self._panel_key, self._toc_in_front)
+            self._read_before_find = self._reading
+            self._before_find = (self._before_reading if self._reading else self._panel_key, self._toc_in_front)
         if self._panel_visible() != "find":
             self._open_panel("find")
             self.find_bar.refresh()
@@ -690,6 +713,9 @@ class WindowLayoutMixin:
                 self._view_toc()
             if inside:
                 self.editor.setFocus()
+            if self._read_before_find:
+                self._read_before_find = False
+                self.reading_action.setChecked(True)
         self.editor.setExtraSelections([])
 
     def _find_open(self) -> bool:
@@ -699,12 +725,17 @@ class WindowLayoutMixin:
     # ---- Esc
 
     def _on_escape(self):
-        """Esc 一次收一樣，由近到遠：整頁的「正在開啟」「編碼不符」 → 取消剪下 → 收起尋找取代 →
+        """Esc 一次收一樣，由近到遠：整頁的「正在開啟」「編碼不符」 → 辨識章節視窗 → 閱讀版面 → 取消剪下 → 收起尋找取代 →
         清掉本文上的跳轉底色（從視窗點一列跳過來的） → 從本文回到檢查清單 → 清單的多選 → 目前這一筆 →
         收起開著的清單（窄視窗是切到目錄，清單不關）。"""
         listing = self.finding_panels.get(self._panel_visible())
         if self.state_page.on_escape():
             pass
+        elif self._tool_dialogs:
+            self._close_tool_dialogs()
+        elif self._reading:
+            self.leave_reading()
+            self._show_status("已離開閱讀版面")
         elif self._cut_state is not None:
             self.cancel_cut()
         elif self._panel_visible() == "find":
@@ -739,7 +770,10 @@ class WindowLayoutMixin:
                 self._toc_in_front = True
             self._narrow = narrow
             self._show_columns()
-        # 功能列放不下就整個換矮的版面；用不壓縮時的高度判斷，換了之後不會又跳回來
+        self._fit_height()
+
+    def _fit_height(self):
+        """功能列放不下就整個換矮的版面；用不壓縮時的高度判斷，換了之後不會又跳回來。"""
         low = self.height() - self.top_bar.height_for(self.width(), low=False) < self.index_tabs.wanted_height()
         self.top_bar.set_low(low)
         self.index_tabs.set_low(low)
@@ -769,7 +803,7 @@ class WindowLayoutMixin:
         if not self.toc_column.isHidden():
             zones.append((self.toc_column, self.tree))
         zones.append((self.body_column, self.editor))
-        return zones
+        return [zone for zone in zones if not self._tool_dialogs or zone[0] in (self.toc_column, self.body_column)]
 
     def _jump_zone(self, direction: int):
         zones = self._zones()

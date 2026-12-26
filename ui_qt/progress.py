@@ -10,12 +10,13 @@ import time
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QProgressBar, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QProgressBar, QWidget
 
 from . import i18n
-from .dialogs import place_near_top, veiled
+from .dialogs import veiled
 from .theme import S8, S12, S16
-from .widgets import WrapAnywhereLabel, dialog_frame
+from .widgets import WrapAnywhereLabel
+from .window_frame import add_button, dialog_frame, place_near_top
 
 DELAY = 0.4               # 幾秒還沒好才出現
 REFRESH = 0.03            # 多久更新一次畫面：每一步都更新的話，光畫進度就要好幾倍的時間
@@ -45,9 +46,7 @@ class ProgressDialog(QDialog):
         self.detail.setWordWrap(True)
         content.addWidget(self.detail)
         footer.addStretch(1)
-        self.cancel_button = QPushButton("取消")
-        self.cancel_button.clicked.connect(self.reject)
-        footer.addWidget(self.cancel_button)
+        self.cancel_button = add_button(footer, "取消", self.reject)
         self.default_button = self.cancel_button
         if not cancellable:                 # 分隔線和按鈕列都不要
             for index in (1, 2):
@@ -114,12 +113,13 @@ class _InputGate(QObject):
 
 class Progress:
     """window：主視窗（window.progress 是正在跑的那一個，關閉視窗、拖曳檔案前要看）。cancellable=False：做完才能關閉程式。
-    page：整頁的那一頁（pages.StatePage），沒開檔時給；其他時候是小視窗。"""
+    page：整頁的那一頁（pages.StatePage），沒開檔時給；其他時候是小視窗。over：小視窗放在哪個視窗上面，不給就是主視窗。"""
 
-    def __init__(self, window, title: str, name: str = "", *, cancellable: bool = True, page=None):
+    def __init__(self, window, title: str, name: str = "", *, cancellable: bool = True, page=None, over=None):
         self._window, self._title, self._name = window, title, name
         self.cancellable = cancellable
         self._page = page
+        self._over = over or window
         self._started = time.perf_counter()
         self._shown_at = 0.0
         self._dialog = self._veil = self._gate = None
@@ -184,7 +184,7 @@ class Progress:
             self._gate = _InputGate(self._page, self.cancel)
             QApplication.instance().installEventFilter(self._gate)
             return
-        self._dialog = ProgressDialog(self._window, self._title, self._name, self.cancellable)
-        self._veil = veiled(self._window)
+        self._dialog = ProgressDialog(self._over, self._title, self._name, self.cancellable)
+        self._veil = veiled(self._over)
         self._veil.__enter__()
         self._dialog.show()

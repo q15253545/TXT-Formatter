@@ -167,6 +167,20 @@ def rule_from_sample(sample: str):
     }
 
 
+def literal_rule(sample: str):
+    """照這一行的樣子做一條規則：編號換成數字、最後一個空白後面當章名，其餘逐字照抄。推導不出單位、分隔的怪寫法用。"""
+    clean = (sample or "").strip()
+    match = re.search(rf"[{_ARABIC}]+", clean) or re.search(rf"[{_CHINESE_NUMBER}]+", clean)
+    if match is None:
+        return None
+    number_class = _ARABIC if re.match(rf"[{_ARABIC}]", match.group()) else _CHINESE_NUMBER
+    unit, space, title = clean[match.end():].partition(" ")
+    tail = r"(?:\s*(?P<title>\S.*?))?" if space and title.strip() else ""
+    return {"name": clean[:30], "level": 2, "enabled": True,
+            "pattern": r"^\s*" + _literal_pattern(clean[:match.start()]) + f"(?P<number>[{number_class}]{{1,8}})"
+                       + _literal_pattern(unit) + tail + r"\s*$"}
+
+
 def preset_rule(preset_id):
     """回傳一條可存進規則清單的常用格式規則（新的 dict，已啟用）。"""
     for preset in PRESET_RULES:

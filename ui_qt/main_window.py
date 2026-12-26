@@ -68,6 +68,7 @@ from .window_files import QUIT, RESTORE, FilesMixin
 from .window_findings import FindingsMixin
 from .window_layout import WindowLayoutMixin
 from .window_place import PlaceMixin
+from .window_reading import ReadingMixin
 from .window_state import WindowStateMixin
 from .window_tools import ToolWindowsMixin
 from .window_toc_edit import TocEditMixin
@@ -81,8 +82,8 @@ _GAPS_SPELLED = 5           # 一鍵排版的提示：缺口在這之內就寫�
 _OWN_NUMBERS = re.compile(r"（([^（）]+)）$")      # group_formal_chapters 替自己一組編號的節、特殊標題加的名稱
 
 
-class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, FilesMixin, WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin,
-                 TocEditMixin, QMainWindow):
+class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixin, WindowLayoutMixin, WindowStateMixin,
+                 ToolWindowsMixin, TocEditMixin, QMainWindow):
     @property
     def tokens(self):
         """目前主題的配色。"""
@@ -568,6 +569,9 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, FilesMixin, WindowLayou
     def _set_zoom(self, zoom: int):
         self._editor_zoom = zoom
         self._apply_editor_style()
+        if self._reading:
+            self.editor.fit_reading()
+            self._fit_body(self.body_column.width())
         self.zoom_stepper.set_value(zoom, EDITOR_ZOOM_MIN, EDITOR_ZOOM_MAX)
 
     def _update_selection_label(self):
@@ -1390,9 +1394,8 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, FilesMixin, WindowLayou
         self.close()
 
     def open_help(self):
-        """「更多」的說明（F1）：章節標記、校對標記、設定檔位置。"""
-        dialog = HelpDialog(self.tokens, [(mark, i18n.T(detail)) for mark, detail in MARKER_GUIDE],
-                            APP_DATA_DIR, self, on_restore=self.restore_defaults)
+        """「更多」的說明（F1）：快捷鍵、標記與顏色、設定檔。"""
+        dialog = HelpDialog(MARKER_GUIDE, APP_DATA_DIR, self, on_restore=self.restore_defaults, open_logs=self.open_log_folder)
         dialogs.run(dialog)
         dialog.deleteLater()
 

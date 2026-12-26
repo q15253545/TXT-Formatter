@@ -5,14 +5,14 @@ import os
 import time
 
 from PySide6.QtCore import QFile, Qt
-from PySide6.QtWidgets import QCheckBox, QDialog, QGridLayout, QLabel, QPushButton, QWidget
+from PySide6.QtWidgets import QCheckBox, QDialog, QGridLayout, QLabel
 
 from . import i18n
-from .dialogs import place_near_top
 from .theme import ICON, ICON_LG, S4, S8, S16
-from .widgets import PanelScroll, WrapAnywhereLabel, dialog_frame, size_dialog
+from .widgets import WrapAnywhereLabel
+from .window_frame import FitScroll, WindowSize, add_button, dialog_frame, natural_height
 
-_WIDTH = 600
+_WIDTH, _HIGHEST = 600, 560
 
 
 def move_to_trash(path: str) -> bool:
@@ -37,11 +37,10 @@ class OldFilesDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("同一本書的舊檔")
         root, footer = dialog_frame(self, margins=(0, 0, 0, 0), enter_submits=True)       # Enter＝預設的「保留」
-        footer.setContentsMargins(S16, S8, S16, S8)
-        scroll = PanelScroll()
+        scroll = FitScroll()
         root.addWidget(scroll)
         rows = QGridLayout(scroll.content)
-        rows.setContentsMargins(S16, S16, S16, S16)
+        rows.setContentsMargins(S16, S16, S4, S16)
         rows.setHorizontalSpacing(S8)
         rows.setVerticalSpacing(S4)
         rows.setColumnStretch(1, 1)
@@ -66,26 +65,14 @@ class OldFilesDialog(QDialog):
         note.setObjectName("fileLabel")
         footer.addWidget(note)
         footer.addStretch(1)
-        self.trash_button = QPushButton("移到資源回收筒")
-        self.trash_button.setObjectName("primary")
-        self.trash_button.clicked.connect(self.accept)
-        footer.addWidget(self.trash_button)
-        self.default_button = QPushButton("保留")
-        self.default_button.clicked.connect(self.reject)
-        footer.addWidget(self.default_button)
+        self.trash_button = add_button(footer, "移到資源回收筒", self.accept, "primary")
+        self.default_button = add_button(footer, "保留", self.reject)
         for box, _path in self._boxes:
             box.toggled.connect(self._update_button)
         self._update_button()
         self.default_button.setFocus()
-        content = scroll.content
-        for widget in content.findChildren(QWidget):
-            widget.ensurePolished()
-        size_dialog(self, _WIDTH, min(560, rows.totalHeightForWidth(_WIDTH - S16) + footer.sizeHint().height() + S8))
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        if not event.spontaneous():
-            place_near_top(self)
+        natural = natural_height(self, scroll)
+        self._size = WindowSize(self, "old_files", _WIDTH, lambda width: min(_HIGHEST, natural(width)))
 
     def chosen(self) -> list:
         return [path for box, path in self._boxes if box.isChecked()]

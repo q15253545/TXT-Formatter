@@ -1,128 +1,164 @@
-"""接續更新章節（開啟檔案旁邊的箭頭、或把檔案拖到「接續更新章節」那一區）。
+"""接續更新章節（開啟檔案旁邊的箭頭、或把檔案拖到「接續更新章節」那一區）：新檔的每一章照比對的結果分組，勾選的才加入本文。
 
-列出新檔案的每一章跟本文比對的結果，勾選的才加入本文；判斷規則見 core/chapter_update.py。
-模式對話框：按下之後整份本文一次改好（一步復原），不像掃描視窗那樣開著邊看邊改。
-"""
+分組的判斷在 core/chapter_update.py。模式視窗：按下之後整份本文一次改好（一步復原）。"""
 
-from PySide6.QtCore import Qt
+import re
+from dataclasses import dataclass
+
+from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem,
-)
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMenu, QPushButton, QStackedLayout, QVBoxLayout, QWidget
 
 from core.chapter_update import LONGER, MISSING, NEW, SAME
+
 from . import i18n
-from .sortable_table import HeaderCheckBox, PreviewTable, data_index, enable_sorting, make_item, resort, setup_columns
-from .theme import S12, active_tokens
-from .widgets import ContextPreview, ToggleSwitch, dialog_frame, size_dialog
+from .finding_list import TEXT_LEFT, FindingList, Group, row_font
+from .theme import FS, ROW, S8, S12, S16, active_tokens
+from .widgets import MiddleElidedLabel, ToggleSwitch
+from .window_frame import PaperPreview, PreviewSplitter, WindowSize, add_button, dialog_frame
 
 # 使用者按了哪一個
 APPLY, APPEND_ALL, OTHER_FILE = "apply", "append_all", "other_file"
+REMOVED = "removed"                    # 本文沒有、也沒有章號（簡介、感言）：多半是整理時刪掉的
+_GROUPS = ((NEW, "新章節", "接在最後"), (MISSING, "本文缺少", "補回原本的位置"), (LONGER, "新檔較長", "換成新檔的正文"),
+           (REMOVED, "可能是整理時刪掉的", "補回原本的位置"), (SAME, "本文已有", "不變"))
+_OPEN_FIRST = {MISSING, LONGER}        # 一打開就展開的：要一章一章看的
+_COUNT_W, _PLACE_SHARE = 156, 0.27     # 字數、補在哪裡這兩欄多寬
+_SHORT_TITLE = re.compile(r"^第\s*[^\s第]{1,12}?\s*[章回節节話话折幕集]")
 
 
-def status_text(item) -> str:
-    status = item["status"]
-    if status == SAME:
-        return "本文已經有"
-    if status == LONGER:
-        return "新檔比較長，可能補完了：勾選會換成新檔的正文"
-    if status == NEW:
-        return "新章節：接在最後"
-    if not item["suggested"]:
-        return "本文沒有：可能是整理時刪掉的"
-    if item["after"] is None:
-        return "本文缺少：補在本文最前面的章節前"
-    return f"本文缺少：補在「{item['after']}」後面"
+@dataclass(eq=False)
+class ChapterRow:
+    index: int                         # 新檔的第幾項
+    group: str
+    title: str
+    after: str | None                  # 補在本文哪一章後面（只有「補回原本的位置」的有；None＝最前面）
+    old: int | None                    # 本文、新檔各幾個字
+    new: int
+
+    def count_text(self) -> str:
+        changed = self.old is not None and self.old != self.new and self.group != NEW
+        return (f"{self.old:,} → " if changed else "") + f"{self.new:,} {i18n.T('字')}"
+
+    def place_text(self) -> str:
+        """「第36章後面」；沒有章號的寫整個標題。"""
+        if self.group not in (MISSING, REMOVED):
+            return ""
+        if self.after is None:
+            return i18n.T("最前面")
+        short = _SHORT_TITLE.match(self.after)
+        return i18n.T("{}後面").format(short.group() if short else f"「{self.after}」")
 
 
-def _shown_status(item) -> str:
-    """狀態欄的字照介面語言；裡面的章名是內容，照原文。"""
-    if item["status"] not in (SAME, LONGER, NEW) and item["suggested"] and item["after"] is not None:
-        return i18n.T("本文缺少：補在「{title}」後面").format(title=item["after"])
-    return i18n.T(status_text(item))
+def group_of(item: dict) -> str:
+    """plan_update 的一筆屬於哪一組。"""
+    return REMOVED if item["status"] == MISSING and not item["suggested"] else item["status"]
 
 
-def _count_text(item) -> str:
-    body = "—" if item["body_count"] is None else f"{item['body_count']:,}"
-    return f"{body} → {item['new_count']:,}"
+class ChapterList(FindingList):
+    """一章一列：標題、補在哪裡、字數。"""
+
+    ITEM_H = BOX_H = ROW
+
+    def header_note(self, group: Group) -> str:
+        what = next(what for key, _name, what in _GROUPS if key == group.key)
+        return i18n.T(f"{len(group.items):,} 章，{what}")
+
+    def _paint_text(self, painter, item, top: int, current: bool):
+        tokens = active_tokens()
+        right = self.viewport().width() - S16
+        place = right - _COUNT_W - round(right * _PLACE_SHARE)
+        painter.setFont(row_font(self, FS))
+        quiet = item.group == SAME
+        count = QRect(right - _COUNT_W, top, _COUNT_W, ROW)
+        for text, box, align, color in (
+                (item.title, QRect(TEXT_LEFT, top, (place if item.place_text() else count.left()) - S8 - TEXT_LEFT, ROW),
+                 Qt.AlignmentFlag.AlignLeft, tokens.sub if quiet else tokens.ink),
+                (item.place_text(), QRect(place, top, count.left() - S8 - place, ROW), Qt.AlignmentFlag.AlignLeft, tokens.sub),
+                (item.count_text(), count, Qt.AlignmentFlag.AlignRight, tokens.sub if quiet else tokens.ink)):
+            painter.setPen(QColor(color))
+            painter.drawText(box, align | Qt.AlignmentFlag.AlignVCenter,
+                             painter.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, box.width()))
 
 
 class ChapterUpdateDialog(QDialog):
-    def __init__(self, file_name: str, plan: list, new_lines: list, new_rows: list, convert_label: str | None,
-                 parent=None):
-        """new_rows：新檔每一項標題的行號（跟 plan 的 index 對應），選到一列時顯示那一章的開頭。
-        convert_label：新檔跟本文繁簡不同時開關的文字（「加入時轉成繁體」），相同就是 None。"""
+    def __init__(self, file_name: str, plan: list, new_lines: list, new_rows: list, convert_label: str | None, parent=None):
+        """new_rows：新檔每一項標題的行號（跟 plan 的 index 對應），下面預覽那一章的開頭。
+        convert_label：新檔跟本文繁簡不同時開關的文字，相同就是 None。"""
         super().__init__(parent)
         self.setWindowTitle("接續更新章節")
-        size_dialog(self, 900, 680)
         self.choice = None
-        self._plan = plan
-        self._new_lines = new_lines
-        self._new_rows = new_rows
+        self._new_lines, self._new_rows = new_lines, new_rows
+        self.rows = [ChapterRow(item["index"], group_of(item), item["title"], item["after"], item["body_count"], item["new_count"])
+                     for item in plan]
         self._checked = {item["index"] for item in plan if item["suggested"]}
+        has = {row.group for row in self.rows}
+        first = _OPEN_FIRST & has or {next((key for key, _name, _what in _GROUPS if key in has), NEW)}
+        self._folded = {key for key, _name, _what in _GROUPS} - first
 
-        root, footer = dialog_frame(
-            self, intro="比對新下載的檔案和本文，把本文缺少的章節和新章節加進來。")
-        root.setSpacing(S12)
-
+        root, footer = dialog_frame(self, margins=(0, 0, 0, 0))
+        root.setSpacing(0)
         file_row = QHBoxLayout()
-        self.file_label = QLabel(file_name)
+        file_row.setContentsMargins(S16, S12, S16, S12)
+        file_row.setSpacing(S8)
+        self.file_label = MiddleElidedLabel(file_name)
         i18n.skip(self.file_label)
-        file_row.addWidget(self.file_label, 1)
-        other_button = QPushButton("換一個檔案")
-        other_button.clicked.connect(lambda: self._finish(OTHER_FILE))
-        file_row.addWidget(other_button)
+        file_row.addWidget(self.file_label)
+        self.other_button = QPushButton("換一個檔案…")
+        self.other_button.setProperty("ctl", "sm")
+        self.other_button.clicked.connect(lambda: self._finish(OTHER_FILE))
+        file_row.addWidget(self.other_button)
+        file_row.addStretch(1)
         root.addLayout(file_row)
 
+        self.list = ChapterList(self)
+        self.list.setAccessibleName("新檔的章節")
+        self.list.setMinimumHeight(2 * ROW)
+        self.preview = PaperPreview("新檔這一章的開頭")
+        self.splitter = PreviewSplitter(self.list, self.preview)
+        holder = QWidget()
+        self._pages = QStackedLayout(holder)
+        self._pages.addWidget(self.splitter)
+        self._pages.addWidget(self._build_empty())
+        root.addWidget(holder, 1)
         self.convert_toggle = None
         if convert_label:
-            self.convert_toggle = ToggleSwitch(convert_label, fill=False)
+            self.convert_toggle = ToggleSwitch(convert_label)
             self.convert_toggle.setChecked(True)
-            root.addWidget(self.convert_toggle)
+            row = QHBoxLayout()
+            row.setContentsMargins(S16, S8, S16, S8)
+            row.addWidget(self.convert_toggle)
+            root.addLayout(row)
 
-        self.status_label = QLabel("")
-        self.status_label.setObjectName("fileLabel")
-        root.addWidget(self.status_label)
-
-        self.table = PreviewTable(0, 4)
-        self.table.setHorizontalHeaderLabels(["加入", "章節", "狀態", "字數（本文 → 新檔）"])
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        setup_columns(self.table, {0: 96, 1: 240, 2: 300})
-        # 一打開就勾好建議的（本文缺少的、新的章）；總勾選框勾全部能加入的，或全部取消
-        self.header_check = HeaderCheckBox(
-            self.table, lambda: (len(self._checked), sum(1 for item in self._plan if self._actionable(item))),
-            self._set_all_checked)
-        self.table.itemChanged.connect(self._on_item_changed)
-        self.table.itemSelectionChanged.connect(self._on_selection_changed)
-        enable_sorting(self.table)
-        # 選到一列：下面顯示新檔那一章的開頭
-        self.preview = ContextPreview()
-        root.addWidget(self.preview.stacked_under(self.table), 1)
-
-        buttons = QDialogButtonBox()
         # 認不出章節、或想自己整理時的退路：新檔整份接到最後
-        self.append_all_button = buttons.addButton("整份接到最後", QDialogButtonBox.ButtonRole.ResetRole)
-        self.append_all_button.clicked.connect(lambda: self._finish(APPEND_ALL))
-        close_button = buttons.addButton("關閉", QDialogButtonBox.ButtonRole.RejectRole)
-        close_button.clicked.connect(self.reject)
-        self.apply_button = buttons.addButton("加入已勾選項目", QDialogButtonBox.ButtonRole.AcceptRole)
-        self.apply_button.setObjectName("primary")
-        self.apply_button.clicked.connect(lambda: self._finish(APPLY))
-        footer.addWidget(buttons)
+        self.append_all_button = add_button(footer, "整份接到最後", lambda: self._finish(APPEND_ALL))
+        footer.addStretch(1)
+        self.apply_button = add_button(footer, "加入", lambda: self._finish(APPLY), "primary")
+        add_button(footer, "取消", self.reject)
 
-        self._refresh()
+        self.list.moved.connect(lambda _item: self._show_preview())
+        self.list.tick_requested.connect(self.toggle)
+        self.list.group_tick_requested.connect(self.toggle_group)
+        self.list.fold_requested.connect(self._on_fold)
+        self.list.menu_requested.connect(self._show_menu)
+        self._pages.setCurrentIndex(0 if self.rows else 1)
+        self._fill(next((row for group in self._groups() if not group.folded for row in group.items), None))
+        self._show_preview()
+        self._update_button()
+        self._size = WindowSize(self, "update", 760, 640)
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        if not getattr(self, "_scrolled", False):
-            # 前面多半是一長串「本文已經有」：一打開就捲到第一個要處理的
-            self._scrolled = True
-            first = next((row for row in range(self.table.rowCount())
-                          if self.table.item(row, 0).flags() & Qt.ItemFlag.ItemIsUserCheckable), None)
-            if first is not None:
-                self.table.scrollToItem(self.table.item(first, 1), QTableWidget.ScrollHint.PositionAtTop)
+    @staticmethod
+    def _build_empty() -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setSpacing(S8)
+        layout.addStretch(1)
+        for text, name in (("新檔案認不出章節", "sectionTitle"), ("可以整份接到最後，再自己整理", "stateText")):
+            label = QLabel(text)
+            label.setObjectName(name)
+            layout.addWidget(label, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(2)
+        return page
 
     # ------------------------------------------------------------------ 結果
 
@@ -138,72 +174,98 @@ class ChapterUpdateDialog(QDialog):
         self.choice = choice
         self.accept()
 
-    # ------------------------------------------------------------------ 表格
+    # ------------------------------------------------------------------ 清單
 
-    def _actionable(self, item) -> bool:
-        return item["status"] != SAME
+    def _groups(self) -> list:
+        """沒有章的組不列。"""
+        found = {key: [row for row in self.rows if row.group == key] for key, _name, _what in _GROUPS}
+        return [Group(key, name, found[key], key in self._folded) for key, name, _what in _GROUPS if found[key]]
 
-    def _refresh(self):
-        faint = QColor(active_tokens().faint)
-        self.table.blockSignals(True)
-        self.table.setRowCount(len(self._plan))
-        for row, item in enumerate(self._plan):
-            index = item["index"]
-            check_item = make_item("", index)
-            if self._actionable(item):
-                check_item.setFlags(
-                    Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-                check_item.setCheckState(Qt.CheckState.Checked if index in self._checked else Qt.CheckState.Unchecked)
-            else:
-                check_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-            self.table.setItem(row, 0, check_item)
-            # 章節標題是書的內容，不跟著介面切換繁簡（表格的格子本來就不翻）
-            cells = (make_item(item["title"], index), make_item(_shown_status(item), index),
-                     make_item(_count_text(item), index, item["new_count"]))
-            for column, cell in enumerate(cells, start=1):
-                if not self._actionable(item):
-                    cell.setForeground(faint)
-                self.table.setItem(row, column, cell)
-        self.table.blockSignals(False)
-        resort(self.table)
-        self._update_status()
+    def _fill(self, current=None, group: str | None = None):
+        self.list.set_groups(self._groups(), current, group, self.list.picked() if self.list.many() else ())
 
-    def _update_status(self):
-        counts = {status: sum(1 for item in self._plan if item["status"] == status)
-                  for status in (SAME, LONGER, MISSING, NEW)}
-        if not self._plan:
-            text = "新檔案認不出章節：可以整份接到最後，再自己整理"
-        else:
-            parts = [f"{counts[SAME] + counts[LONGER]} 章本文已經有"]
-            if counts[LONGER]:
-                parts.append(f"{counts[LONGER]} 章新檔比較長")
-            if counts[MISSING]:
-                parts.append(f"{counts[MISSING]} 章本文缺少")
-            parts.append(f"{counts[NEW]} 章是新的")
-            text = f"新檔案 {len(self._plan)} 章：" + "、".join(parts) + f"；已勾選 {len(self._checked)} 章"
-        i18n.set_text(self.status_label, text)
-        self.apply_button.setEnabled(bool(self._checked))
-        self.header_check.refresh()
+    def _on_fold(self, key: str, fold: bool, jump: bool):
+        (self._folded.add if fold else self._folded.discard)(key)
+        self._fill(self.list.current(), self.list.current_group())
+        self.list.reveal_group(key, jump)
 
-    def _on_item_changed(self, item: QTableWidgetItem):
-        if item.column() != 0:
+    def toggle(self, rows: list):
+        """勾選、取消這幾章：有一章沒勾就全部勾起來。"""
+        rows = {row.index for row in rows if self.can_tick(row)}
+        self._set_ticks(rows, not rows <= self._checked)
+
+    def toggle_group(self, key: str):
+        self.toggle([row for row in self.rows if row.group == key])
+
+    def _set_ticks(self, indices, on: bool):
+        self._checked = self._checked | set(indices) if on else self._checked - set(indices)
+        self.list.refresh_rows()
+        self._update_button()
+
+    def _update_button(self):
+        """「加入 2 章、更新 1 章」。"""
+        longer = sum(1 for row in self.rows if row.index in self._checked and row.group == LONGER)
+        added = len(self._checked) - longer
+        parts = ([f"加入 {added:,} 章"] if added else []) + ([f"更新 {longer:,} 章"] if longer else [])
+        i18n.set_text(self.apply_button, "、".join(parts) or ("尚未勾選" if self.rows else "加入"))
+        self.apply_button.setEnabled(bool(parts))
+
+    def _show_preview(self):
+        """選到的那一章在新檔裡的開頭；停在分組標題上時是那一組的第一章。"""
+        key = self.list.current_group()
+        row = self.list.current() if key is None else next(row for row in self.rows if row.group == key)
+        if row is None:
+            row = self.rows[0] if self.rows else None
+        if row is None:
             return
-        index = data_index(self.table, item.row())
-        if item.checkState() == Qt.CheckState.Checked:
-            self._checked.add(index)
-        else:
-            self._checked.discard(index)
-        self._update_status()
+        start = self._new_rows[row.index]
+        end = min((each for each in self._new_rows if each > start), default=len(self._new_lines))
+        self.preview.show_text(row.title, self._new_lines[start + 1:min(end, start + 1 + 3 * PaperPreview.LINES)])
 
-    def _on_selection_changed(self):
-        rows = self.table.selectionModel().selectedRows()
-        if not rows:
-            self.preview.hide()
-            return
-        index = data_index(self.table, rows[0].row())
-        row = self._new_rows[index]
-        self.preview.show_rows(self._new_lines, row, row, "ink")
+    def _show_menu(self, key: str, spot):
+        """右鍵：勾選、取消勾選選到的那幾章，或整組。"""
+        rows = [row for row in (self.rows if key else self.list.picked()) if self.can_tick(row) and (not key or row.group == key)]
+        menu = QMenu(self)
+        if rows:
+            what = "整組" if key else f"選取的 {len(rows):,} 章"
+            for name, on in ((f"勾選{what}", True), (f"取消勾選{what}", False)):
+                menu.addAction(i18n.T(name)).triggered.connect(
+                    lambda _checked=False, on=on: self._set_ticks([row.index for row in rows], on))
+        if key:
+            folded = key in self._folded
+            menu.addAction(i18n.T("展開" if folded else "收合")).triggered.connect(lambda: self._on_fold(key, not folded, False))
+        if not menu.isEmpty():
+            menu.exec(spot)
 
-    def _set_all_checked(self, checked: bool):
-        self._checked = {item["index"] for item in self._plan if self._actionable(item)} if checked else set()
-        self._refresh()
+    # ------------------------------------------------------------------ 清單來問的
+
+    def can_tick(self, row) -> bool:
+        return row.group != SAME
+
+    has_box = can_tick
+
+    def is_ticked(self, row) -> bool:
+        return row.index in self._checked
+
+    def group_counts(self, group) -> tuple:
+        if group.key == SAME:
+            return 0, 0
+        return len(group.items), sum(1 for row in group.items if row.index in self._checked)
+
+    def row_pieces(self, row) -> list:
+        return [(row.title, "")]
+
+    def row_meta(self, row) -> str:
+        return "，".join(part for part in (row.place_text(), row.count_text()) if part)
+
+    def row_tip(self, row) -> str:
+        return row.title if row.after is None else row.title + "\n" + i18n.T("補在「{}」後面").format(row.after)
+
+    def wants_tip(self, row) -> bool:
+        return row.after is not None
+
+    def row_action(self, _row) -> str:
+        return ""
+
+    def item_detail(self, _row):
+        return None

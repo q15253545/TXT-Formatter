@@ -11,25 +11,27 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
-    QColor, QContextMenuEvent, QFont, QFontMetrics, QGuiApplication, QKeySequence, QMouseEvent, QPainter, QPainterPath, QPen, QTextBlockFormat,
-    QTextCharFormat, QTextCursor, QTextLayout, QTextOption, QWheelEvent,
+    QColor, QContextMenuEvent, QFont, QFontMetrics, QKeySequence, QMouseEvent, QPainter, QPainterPath, QPen, QTextBlockFormat,
+    QTextCharFormat, QTextCursor, QTextDocument, QTextLayout, QTextOption, QWheelEvent,
 )
 from shiboken6 import isValid
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPlainTextEdit, QProgressBar,
-    QPushButton, QScrollArea,
-    QSizePolicy, QSplitter, QSplitterHandle, QStyle, QStyleOptionButton, QStyleOptionComboBox, QStylePainter, QTabBar, QTextEdit, QSlider, QSpinBox, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget, QWidgetAction,
+    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout,
+    QLabel, QLayout, QLineEdit, QMenu, QPlainTextDocumentLayout, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
+    QSizePolicy, QSplitter, QSplitterHandle, QStyle, QStyleOptionButton, QStyleOptionComboBox, QStylePainter,
+    QStyledItemDelegate, QTabBar, QTextEdit, QToolButton, QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from core.encoding import strip_invisible_chars
 from core.title_markers import EXPORT_MARKER_REGEX
 
 from . import i18n, icons
+from .app_log import guarded
 from .background import note_input
 from .text_positions import PositionMap
 from .theme import (
-    BAR, CTL, CTL_SM, CTL_XS, DOT, FOCUS, FS_SM, ICON, IMAGE_PX, LINE, R_IN, R_SM, S4, S8, S12, S16, S24, SWITCH_H, SWITCH_W,
-    active_tokens,
+    BAR, CTL, CTL_SM, CTL_XS, DOT, FOCUS, FS_SM, ICON, IMAGE_PX, LINE, R_IN, R_SM, READ_BLANK, READ_GAP, READ_LINE, S4, S8, S12, S16,
+    S24, SWITCH_H, SWITCH_W, active_tokens,
 )
 
 
@@ -46,6 +48,18 @@ def refresh_theme(root: QWidget):
         refresh = getattr(widget, "refresh_theme", None)
         if refresh is not None:
             refresh()
+
+
+def restyle(widget: QWidget, **properties):
+    """改樣式表看的屬性（problem、added…），馬上照新的樣子畫。"""
+    changed = False
+    for name, value in properties.items():
+        if widget.property(name) != value:
+            widget.setProperty(name, value)
+            changed = True
+    if changed:
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
 
 
 class FocusRing(QWidget):
@@ -84,7 +98,7 @@ class FocusRing(QWidget):
             option = QStyleOptionButton()
             widget.initStyleOption(option)
             return widget.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, widget), False
-        if isinstance(widget, (QAbstractButton, QComboBox, QSlider)):
+        if isinstance(widget, (QAbstractButton, QComboBox)):
             return widget.rect(), False
         return None
 
@@ -302,15 +316,8 @@ class MarkedLabel(QLabel):
         super().paintEvent(event)
 
 
-class CompactToggle(ToggleSwitch):
-    """放在寬對話框裡的開關：只佔文字＋開關的寬度。"""
-
-    def __init__(self, text="", parent=None):
-        super().__init__(text, parent, fill=False)
-
-
-class ScopeToggle(CompactToggle):
-    """工具視窗最上面的「只○○選取的 N 章」（掃描、校對、繁簡轉換共用）。
+class ScopeToggle(ToggleSwitch):
+    """「只○○選取的 N 章」（繁簡轉換；檢查清單的在「選項」選單）。
 
     每次打開都是關著（整本）：目錄的選取多半只是跳到那幾章看內容，預設只處理選取的章節，
     找不到東西會讓人以為整本都沒問題。使用者自己打開才只處理選取的。"""
@@ -417,91 +424,6 @@ def flow_container(uniform: bool = False, h_spacing: int = S16, v_spacing: int =
     policy.setHeightForWidth(True)
     widget.setSizePolicy(policy)
     return widget, layout
-
-
-def fit_window_to_screen(window):
-    """把視窗的大小與位置夾回它「現在所在的螢幕」的可用範圍（含標題列）。"""
-    screen = window.screen() or QGuiApplication.primaryScreen()
-    if screen is None:
-        return
-    available = screen.availableGeometry()
-    frame = window.frameGeometry()
-    extra_width = frame.width() - window.width()
-    extra_height = frame.height() - window.height()
-    width = max(window.minimumWidth(), min(window.width(), available.width() - extra_width))
-    height = max(window.minimumHeight(), min(window.height(), available.height() - extra_height))
-    if (width, height) != (window.width(), window.height()):
-        window.resize(width, height)
-        frame = window.frameGeometry()
-    x = min(max(frame.x(), available.left()), max(available.left(), available.right() - frame.width() + 1))
-    y = min(max(frame.y(), available.top()), max(available.top(), available.bottom() - frame.height() + 1))
-    if (x, y) != (frame.x(), frame.y()):
-        window.move(x, y)
-
-
-class _KeepOnScreen(QObject):
-    """對話框顯示出來之後，照它實際所在的螢幕再夾一次。
-
-    對話框還沒顯示時，Qt 回報的螢幕是「主螢幕」，不是主視窗所在的那一台；
-    主視窗在直立螢幕上時，照主螢幕算出來的大小會整個超出去（實際發生過）。
-    所以一定要等顯示之後、位置確定了再量一次。"""
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.Show:
-            # 綁在 watched 上：零延遲之前視窗就被刪掉（關得很快）時 Qt 會取消這次呼叫，不會碰到已刪除的物件。
-            QTimer.singleShot(0, watched, lambda: fit_window_to_screen(watched))
-        return False
-
-
-def keep_on_screen(dialog):
-    guard = _KeepOnScreen(dialog)
-    dialog.installEventFilter(guard)
-    dialog._keep_on_screen = guard     # 留住參照，免得被回收
-
-
-def size_dialog(dialog, width: int, height: int):
-    """依對話框想要的大小開，但不超過螢幕可用範圍的九成。
-
-    螢幕用「主視窗所在的那一台」算（對話框自己還沒顯示，問不準）；顯示之後
-    再照實際位置夾一次（keep_on_screen）。直立或小螢幕上，寫死的 900×640
-    會有一截在畫面外，而且對話框沒有工作列可以把它拖回來。"""
-    parent = dialog.parentWidget()
-    screen = (parent.window().screen() if parent is not None else None) or dialog.screen() \
-        or QGuiApplication.primaryScreen()
-    if screen is not None:
-        available = screen.availableGeometry()
-        width = min(width, int(available.width() * 0.9))
-        height = min(height, int(available.height() * 0.9))
-    dialog.resize(width, height)
-    keep_on_screen(dialog)
-
-
-def slider_with_spin(layout, label_text, value_range, value, suffix):
-    """數值設定：標籤＋拉桿＋數字框（單位寫在數字框裡），拉桿與數字框互相同步；回傳（拉桿, 數字框）。"""
-    label = QLabel(label_text)
-    label.setObjectName("fileLabel")
-    layout.addWidget(label)
-    value = max(value_range[0], min(value_range[1], int(value)))
-    slider = QSlider(Qt.Orientation.Horizontal)
-    slider.setRange(*value_range)
-    slider.setValue(value)
-    slider.setMinimumWidth(72)
-    layout.addWidget(slider, 1)
-    spin = QSpinBox()
-    spin.setRange(*value_range)
-    spin.setValue(value)
-    spin.setSuffix(i18n.T(suffix))
-    spin.setMinimumWidth(104)          # 兩位數＋單位＋上下箭頭
-    layout.addWidget(spin)
-    spin.valueChanged.connect(slider.setValue)
-
-    def follow(new_value):
-        if spin.value() != new_value:
-            spin.blockSignals(True)
-            spin.setValue(new_value)
-            spin.blockSignals(False)
-    slider.valueChanged.connect(follow)
-    return slider, spin
 
 
 class PanelScroll(QScrollArea):
@@ -640,6 +562,8 @@ class AppWidgetPolisher(QObject):
             watched.setItemDelegate(QStyledItemDelegate(watched))
             watched.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             watched.setMinimumContentsLength(3)
+            # 下拉框記得套樣式之前量的最小高度（照名稱改矮的會變回一般高），套好之後要它重量
+            QApplication.sendEvent(watched, QEvent(QEvent.Type.StyleChange))
         if isinstance(watched, QAbstractScrollArea):
             reserve_scrollbar_gutter(watched)
         if isinstance(watched, QProgressBar):
@@ -702,6 +626,31 @@ def make_column_foot():
     layout.setContentsMargins(S12, 0, S12, 0)
     layout.setSpacing(S8)
     return foot, layout
+
+
+class SearchInput(QLineEdit):
+    """輸入欄，小按鈕放在裡面的右邊（尋找的上一個／下一個、辨識章節的「新增」）。"""
+
+    def __init__(self, placeholder: str, parent=None):
+        super().__init__(parent)
+        self.setPlaceholderText(placeholder)
+        self.setAccessibleName(placeholder)
+        self._buttons: list = []
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, S4, 0)
+        row.setSpacing(S4)
+        row.addStretch(1)
+
+    def add_button(self, button):
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._buttons.append(button)
+        self.layout().addWidget(button)
+        self.fit()
+
+    def fit(self):
+        """字不能跑到按鈕底下；按鈕藏起來、出現之後呼叫。"""
+        self.setTextMargins(0, 0, sum(button.sizeHint().boundedTo(button.maximumSize()).width() + S4
+                                      for button in self._buttons if not button.isHidden()), 0)
 
 
 class ElidedLabel(QLabel):
@@ -869,120 +818,29 @@ def menu_heading(menu: QMenu, label) -> QWidgetAction:
     return action
 
 
-class _DialogEnterKey(QObject):
-    """視窗裡按 Enter 做什麼，由 dialog_frame 統一裝上，每個視窗不用（也不要）自己 setDefault。
-
-    1. 主要按鈕（objectName 是 primary）就是預設按鈕，在視窗顯示時才設定：按鈕還沒放進視窗就 setDefault 的話，
-       QDialog 不知道有這顆預設按鈕，顯示時會改挑 Tab 順序的第一顆，按 Enter 就變成「取消」。
-       套了樣式表時按鈕列會重排 Tab 順序，Windows 上剛好挑對，所以不能靠試跑一次沒事就當作沒問題。
-       做了退不回來的視窗把 default_button 設成取消那一顆。
-    2. 工具視窗（enter_submits=False）：輸入框、數字框、表格裡按 Enter 只做那一欄自己的事（加標點、從範例產生…）。
-       沒被吃掉的 Enter 會一路傳到對話框，按下主要按鈕（保存並重掃、刪除已勾選項目），視窗就關了或內容被改了。
-       焦點在按鈕上時按 Enter 照常按那顆按鈕（按鈕自己會處理，不會傳到這裡）。
-    3. 工具視窗一打開，焦點不能停在主要按鈕上：Tab 順序的第一個是按鈕（上移、換一個檔案…）時，QDialog 會把
-       焦點改給預設按鈕，選檔時多按到的一下 Enter 就直接合併、加入了。改放在表格上。"""
-
-    def __init__(self, dialog, body_host, enter_submits: bool):
-        super().__init__(dialog)
-        self._body_host = body_host
-        self._enter_submits = enter_submits
-
-    def eventFilter(self, dialog, event):
-        if event.type() == QEvent.Type.Show and not event.spontaneous():
-            # 只看按鈕列的：內容裡也可能有一顆實心按鈕，它只管那一頁
-            primary = getattr(dialog, "default_button", None) or next(
-                (button for button in dialog.findChildren(QPushButton, "primary")
-                 if not self._body_host.isAncestorOf(button)), None)
-            if primary is not None:
-                primary.setDefault(False)      # 已經標成預設的話，再設一次 Qt 會直接略過
-                primary.setDefault(True)
-            if not self._enter_submits and dialog.focusWidget() is None:
-                self._focus_content(dialog)
-        return (not self._enter_submits and event.type() == QEvent.Type.KeyPress
-                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
-                and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier))
-
-    @staticmethod
-    def _focus_content(dialog):
-        stops, widget = [], dialog.nextInFocusChain()
-        while widget is not dialog:
-            if widget.focusPolicy() & Qt.FocusPolicy.TabFocus and widget.isEnabled() and widget.isVisibleTo(dialog):
-                stops.append(widget)
-            widget = widget.nextInFocusChain()
-        if stops and isinstance(stops[0], QPushButton):
-            target = next((stop for stop in stops if isinstance(stop, QAbstractItemView)), None)
-            if target is not None:
-                target.setFocus()
-
-
-def dialog_frame(dialog, margins=(S16, S16, S16, S12), enter_submits: bool = False, intro: str = ""):
-    """功能視窗的版面：上面放內容，最下面一條貫穿整個視窗的分隔線，線下面是按鈕列（底列的底色）。
-    回傳（內容用的 QVBoxLayout, 按鈕列用的 QHBoxLayout）。
-
-    enter_submits：只有簡單的確認視窗（新增章節、匯出設定…）在輸入框按 Enter 等於按主要按鈕；
-    工具視窗的 Enter 只做那一欄的事。主要按鈕的 objectName 設成 primary 就會是預設按鈕（見 _DialogEnterKey）。
-    intro：內容最上面一行灰字，一句話說明這個視窗做什麼（不重複視窗標題）。"""
-    outer = QVBoxLayout(dialog)
-    outer.setContentsMargins(0, 0, 0, 0)
-    outer.setSpacing(0)
-    body_host = QWidget()
-    dialog.installEventFilter(_DialogEnterKey(dialog, body_host, enter_submits))
-    body = QVBoxLayout(body_host)
-    left, top, right, bottom = margins
-    body.setContentsMargins(left, top, right, bottom)
-    body.setSpacing(S12)
-    if intro:
-        label = QLabel(intro)
-        label.setObjectName("dialogIntro")
-        label.setWordWrap(True)
-        body.addWidget(label)
-    outer.addWidget(body_host, 1)
-    outer.addWidget(Divider())
-    footer_host = QWidget()
-    footer_host.setObjectName("dialogFooter")
-    footer_host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-    footer = QHBoxLayout(footer_host)
-    footer.setContentsMargins(left, S8, right, S8)
-    footer.setSpacing(S8)
-    outer.addWidget(footer_host)
-    return body, footer
-
-
-def pinned_section(dialog, margins=(S16, S12, S16, S12)) -> QVBoxLayout:
-    """dialog_frame 的按鈕列上面再加一段固定在底部的設定（每個分頁都用得到的，例如辨識章節的標題最長）：
-    跟按鈕列一樣用貫穿整個視窗的分隔線隔開，不隨內容捲走。回傳放設定用的 QVBoxLayout。"""
-    outer = dialog.layout()
-    host = QWidget()
-    section = QVBoxLayout(host)
-    section.setContentsMargins(*margins)
-    section.setSpacing(S12)
-    index = outer.count() - 2          # 按鈕列那條分隔線的位置
-    outer.insertWidget(index, host)
-    outer.insertWidget(index, Divider())
-    return section
-
-
 class GripSplitter(QSplitter):
     """工具視窗裡上下兩區中間可以拖的分隔：中間畫一條 1px 的線，跟 Divider 同色、同粗細（樣式表畫的漸層線
-    在 150% 縮放下會變成兩三個像素、跟旁邊的分隔線粗細不一），滑鼠移上去變粗、變主色，游標變成上下箭頭。"""
+    在 150% 縮放下會變成兩三個像素、跟旁邊的分隔線粗細不一），滑鼠移上去變粗、變主色，游標變成上下箭頭。
+    quiet：平常不畫線，滑鼠移上去才出現（兩邊本來就分得清楚的）。"""
 
-    def __init__(self, orientation=Qt.Orientation.Vertical, parent=None):
+    def __init__(self, orientation=Qt.Orientation.Vertical, parent=None, *, quiet: bool = False):
         super().__init__(orientation, parent)
+        self.quiet = quiet
         self.setChildrenCollapsible(False)
         self.setHandleWidth(S12)
 
     def createHandle(self):
-        return _GripHandle(self.orientation(), self)
+        return GripHandle(self.orientation(), self)
 
 
-class _GripHandle(QSplitterHandle):
+class GripHandle(QSplitterHandle):
     def __init__(self, orientation, parent):
         super().__init__(orientation, parent)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
 
     def paintEvent(self, event):
-        if not self.isEnabled():
-            return                      # 停用（旁邊那區收起來、沒有東西可以調）：不畫線
+        if self.splitter().quiet and not self.underMouse():
+            return
         tokens = active_tokens()
         color, thick = (tokens.key, FOCUS) if self.underMouse() else (tokens.line, LINE)
         painter = QPainter(self)
@@ -990,14 +848,6 @@ class _GripHandle(QSplitterHandle):
             painter.fillRect(0, self.height() // 2, self.width(), thick, QColor(color))
         else:
             painter.fillRect(self.width() // 2, 0, thick, self.height(), QColor(color))
-
-    def changeEvent(self, event):
-        if event.type() == QEvent.Type.EnabledChange:
-            vertical = self.orientation() == Qt.Orientation.Vertical
-            self.setCursor(Qt.CursorShape.ArrowCursor if not self.isEnabled()
-                           else Qt.CursorShape.SplitVCursor if vertical else Qt.CursorShape.SplitHCursor)
-            self.update()
-        super().changeEvent(event)
 
     def enterEvent(self, event):
         self.update()
@@ -1175,6 +1025,49 @@ class MenuButton(QPushButton):
         painter.end()
 
 
+class _BodyLayout(QPlainTextDocumentLayout):
+    """本文的排版。QPlainTextEdit 沒有行距、段距可以設；它畫、捲動、點選都照每一段的高度和每一行的位置，
+    所以閱讀版面在問到一段的高度時，把那一段的行往下挪開。
+
+    只有閱讀版面才換掉 blockBoundingRect（掛在物件上，不寫成覆寫）：移動一下游標就要問上百次，
+    平常也經過 Python 的話每按一個鍵多一毫秒以上。"""
+
+    spacing = (0, 0, 0)                # 每一行多的高度、段落之間、空行多高（px）
+
+    def loosen(self, extra: int, gap: int, blank: int):
+        """extra 是 0＝回到一般的排版。"""
+        if (extra, gap, blank) == self.spacing:
+            return
+        self.spacing = extra, gap, blank
+        if extra:
+            self.blockBoundingRect = guarded(self._spaced_rect)
+        elif "blockBoundingRect" in vars(self):
+            del self.blockBoundingRect
+        document = self.document()
+        document.markContentsDirty(0, document.characterCount())
+
+    def _spaced_rect(self, block):
+        rect = QPlainTextDocumentLayout.blockBoundingRect(self, block)
+        if not block.isVisible():
+            return rect
+        extra, gap, blank = self.spacing
+        layout = block.layout()
+        count = layout.lineCount()
+        if not count:
+            return rect
+        end = 0 if block.next().isValid() else self.document().documentMargin()
+        if block.length() <= 1 and not layout.preeditAreaText():
+            return QRectF(rect.x(), rect.y(), rect.width(), blank + end)
+        y = extra / 2
+        if abs(layout.lineAt(0).y() - y) > 0.01:          # 剛重新排過：每一行還在原本的位置
+            for index in range(count):
+                line = layout.lineAt(index)
+                line.setPosition(QPointF(line.x(), y))
+                y += line.height() + extra
+        last = layout.lineAt(count - 1)
+        return QRectF(rect.x(), rect.y(), rect.width(), last.y() + last.height() + extra / 2 + gap + end)
+
+
 class Editor(QPlainTextEdit):
     """章節結構（force_lv1/2、忽略集合…）跟正文綁在一起，Qt 內建的
     QTextDocument undo 只認得文字、不認得這些——所以 Ctrl+Z／Ctrl+Shift+Z
@@ -1191,12 +1084,11 @@ class Editor(QPlainTextEdit):
     file_drag_entered = Signal()        # 拖著檔案進到本文：開著檔案時主視窗會蓋上放置區
     composing = Signal(bool)            # 沒有本文時用輸入法開始組字、取消組字
     blank_confirmed = Signal()          # 沒有本文時按了 Enter：開始那一頁的主要動作
+    chapter_stepped = Signal(int)       # 閱讀版面按了 ←（-1）、→（1）
+    edit_refused = Signal()             # 閱讀版面想打字、貼上
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        # 復原走 MainWindow 的快照系統；Qt 自己的復原堆疊開著的話，每次套標題格式都會存一份，
-        # 大檔累積上百萬步。
-        self.setUndoRedoEnabled(False)
         self._wheel_accum = 0
         self._show_whitespace = False
         # 合併下行標題的預覽：接上章名的標題段落、暫時藏起來的行
@@ -1208,6 +1100,14 @@ class Editor(QPlainTextEdit):
         self._overlay = None             # 疊在文字上下的標記（proof_marks.ProofMarks）
         self._forwarding = False         # 正在把留白上的事件轉給文字區
         self._margin_drag = False        # 從留白按下去、還沒放開：拖進文字區也繼續轉
+        self._reading = False            # 閱讀版面（set_reading）
+        document = QTextDocument(self)
+        self._layout = _BodyLayout(document)
+        document.setDocumentLayout(self._layout)
+        self.setDocument(document)
+        # 復原走 MainWindow 的快照系統；Qt 自己的復原堆疊開著的話，每次套標題格式都會存一份，
+        # 大檔累積上百萬步。
+        self.setUndoRedoEnabled(False)
         self._read_colors()
         self.cursorPositionChanged.connect(self._reveal_cursor_block)
         self.verticalScrollBar().valueChanged.connect(self._place_margins)
@@ -1223,6 +1123,40 @@ class Editor(QPlainTextEdit):
         super().inputMethodEvent(event)
         if self.document().isEmpty():
             self.composing.emit(bool(event.preeditString()))
+
+    # --- 閱讀版面 -------------------------------------------------------
+
+    def set_reading(self, on: bool):
+        """行距、段距撐開，不能打字（還是可以選取、複製）。"""
+        self._reading = on
+        self.setReadOnly(on)
+        self.fit_reading()
+
+    def fit_reading(self):
+        """照現在的字級算行距；字級、開關變了之後叫。"""
+        size, natural = self.font().pixelSize(), QFontMetrics(self.font()).height()
+        self._layout.loosen(*(round(size * READ_LINE - natural), round(size * READ_GAP), round(natural * READ_BLANK))
+                            if self._reading else (0, 0, 0))
+        self.viewport().update()
+
+    def lay_out(self, block):
+        """這一段還沒排版過的話先排好，才問得到它有幾行。"""
+        self.blockBoundingRect(block)
+
+    def _read_key(self, event) -> bool:
+        """閱讀版面的按鍵；回傳處理掉了。"""
+        key, plain = event.key(), event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)
+        keys = QKeySequence.StandardKey
+        if plain and key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            self.chapter_stepped.emit(-1 if key == Qt.Key.Key_Left else 1)
+        elif event.matches(keys.Paste) or event.matches(keys.Cut) or key in (
+                Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Backspace, Qt.Key.Key_Delete, Qt.Key.Key_Tab) or (
+                key != Qt.Key.Key_Space and event.text().isprintable() and event.text()
+                and not event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self.edit_refused.emit()
+        else:
+            return False
+        return True
 
     # --- 左右留白 -------------------------------------------------------
 
@@ -1532,6 +1466,8 @@ class Editor(QPlainTextEdit):
         if event.matches(QKeySequence.StandardKey.Redo):
             self.redo_requested.emit()
             return
+        if self._reading and self._read_key(event):
+            return
         if self._blank and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             if event.key() != Qt.Key.Key_Space:
                 self.blank_confirmed.emit()
@@ -1712,18 +1648,6 @@ class ContextPreview(QTextEdit):
         position = self.verticalScrollBar().value()
         method(*args)
         QTimer.singleShot(0, lambda: self.verticalScrollBar().setValue(position))
-
-    def stacked_under(self, table, click_again_closes: bool = True) -> QWidget:
-        """表格在上、預覽在下，中間的分隔可以拖動調整高度。click_again_closes：再點一次選到的那一列就收起預覽
-        （選取只是為了看內容的表格；選取另有用途的——合併多個檔案要靠它上移、下移——傳 False）。"""
-        if hasattr(table, "click_again_closes"):
-            table.click_again_closes = click_again_closes
-        splitter = GripSplitter()
-        splitter.addWidget(table)
-        splitter.addWidget(self)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
-        return splitter
 
     def _context(self, lines, start: int, end: int):
         def neighbours(rows):

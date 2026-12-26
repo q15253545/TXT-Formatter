@@ -46,6 +46,8 @@ NOTE_FONTS = ("DFKai-SB", "KaiTi") + BODY_FONTS
 BODY_PX = 17                                      # 本文 100%；行高用字型自然行高
 TITLE_SCALE = 1.32                                # 章名＝本文的幾倍（17 → 22）
 VOLUME_SCALE = 1.12                               # 本文裡的卷、部標題（17 → 19），次要字色
+READ_LINE, READ_GAP, READ_BLANK = 1.85, 0.45, 0.6  # 閱讀版面：行距、段距是字級的幾倍；空行是一般行高的幾倍
+READ_WIDE = 40                                    # 閱讀版面一行最多幾個字
 BODY_TOP = 16                                     # 本文第一行上面的留白，捲動之後就沒有
 SERIF_PX = 22                                     # 襯線大標題（整頁狀態、放置區）
 NOTE_PX = 16                                      # 旁註
@@ -280,7 +282,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     #column[face="paper"] {{
         background: {t.paper};
     }}
-    #columnHeader, #findPanel, #panelScroll, #panelScrollContent, QFrame#comboPane {{
+    #columnHeader, #findPanel, #panelScroll, #panelScrollContent {{
         background: transparent;
         border: none;
     }}
@@ -304,17 +306,17 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
 
     /* ---------------- 純顯示的文字：不用主色、不上底色 */
-    #columnTitle, #appTitle, QLabel#blockHead, QLabel#resultLine, QLabel[marked="true"] {{
+    #columnTitle, #sectionTitle, QLabel#blockHead, QLabel[marked="true"] {{
         font-weight: 600;
     }}
-    #dialogIntro, #stateText {{
+    #stateText {{
         color: {t.sub};
     }}
     /* 詢問：粗體寫發生什麼、檔名、內文；詳細資料是可以複製的原文 */
     #progressName {{
         font-weight: 600;
     }}
-    #askHeadline {{
+    #askHeadline, #dialogHeadline {{
         font-size: {FS_LG}px;
         font-weight: 600;
     }}
@@ -331,9 +333,40 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         padding: {S8}px {S12}px;
         font-size: {FS_SM}px;
     }}
-    #fileLabel, #footerLabel, #badge, #menuHead, QLabel#confidence {{
+    #fileLabel, #footerLabel, #badge, #menuHead {{
         font-size: {FS_SM}px;
         color: {t.sub};
+    }}
+    #fileLabel[problem="true"], #previewLine[problem="true"] {{        /* 要使用者改的 */
+        color: {t.warn};
+    }}
+    #addedText {{
+        color: {t.pencil};
+    }}
+    #smallTitle {{
+        font-size: {FS_SM}px;
+        font-weight: 600;
+    }}
+    /* 視窗裡預覽文字的地方：稿紙色。框起來的一塊、貼齊兩側的一段 */
+    #previewBox {{
+        background: {t.paper};
+        border: {LINE}px solid {t.edge};
+        border-radius: {R_SM}px;
+    }}
+    QTextEdit#previewBox {{
+        padding: {S4}px {S8}px;
+    }}
+    QTextEdit#paperPreview {{
+        background: {t.paper};
+        border: none;
+    }}
+    #previewLine {{
+        background: transparent;
+        color: {t.sub};
+    }}
+    #previewLine[added="true"] {{      /* 程式要加上去的字 */
+        color: {t.pencil};
+        font-weight: 600;
     }}
     #stateWarn {{                    /* 尋找的狀態列：要使用者處理的，前面有提醒圖示 */
         font-size: {FS_SM}px;
@@ -362,7 +395,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
 
     /* ---------------- 按鈕：淡底＋本文色；滑過、按下只加深底色 */
-    QPushButton, QToolButton, QComboBox, QCheckBox, QTabBar, QSlider, QAbstractItemView {{
+    QPushButton, QToolButton, QComboBox, QCheckBox, QTabBar, QAbstractItemView {{
         outline: none;              /* 焦點框由 widgets.FocusRing 統一畫 */
     }}
     QPushButton {{
@@ -391,7 +424,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         padding: 0 {S8}px;
         font-size: {FS_SM}px;
     }}
-    QPushButton[ctl="xs"], QPushButton#inlineLink {{
+    QPushButton[ctl="xs"] {{
         min-height: {CTL_XS}px;
         padding: 0 {S8}px;
         font-size: {FS_SM}px;
@@ -483,16 +516,12 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         border-color: {t.key};
         font-weight: 400;
     }}
-    /* 固定不能改的選項：只是給人看的，留框不留底 */
-    QPushButton#blockChip:disabled {{
-        background: transparent;
-        border-color: {t.line};
-        color: {t.sub};
+    QPushButton#barToggle:checked {{          /* 展開一段內容：只換箭頭 */
+        background: {t.control};
+        font-weight: 400;
     }}
-    QPushButton#blockChip:checked:disabled {{
-        background: {t.chosen};
-        border-color: {t.edge};
-        color: {t.ink};
+    QPushButton#barToggle:checked:hover {{
+        background: {t.control_hover};
     }}
 
     /* 只有圖示的按鈕：標準圖示沒有底，其餘（filled）跟一般按鈕一樣有淡底 */
@@ -520,6 +549,16 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
     QToolButton[ctl="xs"] {{
         font-size: {FS_SM}px;
+    }}
+    /* 選取列上只有圖示的小按鈕 */
+    QToolButton#rowAction, QToolButton#rowAction:disabled {{
+        background: {t.up};
+    }}
+    QToolButton#rowAction:hover {{
+        background: {blend(t.ink, t.up, t.tint)};
+    }}
+    QToolButton#rowAction:pressed {{
+        background: {blend(t.ink, t.up, t.tint * 2)};
     }}
     /* 縮放：－、百分比、＋ 併成一組，底由外框畫 */
     #stepper {{
@@ -614,7 +653,16 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QPlainTextEdit#wordList {{
         padding: {S4}px;
     }}
-    QPlainTextEdit#wordList:focus {{
+    QTextEdit#templateEdit {{          /* 檔名格式：變數是一小塊一小塊的標籤，由 template_edit 畫 */
+        background: {t.paper};
+        border: {LINE}px solid {t.ring};
+        border-bottom-color: {t.edge};
+        border-radius: {R_SM}px;
+        padding: {S4}px {S8 - LINE}px;
+        selection-background-color: {t.find_now};
+        selection-color: {t.ink};
+    }}
+    QPlainTextEdit#wordList:focus, QTextEdit#templateEdit:focus {{
         border-color: {t.key};
     }}
     QSpinBox {{
@@ -787,6 +835,9 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QTabBar {{
         qproperty-drawBase: 0;
     }}
+    QTabWidget::tab-bar {{
+        left: {S12}px;
+    }}
     QTabWidget::pane {{
         background: transparent;
         border: none;
@@ -831,15 +882,29 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         background: {t.sel};
         color: {t.ink};
     }}
-    /* 滑過整列的淡底由 sortable_table.PreviewTable 畫，樣式表只管得到滑鼠底下那一格 */
+    /* 滑過整列的淡底由 preview_table.PreviewTable 畫，樣式表只管得到滑鼠底下那一格 */
     QTableWidget {{
         background: transparent;
         border: {LINE}px solid {t.line};
         border-radius: {R_SM}px;
     }}
+    QTableWidget[plain="edge"], QTableWidget[plain="inline"] {{      /* 視窗裡的：貼齊兩側、跟旁邊的字對齊 */
+        border: none;
+        border-radius: 0;
+    }}
     QTableWidget::item {{
         padding: 0 {S8}px;
         border: none;
+    }}
+    QTableWidget[plain="edge"]::item {{
+        padding: 0 {S16 - CELL_INSET}px;
+    }}
+    QTableWidget[plain="inline"]::item {{
+        padding: 0 {S8 - CELL_INSET}px;
+    }}
+    QTableWidget[plain="edge"] QHeaderView::section {{
+        border: none;
+        padding: 0 {S16}px;
     }}
     QTableWidget::item:selected {{
         background: {t.sel};
@@ -940,33 +1005,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         background: transparent;
     }}
 
-    /* ---------------- 拉桿、進度條 */
-    QSlider:horizontal {{
-        min-height: {CTL_XS}px;     /* 比圓鈕高，圓鈕上下才不會被切掉 */
-    }}
-    QSlider::groove:horizontal {{
-        height: {S4}px;
-        background: {t.control_press};
-        border-radius: {S4 // 2}px;
-    }}
-    QSlider::sub-page:horizontal {{
-        background: {t.key};
-        border-radius: {S4 // 2}px;
-    }}
-    QSlider::handle:horizontal {{
-        background: {t.paper};
-        border: {FOCUS}px solid {t.key};
-        width: {S12}px;
-        height: {S12}px;
-        margin: -{R_MD}px 0;
-        border-radius: {R_LG}px;
-    }}
-    QSlider::groove:horizontal:disabled, QSlider::sub-page:horizontal:disabled {{
-        background: {t.control};
-    }}
-    QSlider::handle:horizontal:disabled {{
-        border-color: {t.faint};
-    }}
+    /* ---------------- 進度條 */
     QProgressBar {{
         background: {t.control_hover};
         border: none;
@@ -1011,28 +1050,4 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         background: transparent;
     }}
 
-    /* ---------------- 辨識章節 */
-    QFrame#blockBand {{
-        background: {t.control_off};
-        border-radius: {R_SM}px;
-    }}
-    QFrame#blockRule {{
-        background: {t.line};
-        border: none;
-    }}
-    QLabel#blockExample {{
-        font-size: {FS_LG}px;
-        padding: {S4}px 0;
-        background: {t.paper};
-        border: {LINE}px solid {t.line};
-        border-radius: {R_SM}px;
-    }}
-    QLabel#blockExample[empty="true"] {{
-        color: {t.faint};
-    }}
-    QFrame#resultBar {{
-        background: transparent;
-        border: {LINE}px solid {t.line};
-        border-radius: {R_SM}px;
-    }}
     """

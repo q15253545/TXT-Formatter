@@ -25,7 +25,7 @@ from .widgets import qcolor
 
 CUT, NEW, HIT = "cut", "new", "hit"    # 內容那一行的字：劃掉的舊字、新字（紅色粗體）、尋找命中的（加底色）；其他是 ""
 
-_LEFT = S16 + ICON + S8                # 字從哪裡開始（勾選框右邊）
+TEXT_LEFT = S16 + ICON + S8           # 字從哪裡開始（勾選框右邊）
 LINE_1, LINE_2, LINE_H = S4, S4 + S16 + S4, S16 + S4           # 兩行字的上緣、行高
 _EXTRA_H = CTL_SM + S12                # 標題下面的條件列
 _MOVES = {Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_Home, Qt.Key.Key_End}
@@ -144,7 +144,11 @@ class _BandBar(QScrollBar):
 class FindingList(QListView):
     """source 要有：row_pieces(item) → [(字, ""／CUT／NEW)]、row_meta(item)、row_tip(item)、wants_tip(item)（第一行沒截掉也要提示）、
     row_action(item)（單筆小按鈕的字，沒有就空的）、can_tick(item)、has_box(item)（現在不能勾的也畫出停用的勾選框）、is_ticked(item)、
-    item_detail(item)（目前這一筆展開的內容，高度固定的元件；沒有是 None）。"""
+    item_detail(item)（目前這一筆展開的內容，高度固定的元件；沒有是 None）。
+    一筆只有一行、自己分欄的（接續更新章節）：子類別改 ITEM_H、BOX_H，覆寫 header_note()、_paint_text()。"""
+
+    ITEM_H = ROW_2                     # 一筆多高
+    BOX_H = LINE_2                     # 勾選框那一行多高：點在這個高度裡算點勾選框
 
     moved = Signal(object)             # 使用者移到這一筆；停在分類標題、清掉選取時是 None
     opened = Signal()                  # Enter、點兩下：到本文
@@ -227,22 +231,22 @@ class FindingList(QListView):
         if group.folded:
             return 0
         return (_EXTRA_H if group.extra is not None else S4 if group.items else 0) \
-            + (len(group.items) * ROW_2 + S4 if group.items else 0) + (self._detail_h if self._detail_at[0] == g else 0)
+            + (len(group.items) * self.ITEM_H + S4 if group.items else 0) + (self._detail_h if self._detail_at[0] == g else 0)
 
     def _item_top(self, g: int, i: int) -> int:
         group = self.groups[g]
         below = self._detail_at[0] == g and i > self._detail_at[1]
-        return self._tops[g] + ROW + (_EXTRA_H if group.extra is not None else S4) + i * ROW_2 + (self._detail_h if below else 0)
+        return self._tops[g] + ROW + (_EXTRA_H if group.extra is not None else S4) + i * self.ITEM_H + (self._detail_h if below else 0)
 
     def _item_height(self, item) -> int:
-        return ROW_2 + (self._detail_h if item is self._detail_of else 0)
+        return self.ITEM_H + (self._detail_h if item is self._detail_of else 0)
 
     def _item_at(self, g: int, y: int) -> int:
         """第 g 組裡，位置 y（捲動之前）是第幾筆；展開的內容算它自己那一筆的。可能超出範圍。"""
         first = self._item_top(g, 0)
-        i = (y - first) // ROW_2
+        i = (y - first) // self.ITEM_H
         if self._detail_at[0] == g and i > self._detail_at[1]:
-            i = max(self._detail_at[1], (y - first - self._detail_h) // ROW_2)
+            i = max(self._detail_at[1], (y - first - self._detail_h) // self.ITEM_H)
         return i
 
     # ------------------------------------------------------------------ 目前這一筆展開的內容
@@ -325,6 +329,10 @@ class FindingList(QListView):
     def _counts(self, g: int) -> tuple:
         """（有勾選框的, 勾了的）幾筆。"""
         return self._source.group_counts(self.groups[g])
+
+    def header_note(self, group: Group) -> str:
+        """分類標題名稱後面的次要字。"""
+        return f"{len(group.items):,}"
 
     def spoken(self, row: int) -> str:
         g, item = self.at_row(row)
@@ -439,7 +447,7 @@ class FindingList(QListView):
         need = self._item_height(item)
         if top < scroll + above or top + need > scroll + height - below:
             room = max(0, min((height - above - below) // 4, height - above - below - need))
-            self.verticalScrollBar().setValue(top - above - min(ROW_2, room))
+            self.verticalScrollBar().setValue(top - above - min(self.ITEM_H, room))
 
     def reveal_group(self, key: str, jump: bool = False):
         """標題捲到看得見、展開的至少看得到第一筆；jump：一定捲到最上面。"""
@@ -447,7 +455,7 @@ class FindingList(QListView):
         g = self.group_index(key)
         top = self._tops[g]
         (above, below), scroll, height = self._insets(g), self._scroll(), self.viewport().height()
-        need = min(ROW + self._body_height(g), ROW + _EXTRA_H + ROW_2)
+        need = min(ROW + self._body_height(g), ROW + _EXTRA_H + self.ITEM_H)
         if jump or top < scroll + above - ROW:
             self.verticalScrollBar().setValue(top - above + ROW)
         elif top + need > scroll + height - below:
@@ -461,7 +469,7 @@ class FindingList(QListView):
                 self._place(group.extra, g, QRect(0, self._tops[g] + ROW - scroll, width, _EXTRA_H), not group.folded)
         if self._detail is not None:
             g, i = self._detail_at
-            self._place(self._detail, g, QRect(_LEFT, self._item_top(g, i) + ROW_2 - scroll, width - S8 - _LEFT, self._detail_h), True)
+            self._place(self._detail, g, QRect(TEXT_LEFT, self._item_top(g, i) + self.ITEM_H - scroll, width - S8 - TEXT_LEFT, self._detail_h), True)
 
     def _place(self, widget, g: int, box: QRect, wanted: bool):
         above, below = self._insets(g)
@@ -497,7 +505,7 @@ class FindingList(QListView):
         if item is None:
             top = next((top for shown, top in self.header_tops() if shown == g), self._tops[g] - self._scroll())
             return QRect(0, top, width, ROW)
-        return QRect(0, self._item_top(*self._where[item]) - self._scroll(), width, ROW_2)
+        return QRect(0, self._item_top(*self._where[item]) - self._scroll(), width, self.ITEM_H)
 
     def indexAt(self, point):
         what, g, item = self._hit(point)
@@ -583,11 +591,11 @@ class FindingList(QListView):
         painter.setFont(row_font(self, FS, QFont.Weight.DemiBold))
         painter.setPen(QColor(tokens.ink))
         name = i18n.T(group.name)
-        painter.drawText(QRect(_LEFT, top, width, ROW), middle, name)
-        x = _LEFT + painter.fontMetrics().horizontalAdvance(name) + S8
+        painter.drawText(QRect(TEXT_LEFT, top, width, ROW), middle, name)
+        x = TEXT_LEFT + painter.fontMetrics().horizontalAdvance(name) + S8
         painter.setFont(row_font(self, FS))
         painter.setPen(QColor(tokens.sub))
-        painter.drawText(QRect(x, top, width, ROW), middle, f"{len(group.items):,}")
+        painter.drawText(QRect(x, top, width, ROW), middle, self.header_note(group))
         seen = self._content_seen(g)
         size = IMAGE_PX if seen or group.folded else IMAGE_PX + 2 * LINE
         arrow = QRect(width - S4 - IMAGE_PX - (size - IMAGE_PX) // 2, top + (ROW - size) // 2, size, size)
@@ -632,9 +640,20 @@ class FindingList(QListView):
         return action_rect(self, self.viewport().width(), top, text)
 
     def _paint_item(self, painter, item, top: int):
-        tokens, source, width = active_tokens(), self._source, self.viewport().width()
-        current = item is self._current
-        box = QRectF(S8, top, width - S8, self._item_height(item))
+        self._paint_fill(painter, item, top)
+        source, over = self._source, self._hover is not None and self._hover[2] is item
+        spot = QPoint(S16, top + (LINE_1 if self.ITEM_H == ROW_2 else (self.ITEM_H - LINE_H) // 2) + (LINE_H - ICON) // 2)
+        if source.can_tick(item):
+            state = Qt.CheckState.Checked if source.is_ticked(item) else Qt.CheckState.Unchecked
+            self._paint_box(painter, spot, state, over and self._hover[0] == "box")
+        elif source.has_box(item):
+            self._paint_box(painter, spot, None)
+        self._paint_text(painter, item, top, item is self._current)
+
+    def _paint_fill(self, painter, item, top: int):
+        """選到的、滑過的那一列的底色。"""
+        tokens, current = active_tokens(), item is self._current
+        box = QRectF(S8, top, self.viewport().width() - S8, self._item_height(item))
         over = self._hover is not None and self._hover[2] is item
         fill = None
         if item in self._picked:
@@ -647,24 +666,23 @@ class FindingList(QListView):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(qcolor(fill))
             painter.drawRoundedRect(box, R_SM, R_SM)
-        if source.can_tick(item):
-            state = Qt.CheckState.Checked if source.is_ticked(item) else Qt.CheckState.Unchecked
-            self._paint_box(painter, QPoint(S16, top + LINE_1 + (LINE_H - ICON) // 2), state, over and self._hover[0] == "box")
-        elif source.has_box(item):
-            self._paint_box(painter, QPoint(S16, top + LINE_1 + (LINE_H - ICON) // 2), None)
-        right = width - S8
-        paint_pieces(painter, self, source.row_pieces(item), QRect(_LEFT, top + LINE_1, right - _LEFT, LINE_H), current)
+
+    def _paint_text(self, painter, item, top: int, current: bool):
+        """勾選框右邊的字。"""
+        source = self._source
+        right = self.viewport().width() - S8
+        paint_pieces(painter, self, source.row_pieces(item), QRect(TEXT_LEFT, top + LINE_1, right - TEXT_LEFT, LINE_H), current)
         action = self._action_rect(item, top)
         if not action.isEmpty():
             paint_action(painter, self, action, source.row_action(item), self._hover is not None and self._hover[0] == "action")
             right = action.left() - S8
-        paint_meta(painter, self, source.row_meta(item), QRect(_LEFT, top + LINE_2, right - _LEFT, LINE_H))
+        paint_meta(painter, self, source.row_meta(item), QRect(TEXT_LEFT, top + LINE_2, right - TEXT_LEFT, LINE_H))
 
     # ------------------------------------------------------------------ 滑鼠
 
     def _hit(self, spot: QPoint) -> tuple:
         """滑鼠指著什麼：（"header"／"group-box"／"item"／"box"／"action", 第幾組, 哪一筆）；都不是是 (None, -1, None)。"""
-        near_box = S16 - S4 <= spot.x() < _LEFT - S4
+        near_box = S16 - S4 <= spot.x() < TEXT_LEFT - S4
         for g, top in reversed(self.header_tops()):
             if top <= spot.y() < top + ROW:
                 return ("group-box" if near_box and self._counts(g)[0] else "header"), g, None
@@ -678,7 +696,7 @@ class FindingList(QListView):
         item, top = self.groups[g].items[i], self._item_top(g, i) - self._scroll()
         if self._action_rect(item, top).contains(spot):
             return "action", g, item
-        if near_box and top + FOCUS <= spot.y() < top + LINE_2 and self._source.can_tick(item):
+        if near_box and top + FOCUS <= spot.y() < top + self.BOX_H and self._source.can_tick(item):
             return "box", g, item
         return "item", g, item
 
@@ -761,7 +779,7 @@ class FindingList(QListView):
             if row < 0:
                 return
             rect = self.visualRect(self._rows.index(row))
-            self.menu_requested.emit(self._group or "", self.viewport().mapToGlobal(QPoint(_LEFT, rect.bottom() - S4)))
+            self.menu_requested.emit(self._group or "", self.viewport().mapToGlobal(QPoint(TEXT_LEFT, rect.bottom() - S4)))
             return
         what, g, item = self._hit(self.viewport().mapFromGlobal(event.globalPos()))
         if what is None:
@@ -790,7 +808,7 @@ class FindingList(QListView):
         metrics = QFontMetrics(row_font(self, FS, QFont.Weight.DemiBold if item is self._current else QFont.Weight.Normal))
         pieces = self._source.row_pieces(item)
         wide = sum(metrics.horizontalAdvance(text) for text, _kind in pieces)
-        return wide > self.viewport().width() - S8 - _LEFT or pieces[0][0].startswith("…")
+        return wide > self.viewport().width() - S8 - TEXT_LEFT or pieces[0][0].startswith("…")
 
     # ------------------------------------------------------------------ 選取
 
@@ -879,7 +897,7 @@ class FindingList(QListView):
             row = self._first[self.group_index(self._group)]
         else:
             row = self._row_of(self._current) if self._current is not None else -1
-        page = max(1, self.viewport().height() // ROW_2 - 1)
+        page = max(1, self.viewport().height() // self.ITEM_H - 1)
         target = {Qt.Key.Key_Down: row + 1, Qt.Key.Key_Up: row - 1, Qt.Key.Key_Home: 0, Qt.Key.Key_End: count - 1,
                   Qt.Key.Key_PageDown: row + page, Qt.Key.Key_PageUp: row - page}[key]
         target = max(0, min(count - 1, target))

@@ -263,6 +263,7 @@ class EncodingButton(MenuButton):
         self._shown = ("", "")
         self._reason = ""              # 不能換的原因，寫在滑鼠提示
         self._brief = False
+        self._wanted = True            # 閱讀版面不顯示
         self.set_choice(choices[0])
 
     def choice(self) -> str:
@@ -277,8 +278,12 @@ class EncodingButton(MenuButton):
         self._reason = "" if changeable else reason
         self.setEnabled(changeable)
         self.refresh_language()
-        self.setVisible(bool(encoding))
+        self.setVisible(self._wanted and bool(encoding))
         self._write()
+
+    def set_wanted(self, wanted: bool):
+        self._wanted = wanted
+        self.setVisible(wanted and bool(self._shown[0]))
 
     def refresh_language(self):
         self.setToolTip(i18n.T(self._reason))

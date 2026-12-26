@@ -20,8 +20,8 @@ from core import safe_regex
 from core.user_rules import RISKY_REGEX as _RISKY_REGEX
 from . import i18n, icons
 from .hit_list import HitList
-from .theme import CTL_SM, CTL_XS, ICON, S4, S8, S12, S16, active_tokens
-from .widgets import IconButton, make_column_foot, make_column_header, snippet_button
+from .theme import CTL_SM, CTL_XS, ICON, S8, S12, S16, active_tokens
+from .widgets import IconButton, SearchInput, make_column_foot, make_column_header, snippet_button
 
 # 結果清單一次最多列幾筆（一「頁」）。超過時在最後一筆按「下一個」會從那裡
 # 接著往下找下一頁，不會跳回第一筆；「全部取代」不受這個上限影響（它直接在
@@ -102,31 +102,6 @@ class _ShiftEnter(QObject):
 
 # 取代文字裡代入的寫法：$1、${name}、\1、\g<1>、\g<name>
 _REFERENCE = re.compile(r"(?<!\\)\$(?:(?P<a>\d+)|\{(?P<b>\w+)\})|(?<!\\)\\(?:(?P<c>[1-9]\d?)|g<(?P<d>\w+)>)")
-
-
-class SearchInput(QLineEdit):
-    """輸入欄，小按鈕放在裡面的右邊。"""
-
-    def __init__(self, placeholder: str, parent=None):
-        super().__init__(parent)
-        self.setPlaceholderText(placeholder)
-        self.setAccessibleName(placeholder)
-        self._buttons: list = []
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, S4, 0)
-        row.setSpacing(S4)
-        row.addStretch(1)
-
-    def add_button(self, button):
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._buttons.append(button)
-        self.layout().addWidget(button)
-        self.fit()
-
-    def fit(self):
-        """字不能跑到按鈕底下；按鈕藏起來、出現之後呼叫。"""
-        shown = sum(not button.isHidden() for button in self._buttons)
-        self.setTextMargins(0, 0, shown * (CTL_XS + S4), 0)
 
 
 class FindBar(QWidget):

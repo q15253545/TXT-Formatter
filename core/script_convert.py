@@ -36,13 +36,6 @@ BODY_SCRIPT_MODES = {
 }
 BODY_SCRIPT_CHOICES = tuple(BODY_SCRIPT_MODES)
 
-BODY_SCRIPT_SAMPLES = {
-    "簡體轉繁體": "這個軟件的界面設計，默認採用簡體中文。",
-    "簡體轉繁體（台灣用語）": "這個軟體的介面設計，預設採用簡體中文。",
-    "繁體轉簡體": "这个软件的界面设计，默认采用简体中文。",
-}
-BODY_SCRIPT_SAMPLE_SOURCE = "这个软件的界面设计，默认采用简体中文。"
-
 
 def opencc_available() -> bool:
     """OpenCC 是選用套件；沒裝的時候按鈕要停用並說明原因。"""

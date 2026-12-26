@@ -112,6 +112,13 @@ def set_text(widget, text: str):
     widget.setText(converted)
 
 
+def set_placeholder(field, text: str):
+    """輸入欄裡的提示字會換的：跟 set_text 一樣記下原文。"""
+    field.setPlaceholderText(T(text))
+    field.setProperty("i18n_placeholder_src", text)
+    field.setProperty("i18n_placeholder_shown", T(text))
+
+
 def combo_value(combo: QComboBox, index: int | None = None) -> str:
     """下拉選項的原文（不論畫面上顯示繁體還是簡體）。"""
     index = combo.currentIndex() if index is None else index

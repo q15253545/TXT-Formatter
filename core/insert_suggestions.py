@@ -98,6 +98,18 @@ def get_insert_suggestions(raw_lines, recognized_indices, insert_index):
     return suggestions, default_kind
 
 
+def taken_numbers(raw_lines, recognized_indices, insert_index) -> dict:
+    """插入的位置所在的那一卷已經有哪些章號，和整本已經有哪些卷、部…的號碼：{種類: {號碼, …}}。"""
+    records = get_structure_records(raw_lines, recognized_indices)
+    before = [record for record in records if record["index"] < insert_index]
+    group = before[-1]["group"] if before else 0
+    taken = {"章": {record["number"] for record in records if record["level"] == 2 and record["group"] == group}}
+    for record in records:
+        if record["level"] == 1:
+            taken.setdefault(record["unit"], set()).add(record["number"])
+    return taken
+
+
 def build_inserted_title(kind, number_text, title_text, reference=""):
     title_text = title_text.strip()
     if kind in NUMERIC_KINDS:

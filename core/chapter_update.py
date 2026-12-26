@@ -112,8 +112,8 @@ def _align(body_entries, new_entries) -> dict:
     return pairs
 
 
-def plan_update(body_lines, body_entries, new_lines, new_entries) -> list:
-    """新檔每一項一筆：
+def plan_update(body_lines, body_entries, new_lines, new_entries, step=None) -> list:
+    """step(第幾項, 共幾項)：每比對 200 項叫一次，回傳 False＝不比了（回傳空的）。新檔每一項一筆：
       index       新檔第幾項
       title       新檔的標題那一行
       kind        chapter／volume／work
@@ -135,6 +135,8 @@ def plan_update(body_lines, body_entries, new_lines, new_entries) -> list:
     plan = []
     previous = None
     for index, entry in enumerate(new_entries):
+        if step is not None and index % 200 == 0 and not step(index, len(new_entries)):
+            return []
         start, end = new_segments[index]
         item = {"index": index, "title": entry["title"], "kind": entry["kind"], "body_index": None,
                 "position": None, "after": None, "body_count": None, "suggested": False,

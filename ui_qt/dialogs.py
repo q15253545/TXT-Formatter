@@ -9,14 +9,15 @@ import os
 
 from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from core.file_io import can_retry, describe_file_error
 
 from . import i18n
-from .theme import BAR, S8, S12, S16, active_tokens, rgba
-from .widgets import WrapAnywhereLabel, dialog_frame, fit_combo, fit_window_to_screen, qcolor
+from .theme import LINE, S4, S8, S12, S16, active_tokens, rgba
+from .widgets import WrapAnywhereLabel, fit_combo, qcolor
 from .window_common import encoding_label
+from .window_frame import FitScroll, add_button, dialog_frame, largest_size, place_near_top
 
 ASK_WIDTH = 460
 RISK = "risk"
@@ -84,17 +85,6 @@ def run(dialog: QDialog) -> int:
         return dialog.exec()
 
 
-def place_near_top(dialog: QDialog):
-    """放在底下那個視窗的上緣中間：下面的本文、清單還看得到。"""
-    parent = dialog.parentWidget()
-    if parent is None:
-        return
-    window = parent.window()
-    corner = window.mapToGlobal(window.rect().topLeft())
-    dialog.move(corner.x() + (window.width() - dialog.width()) // 2, corner.y() + BAR)
-    fit_window_to_screen(dialog)
-
-
 # ---------------------------------------------------------------- 詢問
 
 class AskDialog(QDialog):
@@ -106,7 +96,12 @@ class AskDialog(QDialog):
         self.setWindowTitle(title)
         self.choice = None
         self.first_focus = None                    # 一打開焦點放哪裡；沒給就是預設按鈕
-        self.content, footer = dialog_frame(self, margins=(S16, S12, S16, S16), enter_submits=True)
+        root, self._footer = dialog_frame(self, margins=(0, 0, 0, 0), enter_submits=True)
+        footer = self._footer
+        self._scroll = FitScroll()                 # 螢幕很矮、詳細資料很長時內容自己捲動，按鈕一定看得到
+        root.addWidget(self._scroll)
+        self.content = QVBoxLayout(self._scroll.content)
+        self.content.setContentsMargins(S16, S12, S4, S16)         # 右邊加上捲軸的位置剛好也是 16
         self.content.setSpacing(S8)
         head = QLabel(headline)
         head.setObjectName("askHeadline")
@@ -136,12 +131,7 @@ class AskDialog(QDialog):
         self.default_button = cancel_button if safe or not buttons else self.findChild(QPushButton, "primary")
 
     def _add_button(self, footer, key, label: str, role: str = "") -> QPushButton:
-        button = QPushButton(label)
-        if role:
-            button.setObjectName(role)
-        button.clicked.connect(self.reject if key is None else lambda: self._choose(key))
-        footer.addWidget(button)
-        return button
+        return add_button(footer, label, self.reject if key is None else lambda: self._choose(key), role)
 
     def _choose(self, key: str):
         self.choice = key
@@ -175,7 +165,8 @@ class AskDialog(QDialog):
         for widget in self.findChildren(QWidget):
             widget.ensurePolished()
         self.layout().activate()
-        self.setFixedSize(ASK_WIDTH, self.layout().totalHeightForWidth(ASK_WIDTH))
+        height = self._scroll.natural_height(ASK_WIDTH) + self._footer.parentWidget().sizeHint().height() + LINE
+        self.setFixedSize(ASK_WIDTH, min(height, largest_size(self).height()))
 
     def showEvent(self, event):
         super().showEvent(event)

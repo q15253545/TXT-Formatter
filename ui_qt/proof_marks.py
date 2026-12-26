@@ -54,6 +54,17 @@ class _Note:
     faint: bool                        # 選到但沒勾的：次要字色、虛線
 
 
+def wave_path(left: float, right: float, y: float) -> QPainterPath:
+    """波浪線（說明視窗的範例也用）。"""
+    path = QPainterPath(QPointF(left, y))
+    x, up = left, True
+    while x < right:
+        step = min(_WAVE, right - x)
+        path.quadTo(QPointF(x + step / 2, y + (-_WAVE if up else _WAVE) / 1.5), QPointF(x + step, y))
+        x, up = x + step, not up
+    return path
+
+
 class ProofMarks(QWidget):
     """自己是右側的旁註欄（放在本文右邊的留白裡），也替本文畫上去的標記（Editor.set_overlay）。
 
@@ -193,17 +204,7 @@ class ProofMarks(QWidget):
             else:
                 painter.setPen(QPen(color, LINE))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawPath(self._wave(left, right, below - LINE))
-
-    @staticmethod
-    def _wave(left: float, right: float, y: float) -> QPainterPath:
-        path = QPainterPath(QPointF(left, y))
-        x, up = left, True
-        while x < right:
-            step = min(_WAVE, right - x)
-            path.quadTo(QPointF(x + step / 2, y + (-_WAVE if up else _WAVE) / 1.5), QPointF(x + step, y))
-            x, up = x + step, not up
-        return path
+                painter.drawPath(wave_path(left, right, below - LINE))
 
     # ------------------------------------------------------------------ 旁註欄的位置
 

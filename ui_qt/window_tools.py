@@ -1,15 +1,16 @@
 """主視窗：工具視窗（繁簡轉換、辨識章節、新增章節、接續更新…）。
 
-工具視窗是非模式的：開著也能改本文，切回視窗時照文字版本決定要不要重算（_open_tool_dialog）。
+辨識章節是非模式的：開著時目錄和本文照樣能用（可以從本文複製一行標題），其他地方蓋住、滑鼠鍵盤都到不了；
+切回視窗時照文字版本決定要不要重算（_open_tool_dialog）。其餘都是模式視窗。
 MainWindow 的一部分（mixin），只用 MainWindow 的屬性與方法。"""
 
 import dataclasses
 import os
 
 import shiboken6
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QColor, QTextCursor, QTextFormat
-from PySide6.QtWidgets import QApplication, QDialog, QTableWidget, QTextEdit
+from PySide6.QtCore import QEvent, QTimer, Qt
+from PySide6.QtGui import QColor, QPainter, QTextCursor, QTextFormat
+from PySide6.QtWidgets import QApplication, QDialog, QTableWidget, QTextEdit, QWidget
 
 from core.chapter_update import (
     LONGER, MISSING, NEW, append_all, apply_update, dominant_script, plan_update, toc_entries,
@@ -20,7 +21,7 @@ from core.script_convert import (
     DEFAULT_VOCABULARY, convert_with_word_lists, opencc_available, parse_keep_words, parse_vocabulary,
 )
 from core.structure_builder import build_document_structure
-from core.insert_suggestions import get_insert_suggestions
+from core.insert_suggestions import get_insert_suggestions, taken_numbers
 
 from . import dialogs, i18n
 from .app_log import action
@@ -30,13 +31,89 @@ from .insert_title_dialog import InsertTitleDialog
 from .progress import Progress
 from .script_convert_dialog import ScriptConvertDialog
 from .recognition_dialog import RecognitionDialog
+from .theme import active_tokens, rgba
+from .widgets import qcolor
 from .window_common import (
     AUTO_TOC_REFRESH_SECONDS, _chapter_line_mapper, remember_line_rows, same_row,
 )
 from .window_files import UPDATE
 
 
+_BIG_UPDATE = 3_000_000                    # 新檔超過幾個字，一開始就寫正在比對
+_CONVERTED = {"簡體轉繁體": "轉成繁體", "簡體轉繁體（台灣用語）": "轉成繁體，改用台灣用語", "繁體轉簡體": "轉成簡體"}
+
+
+class _Cover(QWidget):
+    """工具視窗開著時蓋在不能用的那一塊上面：畫淡一點，滑鼠、滾輪都停在這裡。點了就回到那個工具視窗。"""
+
+    def __init__(self, target: QWidget, clicked):
+        super().__init__(target)
+        self._clicked = clicked
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
+        target.installEventFilter(self)
+        self.hide()
+
+    def eventFilter(self, target, event):
+        if event.type() == QEvent.Type.Resize:
+            self.setGeometry(target.rect())
+        return False
+
+    def cover(self):
+        self.setGeometry(self.parentWidget().rect())
+        self.show()
+        self.raise_()
+
+    def mousePressEvent(self, _event):
+        self._clicked()
+
+    def contextMenuEvent(self, event):
+        event.accept()
+
+    def wheelEvent(self, event):
+        event.accept()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), qcolor(rgba(active_tokens().desk, 0.45)))
+        painter.end()
+
+
 class ToolWindowsMixin:
+    # ------------------------------------------------------------------ 工具視窗開著時，目錄和本文以外的地方不能用
+
+    def _build_covers(self):
+        self._covers = [_Cover(area, self._raise_tool_dialog) for area in (self.top_bar, self.index_tabs, self.list_column)]
+
+    def _raise_tool_dialog(self):
+        for dialog in self._tool_dialogs.values():
+            dialog.raise_()
+            dialog.activateWindow()
+
+    def _unless_covered(self, slot):
+        """快捷鍵的動作在蓋住的地方（開檔、匯出、清單、尋找…）：工具視窗開著時不做。"""
+        def run(*_args):
+            if not self._tool_dialogs:
+                slot()
+        return run
+
+    def _cover_the_rest(self, covered: bool):
+        application = QApplication.instance()
+        if covered:
+            self._close_popups()
+            for cover in self._covers:
+                cover.cover()
+            application.focusChanged.connect(self._keep_focus_out)
+        else:
+            application.focusChanged.disconnect(self._keep_focus_out)
+            for cover in self._covers:
+                cover.hide()
+
+    def _keep_focus_out(self, _old, new):
+        """用 Tab、提示列的按鈕走到蓋住的地方：焦點放回本文。"""
+        if new is not None and any(cover.parentWidget().isAncestorOf(new) for cover in self._covers):
+            self.editor.setFocus(Qt.FocusReason.OtherFocusReason)
+
     @action
     def open_insert_title_dialog(self):
         if not self.editor.toPlainText().strip():
@@ -48,7 +125,10 @@ class ToolWindowsMixin:
         suggestions, default_kind = get_insert_suggestions(self.raw_lines, recognized_indices, insert_index)
         self._close_tool_dialogs()
 
-        dialog = InsertTitleDialog(suggestions, default_kind, self)
+        near = [next((line for line in rows if line.strip()), "")[:200]
+                for rows in (reversed(self.raw_lines[:insert_index]), self.raw_lines[insert_index:])]
+        dialog = InsertTitleDialog(suggestions, default_kind, self, before=near[0], after=near[1],
+                                   taken=taken_numbers(self.raw_lines, recognized_indices, insert_index))
         try:
             accepted = dialogs.run(dialog) == QDialog.DialogCode.Accepted
             generated = dialog.result_text
@@ -109,6 +189,7 @@ class ToolWindowsMixin:
         for table in dialog.findChildren(QTableWidget):
             table.doubleClicked.connect(self._focus_editor_from_tool)
         self._tool_dialogs[key] = dialog
+        self._cover_the_rest(True)
         dialog.show()
         return dialog
 
@@ -157,6 +238,7 @@ class ToolWindowsMixin:
 
     def _on_tool_dialog_finished(self, key, dialog, result, on_closed):
         self._tool_dialogs.pop(key, None)
+        self._cover_the_rest(False)
         self.editor.setExtraSelections([])
         try:
             if on_closed is not None:
@@ -300,13 +382,15 @@ class ToolWindowsMixin:
         self._sync_raw_lines()
         self._ensure_toc_current()
         spans = self._selected_section_spans()
+        scope = [row for start, end in spans for row in range(start, min(end, len(self.raw_lines)))] if spans else []
+        here = self.chapter_raw_map.get(self._place_current, self.editor.textCursor().blockNumber())
         keep_text = self._ui_state.get("script_keep_words")
         vocabulary_text = self._ui_state.get("script_vocabulary")
         dialog = ScriptConvertDialog(self, selected_count=self._selected_chapter_count() if spans else 0,
                                      mode=self._ui_state.get("script_mode"),
                                      keep_words=keep_text if isinstance(keep_text, str) else "",
                                      vocabulary=vocabulary_text if isinstance(vocabulary_text, str)
-                                     else DEFAULT_VOCABULARY)
+                                     else DEFAULT_VOCABULARY, lines=list(self.raw_lines), scope=scope, at=here)
         try:
             accepted = dialogs.run(dialog) == QDialog.DialogCode.Accepted
             # 詞表按取消也記住（改到一半關掉不會不見）
@@ -323,13 +407,16 @@ class ToolWindowsMixin:
             dialog.deleteLater()
 
         lines = list(self.raw_lines)
-        if selected_only and spans:
-            rows = [row for start, end in spans for row in range(start, min(end, len(lines)))]
+        if selected_only and scope:
+            rows = scope
             scope_text = f"{len(self._selected_toc_items())} 個章節"
         else:
             rows = range(len(lines))
             scope_text = "全文"
         generated = "\n".join(self._convert_lines_with_progress(lines, rows, mode, keep_words, vocabulary))
+        if generated == self.editor.toPlainText():
+            self._hint("沒有需要轉換的字")
+            return
 
         # 自動辨識的作品／標題快取記著舊文字，重建目錄時會把舊名稱寫回去
         # ：轉換範圍內的一起轉，建新的 dict，不改到復原快照共用的。
@@ -348,7 +435,7 @@ class ToolWindowsMixin:
         # 章節標題的字變了，目錄要重新辨識。
         self._rebuild_toc()
         self._checkpoint_document()
-        self._notify_done(f"已將{scope_text}做「{mode}」轉換")
+        self._notify_done(f"已將{scope_text}{_CONVERTED[mode]}")
 
     def _convert_lines_with_progress(self, lines: list, rows, mode: str, keep_words=(),
                                      vocabulary=()) -> list:
@@ -395,7 +482,7 @@ class ToolWindowsMixin:
             new_lines, new_entries, plan, convert_mode = loaded
             convert_label = None
             if convert_mode:
-                convert_label = "加入時轉成繁體" if convert_mode != "繁體轉簡體" else "加入時轉成簡體"
+                convert_label = ("新檔是簡體，加入時轉成繁體" if convert_mode != "繁體轉簡體" else "新檔是繁體，加入時轉成簡體")
             dialog = ChapterUpdateDialog(os.path.basename(path), plan, new_lines,
                                          [entry["row"] for entry in new_entries], convert_label, self)
             dialogs.run(dialog)
@@ -416,24 +503,13 @@ class ToolWindowsMixin:
         沒有讀成（讀不到、使用者取消）回傳 None，要換一個檔案回傳 dialogs.OTHER_FILE。"""
         with Progress(self, "接續更新章節", os.path.basename(path)) as progress:
             read = self._read_or_ask(path, None, UPDATE, progress)
-        if read is None or read == dialogs.OTHER_FILE:
-            return read
-        content, _boms, _zero_width, _breaks = strip_invisible_chars(read[0])
-        new_lines = content.split("\n")
-        self._sync_raw_lines()
-        self._ensure_toc_current()
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            body_entries = toc_entries(self.raw_lines, self.chapter_raw_map, self.chapter_records)
-            # 新檔沒有本文的人工調整（強制層級、自動標題記錄），其他辨識設定一樣
-            ctx = dataclasses.replace(self._build_context(), raw_lines=new_lines, auto_titles={},
-                                      force_lv1_chapters=set(), force_lv2_chapters=set())
-            result = build_document_structure(ctx, apply_format=False, write_text=False)
-            new_entries = toc_entries(new_lines, result.chapter_raw_map, result.chapter_records)
-            plan = plan_update(self.raw_lines, body_entries, new_lines, new_entries)
-            body_script, new_script = dominant_script(self.raw_lines), dominant_script(new_lines)
-        finally:
-            QApplication.restoreOverrideCursor()
+            if read is None or read == dialogs.OTHER_FILE:
+                return read
+            compared = self._compare_update(read[0], progress)
+        if compared is None:
+            self._show_status("已取消接續更新")
+            return None
+        new_lines, new_entries, plan, body_script, new_script = compared
         convert_mode = None
         if body_script == "trad" and new_script == "simp":
             # 照繁簡轉換視窗上次選的方式（有沒有換成台灣用語）
@@ -442,6 +518,36 @@ class ToolWindowsMixin:
         elif body_script == "simp" and new_script == "trad":
             convert_mode = "繁體轉簡體"
         return new_lines, new_entries, plan, convert_mode
+
+    def _compare_update(self, content: str, progress):
+        """新檔辨識章節、跟本文比對；使用者取消是 None。大檔要一兩秒：分段做，畫面照樣會動、可以取消。"""
+        content, _boms, _zero_width, _breaks = strip_invisible_chars(content)
+        new_lines = content.split("\n")
+        self._sync_raw_lines()
+        self._ensure_toc_current()
+        big = len(content) > _BIG_UPDATE
+
+        def step(done: float, _all: int = 1) -> bool:
+            return progress.step(round(done * 100), 100, "比對章節", now=big)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            body_entries = toc_entries(self.raw_lines, self.chapter_raw_map, self.chapter_records)
+            # 新檔沒有本文的人工調整（強制層級、自動標題記錄），其他辨識設定一樣
+            ctx = dataclasses.replace(self._build_context(), raw_lines=new_lines, auto_titles={},
+                                      force_lv1_chapters=set(), force_lv2_chapters=set())
+            if not step(0.1):
+                return None
+            result = build_document_structure(ctx, apply_format=False, write_text=False)
+            if not step(0.4):
+                return None
+            new_entries = toc_entries(new_lines, result.chapter_raw_map, result.chapter_records)
+            plan = plan_update(self.raw_lines, body_entries, new_lines, new_entries,
+                               lambda done, all_: step(0.5 + 0.5 * done / max(1, all_)))
+            if new_entries and not plan:              # 比到一半取消
+                return None
+            return new_lines, new_entries, plan, dominant_script(self.raw_lines), dominant_script(new_lines)
+        finally:
+            QApplication.restoreOverrideCursor()
 
     def _apply_chapter_update(self, new_lines, new_entries, plan, checked, convert_mode):
         body_entries = toc_entries(self.raw_lines, self.chapter_raw_map, self.chapter_records)
@@ -489,7 +595,7 @@ class ToolWindowsMixin:
     @action
     def open_recognition_dialog(self, found: dict | None = None):
         """辨識章節：積木組合、單位與特殊標題、標題長度與章名結尾。非模式：開著時可以從本文複製一行貼上。
-        found：章節問題清單的「以後都辨識這種寫法…」，打開之後先加好這種寫法（按「保存並重掃」才生效）。"""
+        found：章節問題清單的「以後都辨識這種寫法…」，打開之後先加好這種寫法（按「儲存並重新掃描」才生效）。"""
         self._sync_raw_lines()
         if (self.raw_lines and any(line.strip() for line in self.raw_lines)
                 and self._defer_until_toc_current(lambda: self.open_recognition_dialog(found))):
@@ -530,5 +636,4 @@ class ToolWindowsMixin:
             self._set_structure(dialog.result_structure)
         self.rescan_toc()
         # 規則有自己的檔案；單位、特殊標題、標題長度跟介面狀態存在一起
-        saved = "保存章節規則；其他設定這次不會保存" if ui_state_unread() else "保存辨識章節的設定"
-        self._show_status(f"已{saved}")
+        self._show_status("已儲存章節規則；其他設定這次不會儲存" if ui_state_unread() else "已儲存並重新掃描")

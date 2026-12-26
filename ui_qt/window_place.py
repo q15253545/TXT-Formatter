@@ -53,6 +53,7 @@ class PlaceMixin:
             node = node.parent()
         number = self._chapter_numbers.get(current)
         self.place_bar.set_place(names, f"{number:,} / {len(self._chapter_numbers):,}" if number else "")
+        self._update_steps()
         if rebuilt:
             self._show_place(sync=self._selection_follows, follow=False)
         elif self._toc_text_version == self._text_version:
@@ -138,6 +139,8 @@ class PlaceMixin:
         try:
             self.editor.setTextCursor(cursor)
             self.editor.centerCursor()
+            if self._reading:                      # 標題放在最上面，不會先看到半頁前一章
+                self._show_place_top((block.blockNumber(), 0))
         finally:
             self._jumping_from_toc = False
 
