@@ -823,7 +823,7 @@ class TocEditMixin:
         # 翻譯檔提供（見 i18n.install_qt_translation），會跟著繁簡切換。
         standard = self.editor.createStandardContextMenu()
         # 去掉 Qt 自己的復原／重做：Qt 的復原已經關掉（復原走自訂快照系統），
-        # 留著只會是兩個永遠灰掉的項目。Ctrl+Z／Ctrl+Y 與工具列按鈕照常可用。
+        # 留著只會是兩個永遠灰掉的項目。Ctrl+Z／Ctrl+Y 與上方的按鈕照常可用。
         undo_keys = {QKeySequence(QKeySequence.StandardKey.Undo).toString(),
                      QKeySequence(QKeySequence.StandardKey.Redo).toString()}
         # Qt 把快捷鍵直接寫在動作文字裡（「復原(&U)	Ctrl+Z」），shortcut() 是空的，

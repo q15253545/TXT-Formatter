@@ -1,222 +1,204 @@
-"""檔案資訊列＋可展開的「書籍資料」欄位。
+"""上方的「書籍資料」那一組：書名、作者、狀態、最新卷、最新章，直接可以改（底線＝可以改）。
 
-摺疊時只顯示檔名與幾個狀態徽章；平常不需要書名／作者／結構／編碼這些
-設定一直佔畫面，點「書籍資料」展開才看得到，呼應使用者提供的介面設計圖。
-"""
+開檔時自動帶入；最新卷、最新章照目錄填，使用者改過就不再覆蓋（set_last_found）。原始檔名滑過書名看得到。
+自己排位置：輸入欄寬度跟著內容，書名、作者放不下時才縮（top_bar.py 先把整組換到自己的一列）。"""
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (
-    QApplication, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QSizePolicy,
-    QVBoxLayout, QWidget,
-)
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtGui import QFontMetrics
+from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit, QSizePolicy, QWidget
 
 from . import i18n
-from .theme import S4, S8, S12, S16
-from .widgets import Divider, IconButton, IconTextButton, MiddleElidedLabel, VDivider
+from .theme import CTL, S4, S8
+from .widgets import fit_combo
 
-STRUCTURE_CHOICES = ["自動判斷", "單本小說", "多作品合集"]
 STATUS_CHOICES = ["未指定", "未完結", "已完結"]
-ENCODING_CHOICES = ["自動", "UTF-8", "UTF-16", "Big5", "GB18030"]
-ENCODING_CODECS = {"UTF-8": "utf-8", "UTF-16": "utf-16", "Big5": "big5", "GB18030": "gb18030"}
+_FIELD_EXTRA = 2 * S8 + 6         # 文字左右的內距，加上 QLineEdit 自己的留白與游標
+
+
+class BookField(QLineEdit):
+    """書籍資料的一欄：寬度跟著內容；Esc 放棄這次的修改，回到本文。"""
+
+    left = Signal()                # 編輯完離開這一欄
+    given_up = Signal()
+
+    def __init__(self, name: str, minimum: int, maximum: int = 0, object_name: str = "bookField", parent=None):
+        super().__init__(parent)
+        self.setObjectName(object_name)
+        self.setPlaceholderText(name)
+        self.setAccessibleName(name)
+        self._limits = minimum, maximum
+        self._before = ""
+
+    def wanted_width(self) -> int:
+        """完整放得下內容的寬度（空的時候照提示字）。"""
+        minimum, maximum = self._limits
+        width = QFontMetrics(self.font()).horizontalAdvance(self.text() or self.placeholderText()) + _FIELD_EXTRA
+        width = max(minimum, width)
+        return min(width, maximum) if maximum else width
+
+    def is_cut(self) -> bool:
+        return self.width() < QFontMetrics(self.font()).horizontalAdvance(self.text()) + _FIELD_EXTRA
+
+    def fill(self, text: str):
+        """程式帶入內容：放不下時看得到的是開頭，不是結尾。"""
+        self.setText(text)
+        self.setCursorPosition(0)
+
+    def focusInEvent(self, event):
+        if event.reason() not in (Qt.FocusReason.PopupFocusReason, Qt.FocusReason.ActiveWindowFocusReason):
+            self._before = self.text()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if event.reason() != Qt.FocusReason.PopupFocusReason:
+            self.setCursorPosition(0)
+            self.left.emit()
+
+    def event(self, event):
+        if event.type() == QEvent.Type.ShortcutOverride and event.key() == Qt.Key.Key_Escape:
+            event.accept()                 # 不讓視窗的 Esc（收起清單…）先處理
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.setText(self._before)
+            self.given_up.emit()
+            return
+        super().keyPressEvent(event)
 
 
 class MetadataBar(QWidget):
-    details_height_changed = Signal()      # 書籍資料展開、收起、換成兩行：主視窗重算最矮的高度
-    structure_changed = Signal(str)
-    encoding_changed = Signal(str)
+    changed = Signal()             # 任何一欄變了：匯出檔名要更新
+    resized = Signal()             # 需要的寬度變了：上方要重新排
+    given_up = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("metadataBar")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-
-        summary = QWidget()
-        summary_layout = QHBoxLayout(summary)
-        summary_layout.setContentsMargins(S16, S8, S16, S8)
-        summary_layout.setSpacing(S8)
-
-        # 檔名要能反白複製（常常要拿去搜尋或改名）；大小另外放一個標籤，
-        # 複製到的才會是乾淨的檔名。
-        # 很長的檔名在中間省略（MiddleElidedLabel），不把右邊的大小、編碼、關閉檔案擠掉
-        self.filename_label = MiddleElidedLabel("尚未開啟檔案")
-        # 檔名是內容，不跟著介面切換繁簡；沒開檔時的提示字另外處理。
-        i18n.skip(self.filename_label)
-        self._filename_placeholder = True
-        self.filename_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.filename_label.setCursor(Qt.CursorShape.IBeamCursor)
-        self.filename_label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.filename_label.customContextMenuRequested.connect(self._show_filename_menu)
-        summary_layout.addWidget(self.filename_label)
-        self.size_label = QLabel("")
-        self.size_label.setObjectName("fileLabel")
-        summary_layout.addWidget(self.size_label)
-        self.status_badge = QLabel("")
-        self.status_badge.setObjectName("badge")
-        self.status_badge.hide()
-        summary_layout.addWidget(self.status_badge)
-        # 說明（章節標記、本文字色、自動補齊卷、設定檔位置）
-        self.help_button = IconButton("circle-help", "說明", ctl="sm")
-        summary_layout.addWidget(self.help_button)
-        # 關閉目前的檔案、回到剛啟動的樣子：講的是「這個檔案」，放在檔名旁邊，不跟上一步、下一步擠在工具列
-        self.close_file_button = IconTextButton("x", "關閉檔案")
-        self.close_file_button.setObjectName("barToggle")
-        self.close_file_button.hide()
-        summary_layout.addWidget(self.close_file_button)
-        summary_layout.addStretch(1)
-
-        self.toggle_button = IconTextButton("chevron-down", "書籍資料", checkable=True)
-        self.toggle_button.setObjectName("barToggle")
-        self.toggle_button.toggled.connect(self._on_toggled)
-        summary_layout.addWidget(self.toggle_button)
-        root.addWidget(summary)
-
-        self.details = QWidget()
-        details_layout = QVBoxLayout(self.details)
-        details_layout.setContentsMargins(S16, 0, S16, S12)
-        details_layout.setSpacing(0)
-        details_layout.addWidget(Divider())
-
-        grid = QGridLayout()
-        grid.setContentsMargins(0, S12, 0, 0)
-        grid.setHorizontalSpacing(S8)
-        grid.setVerticalSpacing(S8)
-        details_layout.addLayout(grid)
-        # 視窗矮的時候由下面的卡片讓出高度，欄位不能被壓扁
-        self.details.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.details.hide()
-        root.addWidget(self.details)
-
-        self._grid = grid
-        self._boxes = []            # 七個欄位（標籤＋輸入框），照順序
-        self.title_input = QLineEdit()
-        self._add_field(grid, 0, 0, "書名", self.title_input)
-        self.author_input = QLineEdit()
-        self._add_field(grid, 0, 1, "作者", self.author_input)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.filename = ""         # 原始檔名（合併的是「合併 3 個檔案」）；沒開檔是空的
+        self.size_text = ""
+        self.title_input = BookField("書名", 72, object_name="bookTitle", parent=self)
+        self.author_label = QLabel("作者", self)
+        self.author_label.setObjectName("fileLabel")
+        self.author_label.hide()
+        self.author_input = BookField("作者", 56, 320, parent=self)
+        self.author_input.setProperty("role", "author")
+        self.status_combo = QComboBox(self)
+        self.status_combo.addItems(STATUS_CHOICES)
+        self.status_combo.setAccessibleName("狀態")
         # 最新卷／最新章由目錄辨識結果自動填入，但可以改：例如不想讓檔名
         # 帶卷數，直接把「最新卷」清空即可。自動填入的規則見 set_last_found。
         self._auto_last = {}
-        self.last_vol_label = QLineEdit()
-        self.last_vol_label.setPlaceholderText("－")
-        self._add_field(grid, 0, 3, "最新卷", self.last_vol_label)
-        self.last_ch_label = QLineEdit()
-        self.last_ch_label.setPlaceholderText("－")
-        self._add_field(grid, 0, 4, "最新章", self.last_ch_label)
+        self.last_vol_label = BookField("最新卷", 52, 176, parent=self)
+        self.last_ch_label = BookField("最新章", 52, 176, parent=self)
+        self._fields = (self.title_input, self.author_input, self.last_vol_label, self.last_ch_label)
+        for field in self._fields:
+            field.textChanged.connect(self._on_text_changed)
+            field.left.connect(self._on_left)
+            field.given_up.connect(self.given_up.emit)
+        self.status_combo.currentIndexChanged.connect(lambda _index: self.changed.emit())
+        self.set_document(False)
 
-        self.status_combo = QComboBox()
-        self.status_combo.addItems(STATUS_CHOICES)
-        self.status_combo.currentIndexChanged.connect(
-            lambda _index: self.set_status_badge(i18n.combo_value(self.status_combo)))
-        self._add_field(grid, 0, 5, "狀態", self.status_combo)
+    # ------------------------------------------------------------------ 排版
 
-        self.structure_combo = QComboBox()
-        self.structure_combo.addItems(STRUCTURE_CHOICES)
-        self.structure_combo.currentIndexChanged.connect(
-            lambda _index: self.structure_changed.emit(i18n.combo_value(self.structure_combo)))
-        self._add_field(grid, 0, 7, "結構", self.structure_combo)
+    def is_editing(self) -> bool:
+        return any(field.hasFocus() for field in self._fields)
 
-        self.encoding_combo = QComboBox()
-        self.encoding_combo.addItems(ENCODING_CHOICES)
-        self.encoding_combo.currentIndexChanged.connect(
-            lambda _index: self.encoding_changed.emit(i18n.combo_value(self.encoding_combo)))
-        self._add_field(grid, 0, 8, "讀取編碼", self.encoding_combo)
-        # 三組用直線隔開：書的基本資料｜從目錄帶出來、寫進檔名的｜怎麼讀這個檔
-        self._dividers = []
-        for column in (2, 6):
-            divider = VDivider()
-            divider.setMinimumHeight(0)
-            divider.setMaximumHeight(16777215)
-            grid.addWidget(divider, 0, column)
-            self._dividers.append(divider)
-        char = self.fontMetrics().horizontalAdvance("字")
-        for field, chars in ((self.title_input, 4), (self.author_input, 3), (self.last_vol_label, 3),
-                             (self.last_ch_label, 4)):
-            field.setMinimumWidth(char * chars + 24)
-        metrics = self.fontMetrics()
-        for combo in (self.status_combo, self.structure_combo, self.encoding_combo):
-            longest = max(metrics.horizontalAdvance(combo.itemText(i)) for i in range(combo.count()))
-            combo.setMinimumWidth(longest + 80)       # 左右內距＋下拉箭頭（theme.py 的 QComboBox）
-        self._two_rows = None
-        self._arrange(False)
-        self._one_row_width = grid.minimumSize().width() + 40     # details 左右各 20 的邊距
+    def _parts(self) -> list:
+        """由左到右：（元件, 跟左邊的距離, 需要的寬度, 放不下時最多縮到多窄）。"""
+        parts = [(self.title_input, 0, self.title_input.wanted_width(), 72)]
+        gap = S8 + S4
+        if not self.author_label.isHidden():
+            parts.append((self.author_label, gap, self.author_label.sizeHint().width(), 0))
+            gap = 0
+        parts.append((self.author_input, gap, self.author_input.wanted_width(), 56))
+        parts.append((self.status_combo, S8, self.status_combo.minimumWidth(), 0))
+        parts.append((self.last_vol_label, S8, self.last_vol_label.wanted_width(), 0))
+        parts.append((self.last_ch_label, S4, self.last_ch_label.wanted_width(), 0))
+        return parts
 
-    # 全部排成一行：書名最長、作者其次，其他欄位平分剩下的空間。每一欄至少放得下常見的內容
-    # （下拉框照選項、輸入框照幾個字），不會被壓到看不到字。視窗窄到一行放不下時改成兩行
-    # （書名、作者、最新卷、最新章／狀態、結構、讀取編碼），不然欄位會疊在一起。
-    _ONE_ROW = ((0, 0, 1), (0, 1, 1), (0, 3, 1), (0, 4, 1), (0, 5, 1), (0, 7, 1), (0, 8, 1))
-    _ONE_ROW_STRETCH = (4, 3, 0, 2, 2, 2, 0, 2, 2)
-    _TWO_ROWS = ((0, 0, 1), (0, 1, 1), (0, 2, 1), (0, 3, 1), (1, 0, 1), (1, 1, 1), (1, 2, 2))
-    _TWO_ROWS_STRETCH = (1, 1, 1, 1, 0, 0, 0, 0, 0)
+    def wanted_width(self) -> int:
+        """每一欄都不切字需要的寬度。"""
+        return sum(gap + width for _widget, gap, width, _least in self._parts())
 
-    def _arrange(self, two_rows: bool):
-        if two_rows == self._two_rows:
-            return
-        first = self._two_rows is None
-        self._two_rows = two_rows
-        grid = self._grid
-        for box in self._boxes:
-            grid.removeItem(box)
-        for divider in self._dividers:
-            grid.removeWidget(divider)
-            divider.setVisible(not two_rows)
-        for box, (row, column, span) in zip(self._boxes, self._TWO_ROWS if two_rows else self._ONE_ROW):
-            grid.addLayout(box, row, column, 1, span)
-        if not two_rows:
-            for divider, column in zip(self._dividers, (2, 6)):
-                grid.addWidget(divider, 0, column)
-        for column, stretch in enumerate(self._TWO_ROWS_STRETCH if two_rows else self._ONE_ROW_STRETCH):
-            grid.setColumnStretch(column, stretch)
-        if not first:
-            self.details_height_changed.emit()
+    def sizeHint(self):
+        return QSize(self.wanted_width(), CTL)
+
+    def _arrange(self):
+        parts = self._parts()
+        over = sum(gap + width for _w, gap, width, _l in parts) - self.width()
+        # 放不下：只縮書名和作者，照各自的寬度分攤；數字和狀態維持完整
+        soft = [(width - least) if least else 0 for _w, _gap, width, least in parts]
+        room = sum(soft)
+        x = 0
+        for (widget, gap, width, _least), spare in zip(parts, soft):
+            if over > 0 and room:
+                width -= min(spare, -(-over * spare // room))
+            x += gap
+            widget.setGeometry(x, 0, width, self.height())
+            x += width
+        self._update_tips()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._arrange(self.width() < self._one_row_width)
+        self._arrange()
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._refit()
 
-    def _add_field(self, grid: QGridLayout, row: int, col: int, label_text: str, widget):
-        box = QVBoxLayout()
-        box.setSpacing(S4)
-        label = QLabel(label_text)
-        label.setObjectName("fileLabel")
-        box.addWidget(label)
-        box.addWidget(widget)
-        grid.addLayout(box, row, col)
-        self._boxes.append(box)
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._refit()
 
-    def _on_toggled(self, checked: bool):
-        self.details.setVisible(checked)
-        self.details_height_changed.emit()
-        self.toggle_button.set_icon_name("chevron-up" if checked else "chevron-down")
+    def _refit(self):
+        """字型、樣式、介面語言換了：下拉框重新量寬度。"""
+        self.status_combo.ensurePolished()
+        fit_combo(self.status_combo)
+        self._arrange()
+        self.resized.emit()
 
-    # ------------------------------------------------------------------
+    def _on_text_changed(self, _text):
+        self._show_author_label()
+        self._arrange()
+        self.resized.emit()
+        self.changed.emit()
+
+    def _on_left(self):
+        self._show_author_label()
+        self._arrange()
+        self.resized.emit()
+
+    def _show_author_label(self):
+        """空的時候由提示字代替；打字途中不出現，欄位才不會往右跳。"""
+        if not self.author_input.hasFocus():
+            self.author_label.setVisible(bool(self.author_input.text()))
+
+    def _update_tips(self):
+        """滑過書名：原始檔名；哪一欄被切到就先寫完整的內容。"""
+        for field in self._fields:
+            lines = [field.text()] if field.is_cut() else []
+            if field is self.title_input and self.filename:
+                size = f"（{self.size_text}）" if self.size_text else ""
+                lines.append(i18n.T("原始檔名：") + self.filename + size)
+            field.setToolTip("\n".join(lines))
+
+    # ------------------------------------------------------------------ 內容
+
+    def set_document(self, is_open: bool):
+        """沒開檔時不能填：填了也沒有對象，開檔就會被蓋掉。"""
+        for widget in (*self._fields, self.status_combo):
+            widget.setEnabled(is_open)
 
     def set_filename(self, text: str, size_text: str = ""):
-        self._filename_placeholder = False
-        self.filename_label.setText(text)
-        self.size_label.setText(size_text)
+        self.filename, self.size_text = text, size_text
+        self._update_tips()
 
     def refresh_language(self):
-        """切換介面繁簡後補上 retranslate() 管不到的部分（檔名標籤被標成內容）。"""
-        if self._filename_placeholder:
-            self.filename_label.setText(i18n.T("尚未開啟檔案"))
-
-    def _show_filename_menu(self, pos):
-        menu = QMenu(self)
-        # 省略過的檔名反白到的是畫面上的字（含「…」）：那時一律複製完整檔名
-        selected = "" if self.filename_label.is_elided() else self.filename_label.selectedText()
-        copy_action = menu.addAction("複製" if selected else "複製檔名")
-        copy_action.triggered.connect(
-            lambda: QApplication.clipboard().setText(selected or self.filename_label.text()))
-        menu.exec(self.filename_label.mapToGlobal(pos))
-
-    def set_status_badge(self, text: str):
-        """連載狀態一律中性灰框：這是書的資料，不是需要處理的問題。"""
-        i18n.set_text(self.status_badge, text)
-        self.status_badge.setVisible(bool(text))
+        self._refit()
 
     def book_title(self) -> str:
         return self.title_input.text().strip()
@@ -227,9 +209,6 @@ class MetadataBar(QWidget):
     def status(self) -> str:
         return i18n.combo_value(self.status_combo)
 
-    def structure(self) -> str:
-        return i18n.combo_value(self.structure_combo)
-
     def last_vol_text(self) -> str:
         return self.last_vol_label.text().strip()
 
@@ -237,12 +216,12 @@ class MetadataBar(QWidget):
         return self.last_ch_label.text().strip()
 
     def set_title_if_empty(self, value: str):
-        if not self.title_input.text().strip() and value:
-            self.title_input.setText(value)
+        if not self.book_title() and value:
+            self.title_input.fill(value)
 
     def set_author_if_empty(self, value: str):
-        if not self.author_input.text().strip() and value:
-            self.author_input.setText(value)
+        if not self.author() and value:
+            self.author_input.fill(value)
 
     def set_status(self, value: str):
         if value in STATUS_CHOICES:
@@ -256,34 +235,13 @@ class MetadataBar(QWidget):
         按一次一鍵排版又跑回來。"""
         for field, value in ((self.last_vol_label, vol), (self.last_ch_label, ch)):
             previous_auto = self._auto_last.get(field)
-            if force or previous_auto is None or field.text() == previous_auto:
-                field.setText(value)
+            if (force or previous_auto is None or field.text() == previous_auto) and field.text() != value:
+                field.fill(value)
             self._auto_last[field] = value
 
-    def set_structure(self, value: str):
-        if value in STRUCTURE_CHOICES:
-            self.structure_combo.blockSignals(True)
-            i18n.set_combo_value(self.structure_combo, value)
-            self.structure_combo.blockSignals(False)
-
-    def set_encoding_choice(self, value: str):
-        self.encoding_combo.blockSignals(True)
-        i18n.set_combo_value(self.encoding_combo, value if value in ENCODING_CHOICES else "自動")
-        self.encoding_combo.blockSignals(False)
-
     def reset(self):
-        self.title_input.clear()
-        self.author_input.clear()
+        for field in self._fields:
+            field.clear()
         i18n.set_combo_value(self.status_combo, "未指定")
-        # 結構／編碼改回預設值時不能發出變更通知：主視窗收到會以為是使用者
-        # 切換，立刻重掃目錄、甚至重新讀一次檔案（開檔時就會整份讀兩遍）。
-        for combo, value in ((self.structure_combo, "自動判斷"), (self.encoding_combo, "自動")):
-            combo.blockSignals(True)
-            i18n.set_combo_value(combo, value)
-            combo.blockSignals(False)
-        self.last_vol_label.clear()
-        self.last_ch_label.clear()
         self._auto_last = {}
-        self.set_filename(i18n.T("尚未開啟檔案"))
-        self._filename_placeholder = True
-        self.set_status_badge("")
+        self.set_filename("")

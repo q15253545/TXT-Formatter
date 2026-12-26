@@ -11,10 +11,14 @@ from core.script_convert import SCRIPT_CHOICES
 from core.persistence import load_window_state
 
 from . import i18n, icons
-from .theme import CTL, S4, S8, S16, THEMES
-from .window_common import (
-    COMPACT_ARROW_WIDTH, COMPACT_TOOLBAR_WIDTH, DEFAULT_WINDOW_SIZE, EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, FULL_TOOLBAR_WIDTH,
-)
+from .columns import LIST, NARROW, TOC
+from .theme import THEMES
+from .window_common import DEFAULT_WINDOW_SIZE, EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN
+
+# 記在 ui_state.json 的欄寬：0＝沒拖過，用預設
+_WIDTH_KEYS = {"side_width": LIST, "toc_width": TOC, "narrow_width": NARROW}
+# 記住的清單代號（尋找不記）；「content」是清單拆成非正文、標點之前的代號
+_REMEMBERED_PANELS = {"chapter": "chapter", "ad": "ad", "punct": "punct", "options": "options", "content": "ad"}
 
 
 class WindowStateMixin:
@@ -62,7 +66,6 @@ class WindowStateMixin:
         self._connect_screen_signals(screen)
         self._apply_theme()
         self._fit_to_screen()
-        self._update_toolbar_compact()
 
     def _connect_screen_signals(self, screen):
         """只接目前這一台螢幕的訊號，換螢幕時把舊的斷掉。"""
@@ -97,72 +100,24 @@ class WindowStateMixin:
         if getattr(self, "_start_maximized", False):
             self.showMaximized()
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._update_toolbar_compact()
-
-    def _update_toolbar_compact(self):
-        """視窗太窄時，工具列上有文字的按鈕改成只顯示圖示。
-
-        整排按鈕不會換行也不會縮，有文字時最小寬度約 820；只顯示圖示時約 490，
-        縮放比較大的小螢幕（800 寬）也放得下。"""
-        width = self.width()
-        compact = self._toolbar_compact
-        if not compact and width < COMPACT_TOOLBAR_WIDTH:
-            compact = True
-        elif compact and width > FULL_TOOLBAR_WIDTH:
-            compact = False
-        if compact == self._toolbar_compact:
-            return
-        self._toolbar_compact = compact
-        # 只顯示圖示時間距、左右留白、兩個箭頭都收一點：要能塞進 800 寬的視窗
-        layout = self.open_button.parentWidget().layout()
-        layout.setSpacing(S4 if compact else S8)
-        margin = S8 if compact else S16
-        layout.setContentsMargins(margin, 0, margin, 0)
-        # 只剩圖示時用滑鼠提示補上原本的文字（有文字時不放，文字已經說了）
-        shortcuts = {self.open_button: "Ctrl+O", self.save_button: "Ctrl+S"}
-        for button in (self.open_button, self.one_click_button, self.save_button):
-            button.set_compact(compact)
-            shortcut = shortcuts.get(button)
-            button.setToolTip(button.text() + (f"（{shortcut}）" if shortcut else "") if compact else "")
-        # 只剩圖示的按鈕做成正方形、兩個箭頭再窄一點：最窄的視窗（MIN_WINDOW_WIDTH）也要放得下，
-        # 不然版面會把按鈕擠在一起、繁簡切換被蓋住
-        for button, narrow in ((self.open_button, CTL), (self.one_click_button, CTL), (self.save_button, CTL),
-                               (self.open_menu_button, COMPACT_ARROW_WIDTH), (self.filename_button, COMPACT_ARROW_WIDTH)):
-            button.setProperty("compact", compact)
-            button.style().unpolish(button)
-            button.style().polish(button)
-            button.setMinimumWidth(narrow if compact else 0)
-            button.setMaximumWidth(narrow if compact else 16777215)
-
-    def _toolbar_icon_buttons(self) -> tuple:
-        """工具列上只顯示圖示時是單一圖示的按鈕（不含兩個箭頭、繁簡切換）。"""
-        return (self.open_button, self.one_click_button, self.save_button, self.undo_button,
-                self.redo_button, self.theme_button)
-
     def _collect_ui_state(self) -> dict:
         """關閉前的介面狀態。只記「怎麼用這個程式」的偏好，不記跟某個檔案
         綁在一起的東西（編碼、結構、選取的章節…）。"""
-        side_panel = ("options" if self.options_panel.isVisible() else
-                      "chapter" if self.chapter_panel.isVisible() else
-                      "content" if self.content_panel.isVisible() else None)
+        # 尋找開著時記的是打開它之前的那一張
+        panel = self._before_find[0] if self._panel_key == "find" else self._panel_key
         state = dict(self._ui_state)      # 各對話框的勾選已經記在這裡
         state.update({
             "theme": self.theme_name,
-            "simplified": self.language_toggle.is_simplified(),
+            "simplified": self.simplified,
             "editor_zoom": self._editor_zoom,
-            "show_title_markers": self.marker_button.isChecked(),
+            "show_title_markers": self.markers_action.isChecked(),
             "strip_markers_on_export": self._strip_markers_on_export,
             "ask_old_files_on_export": self._ask_old_files_on_export,
             "export_format": self.export_format,
             "export_split": self.export_split,
-            "show_whitespace": self.content_panel.show_whitespace_toggle.isChecked(),
-            "metadata_expanded": self.metadata_bar.toggle_button.isChecked(),
-            "side_panel": side_panel if self.raw_lines and any(self.raw_lines) else
-            (self._pending_side_panel or side_panel),
-            "toc_width": self._toc_width,
-            "side_width": self.side_card.width() if self.side_card.isVisible() else self._side_width,
+            "show_whitespace": self.whitespace_action.isChecked(),
+            "side_panel": self._pending_side_panel or panel,
+            **{key: self.columns.widths[name] for key, name in _WIDTH_KEYS.items()},
             "toc_compact_mode": self.toc_compact_mode,
             "one_click_format": self.options_panel.options_state(),
             "missing_mode": self.chapter_panel.missing_mode(),
@@ -193,27 +148,21 @@ class WindowStateMixin:
         if isinstance(name, str) and name in THEMES and name != self.theme_name:
             self.set_theme(name)
         if state.get("simplified") and i18n.available():
-            self.language_toggle.set_simplified(True)
-            self._on_language_toggled(True)
+            self.set_language(True)
         zoom = state.get("editor_zoom")
         if isinstance(zoom, int) and EDITOR_ZOOM_MIN <= zoom <= EDITOR_ZOOM_MAX and zoom != 100:
-            self._editor_zoom = zoom
-            self._apply_editor_style()
-            self.zoom_label.setText(f"{zoom}%")
-            self._update_zoom_buttons()
+            self._set_zoom(zoom)
         self._strip_markers_on_export = bool(state.get("strip_markers_on_export", True))
         self._ask_old_files_on_export = bool(state.get("ask_old_files_on_export", True))
         self._set_export_format(state.get("export_format", "TXT"))
         self.export_split = bool(state.get("export_split", False)) and self.export_format == "TXT"
         if state.get("show_title_markers"):
-            self.marker_button.setChecked(True)
+            self.markers_action.setChecked(True)
         if state.get("show_whitespace"):
-            self.content_panel.show_whitespace_toggle.setChecked(True)
-        if state.get("metadata_expanded"):
-            self.metadata_bar.toggle_button.setChecked(True)
+            self.whitespace_action.setChecked(True)
         self.toc_compact_mode = bool(state.get("toc_compact_mode"))
-        self.toc_compact_button.setChecked(self.toc_compact_mode)
-        # 排版設定卡片就是一鍵排版的設定：沒存過就用內建的常用組合
+        self.toc_compact_action.setChecked(self.toc_compact_mode)
+        # 排版設定就是一鍵排版的設定：沒存過就用內建的常用組合
         if isinstance(state.get("one_click_format"), dict):
             self.options_panel.restore_options_state(state["one_click_format"])
         else:
@@ -226,17 +175,17 @@ class WindowStateMixin:
         tail = state.get("title_tail_allowed")
         if isinstance(tail, str):
             self.title_tail_allowed = tail
-        # 舊版記的是整條分隔線的狀態（splitter），還原時會把功能卡片的寬度分給目錄，不再讀
-        state.pop("splitter", None)
-        if isinstance(state.get("toc_width"), int):
-            self._toc_width = max(0, state["toc_width"])
-        if isinstance(state.get("side_width"), int):
-            self._side_width = max(0, state["side_width"])
+        for obsolete in ("splitter", "metadata_expanded"):      # 現在的畫面沒有對應的東西
+            state.pop(obsolete, None)
+        for key, name in _WIDTH_KEYS.items():
+            if isinstance(state.get(key), int):
+                self.columns.widths[name] = max(0, state[key])
+        self.columns.fit()
         if state.get("find_regex"):
             self.find_bar.regex_button.setChecked(True)
-        # 左側面板要等有檔案才能開（沒有檔案時那些按鈕是停用的）。
-        if state.get("side_panel") in ("options", "chapter", "content"):
-            self._pending_side_panel = state["side_panel"]
+        # 清單要等有檔案才能開（沒有檔案時功能列是停用的）。
+        panel = state.get("side_panel")
+        self._pending_side_panel = _REMEMBERED_PANELS.get(panel) if isinstance(panel, str) else None
         self._infer_volumes = bool(state.get("infer_volumes"))
         self.chapter_panel.set_infer_volumes(self._infer_volumes)
         self._merge_titles = bool(state.get("merge_titles"))
@@ -260,13 +209,5 @@ class WindowStateMixin:
         types = state.get("review_types")
         if isinstance(types, list):
             self.review_bar.set_review_types(set(types))
-        # 還原過程中各項會在狀態列留下訊息，最後統一改回來。
+        # 還原過程中各項會寫狀態文字，最後統一改回來。
         self._show_status("準備就緒")
-
-    def _open_pending_side_panel(self):
-        """第一次開檔後，把上次開著的左側面板打開。"""
-        panel = {"options": self.options_panel, "chapter": self.chapter_panel,
-                 "content": self.content_panel}.get(self._pending_side_panel)
-        self._pending_side_panel = None
-        if panel is not None and not self.side_card.isVisible():
-            self._set_active_side_panel(panel)

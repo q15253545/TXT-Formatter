@@ -1,6 +1,6 @@
 """本文上方的「逐筆檢查」列：非正文內容（廣告、作者感言與作品資訊、重複段落）一筆一筆跳過去看、刪掉。
 
-從內容檢查卡片的「逐筆檢查」、非正文內容視窗的「在本文逐筆檢查」、F8 開始；開著的時候本文用字色標出來，
+從功能列「非正文」的「逐筆檢查」、非正文內容視窗的「在本文逐筆檢查」、F8 開始；開著的時候本文用字色標出來，
 按 ✕（或 Esc）結束、字色一起收掉。要看哪幾類、哪幾種信心在「篩選」裡勾（記住，下次照舊）。
 一次刪很多筆留給非正文內容視窗（有表格可以先看過）。
 """
@@ -9,8 +9,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
 
 from . import i18n
-from .theme import S8, S16
-from .widgets import IconButton, IconTextButton, StayOpenMenu
+from .theme import S4, S8, S12, S16
+from .widgets import ElidedLabel, IconButton, IconTextButton, StayOpenMenu
 
 REVIEW_TYPES = (("ad", "廣告與網頁字元"), ("note", "作者感言與作品資訊"), ("repeat", "重複段落"))
 CONFIDENCE_LEVELS = ("高", "中", "低")
@@ -33,13 +33,13 @@ class ReviewBar(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(S16, S8, S8, S8)
         layout.setSpacing(S8)
-        title = QLabel("逐筆檢查")
-        title.setObjectName("reviewTitle")
-        layout.addWidget(title)
+        self.title_label = QLabel("逐筆檢查")
+        self.title_label.setObjectName("reviewTitle")
+        layout.addWidget(self.title_label)
         self.position_label = QLabel("0 / 0")
         i18n.skip(self.position_label)
         layout.addWidget(self.position_label)
-        self.info_label = QLabel("")
+        self.info_label = ElidedLabel("")
         self.info_label.setObjectName("fileLabel")
         layout.addWidget(self.info_label, 1)
 
@@ -85,6 +85,12 @@ class ReviewBar(QFrame):
         self.hide()
 
     # ------------------------------------------------------------------ 狀態
+
+    def set_brief(self, brief: bool):
+        """本文欄窄的時候：收起名稱、間距小一點，按鈕的字才不會被切。"""
+        self.title_label.setVisible(not brief)
+        self.layout().setSpacing(S4 if brief else S8)
+        self.layout().setContentsMargins(S12 if brief else S16, S8, S8, S8)
 
     def is_active(self) -> bool:
         return self._active

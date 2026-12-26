@@ -1,4 +1,4 @@
-"""共用元件：按鈕、開關、切換、卡片、提示列、焦點框，和攔截 Ctrl+Z／Ctrl+Shift+Z 交給自訂復原系統的編輯器。
+"""共用元件：按鈕、開關、切換、欄位的標題列與底列、提示列、焦點框，和攔截 Ctrl+Z／Ctrl+Shift+Z 交給自訂復原系統的編輯器。
 
 哪一種情況用哪一個元件見 DESIGN.md 的對照表。顏色在畫的時候才從 active_tokens() 取；換主題時
 refresh_theme(視窗) 會叫裡面每個有 refresh_theme 方法的元件重畫，元件不用自己記顏色。"""
@@ -10,15 +10,15 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
-    QColor, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPainter, QPainterPath, QPen, QTextBlockFormat,
-    QTextCharFormat, QTextCursor, QTextLayout,
+    QColor, QContextMenuEvent, QFont, QFontMetrics, QGuiApplication, QKeySequence, QMouseEvent, QPainter, QPainterPath, QPen, QTextBlockFormat,
+    QTextCharFormat, QTextCursor, QTextLayout, QWheelEvent,
 )
 from shiboken6 import isValid
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPlainTextEdit, QProgressBar,
     QPushButton, QScrollArea,
-    QSizePolicy, QSplitter, QSplitterHandle, QStyle, QStyleOptionButton, QStyleOptionViewItem, QStylePainter, QTabBar, QTextEdit, QSlider, QSpinBox, QStyledItemDelegate, QToolButton, QVBoxLayout,
-    QTreeWidget, QWidget,
+    QSizePolicy, QSplitter, QSplitterHandle, QStyle, QStyleOptionButton, QStyleOptionComboBox, QStyleOptionViewItem, QStylePainter, QTabBar, QTextEdit, QSlider, QSpinBox, QStyledItemDelegate, QToolButton, QVBoxLayout,
+    QTreeWidget, QWidget, QWidgetAction,
 )
 
 from core.encoding import strip_invisible_chars
@@ -27,7 +27,7 @@ from core.title_markers import EXPORT_MARKER_REGEX
 from . import i18n, icons
 from .text_positions import PositionMap
 from .theme import (
-    BAR, CTL, CTL_SM, CTL_XS, FOCUS, FS_SM, ICON, ICON_LG, IMAGE_PX, LINE, R_IN, R_SM, S4, S8, S12, S16, S24, SWITCH_H, SWITCH_W,
+    BAR, CTL, CTL_SM, CTL_XS, FOCUS, FS_SM, ICON, IMAGE_PX, LINE, R_IN, R_SM, S4, S8, S12, S16, S24, SWITCH_H, SWITCH_W,
     active_tokens,
 )
 
@@ -52,7 +52,8 @@ class FocusRing(QWidget):
 
     樣式表的 :focus 做不到：框線畫在控制項裡面，實心按鈕上看不見，也沒辦法只在用鍵盤時出現。
     用滑鼠點過的控制項不畫；輸入欄用自己的底線表示焦點（theme.py）。
-    自繪元件想指定框住哪一塊，提供 focus_rect()（自己座標的 QRect）。"""
+    自繪元件想指定框住哪一塊，提供 focus_rect()（自己座標的 QRect）。
+    本文只在用鍵盤跳進來的那一刻框住，開始打字、移動游標就收起來（游標自己看得到）。"""
 
     _KEYS = {Qt.Key.Key_Tab, Qt.Key.Key_Backtab, Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right,
              Qt.Key.Key_Home, Qt.Key.Key_End, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_Space, Qt.Key.Key_F6}
@@ -278,51 +279,6 @@ class ScopeToggle(CompactToggle):
             self.setChecked(False)
 
 
-class ThemeButton(QToolButton):
-    """工具列的主題按鈕：按鈕上畫目前主題的雙色圓點（左半桌面色、右半主色），
-    點了跳出主題選單。選單依序列出淺色系、分隔線、深色系，目前的主題打勾。"""
-
-    themeSelected = Signal(str)
-
-    def __init__(self, themes, tooltip: str, parent=None):
-        super().__init__(parent)
-        self._themes = list(themes)
-        self._current = None
-        self.setObjectName("toolbarButton")
-        self.setProperty("filled", True)
-        self.setFixedSize(CTL, CTL)
-        self.setToolTip(tooltip)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setIconSize(QSize(ICON_LG, ICON_LG))
-        self.clicked.connect(self._show_menu)
-
-    def set_current(self, name: str):
-        self._current = name
-        tokens = next((t for t in self._themes if t.name == name), self._themes[0])
-        self.setIcon(icons.make_swatch_icon(tokens.desk, tokens.key, ICON_LG))
-
-    def build_menu(self) -> QMenu:
-        """組出選單（不 exec，方便測試）。"""
-        menu = QMenu(self)
-        previous_dark = None
-        for tokens in self._themes:
-            if previous_dark is not None and tokens.is_dark != previous_dark:
-                menu.addSeparator()
-            previous_dark = tokens.is_dark
-            # 「\t」後面的字會靠右顯示（選單的快速鍵欄位），拿來放目前主題的打勾。
-            label = i18n.T(tokens.label) + ("\t✓" if tokens.name == self._current else "")
-            action = menu.addAction(icons.make_swatch_icon(tokens.desk, tokens.key, ICON), label)
-            action.setIconVisibleInMenu(True)
-            action.setData(tokens.name)
-            action.triggered.connect(lambda _checked=False, name=tokens.name: self.themeSelected.emit(name))
-        return menu
-
-    def _show_menu(self):
-        menu = self.build_menu()
-        menu.exec(self.mapToGlobal(QPoint(0, self.height() + S4)))
-        menu.deleteLater()
-
-
 class FlowLayout(QLayout):
     """由左到右排，排不下就換行。
 
@@ -498,12 +454,15 @@ def slider_with_spin(layout, label_text, value_range, value, suffix):
 
 
 class PanelScroll(QScrollArea):
-    """側邊卡片的內容區：視窗矮時整段捲動，不會把按鈕壓扁、也不會把視窗的最小高度撐高。
+    """左邊清單欄的內容區：視窗矮時整段捲動，不會把按鈕壓扁、也不會把視窗的最小高度撐高。
     內容放在 content 裡。
 
-    捲動區預設不會把內容的最小寬度往上回報，卡片就能被拉得比內容還窄，
-    下拉框、按鈕直接超出卡片邊界。這裡把「內容最小寬度＋捲軸寬度」當成
-    自己的最小寬度，卡片最窄就只到剛好裝得下內容。"""
+    捲動區預設不會把內容的最小寬度往上回報，清單就能被拉得比內容還窄，
+    下拉框、按鈕直接超出邊界。這裡把「內容最小寬度＋捲軸寬度」當成
+    自己的最小寬度，清單最窄就只到剛好裝得下內容。
+
+    打開清單、按 F6 時焦點放在這裡（方向鍵捲動，Tab 走到第一個控制項）：
+    直接放在開關或按鈕上的話，接著按空白鍵會誤動設定。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -521,20 +480,8 @@ class PanelScroll(QScrollArea):
                  + 2 * self.frameWidth())
         return QSize(max(hint.width(), width), hint.height())
 
-
-class Card(QFrame):
-    """帶圓角、細邊框的卡片容器，取代明顯的分隔線。
-
-    刻意不用 QGraphicsDropShadowEffect：那會把卡片整個子樹（含裡面的文字）
-    丟進離屏緩衝區做合成，圓角外側沒蓋到的方形區域會被當成不透明範圍去
-    投影，變成圓角後面露出方形陰影；文字也會因為多一層合成而變得毛邊。
-    只靠背景色深淺加一條極淡的邊框，就足夠跟底色分出層次了。
-    """
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("card")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    def focus_rect(self) -> QRect:
+        return self.rect()
 
 
 class AppWidgetPolisher(QObject):
@@ -544,14 +491,14 @@ class AppWidgetPolisher(QObject):
 
     1. 字型完整微調（hinting）：中文字筆畫才會對齊像素、不糊。只在程式
        啟動時設定 app 字型不夠——樣式表在 Polish 之後還會再發一次字型變更、
-       重新計算字型，這個設定就被丟掉，選單、下拉清單、狀態列會退回模糊的
+       重新計算字型，這個設定就被丟掉，選單、下拉清單會退回模糊的
        預設值（實機逐一追過事件）。所以 FontChange 也要攔：只在不是完整
        微調時才補設，補設後的那次 FontChange 就不會再動作，不會無限循環。
     2. 下拉框改用 QStyledItemDelegate：預設的 delegate 會忽略樣式表的
        ::item 規則（列高、圓角、hover 底色都吃不到），選單就只剩系統原生
        那種擠在一起、目前項目外面套一個黑框的樣子。
-    3. 下拉框的最小寬度不再由最長的選項決定：否則卡片拉到最窄時，下拉框
-       撐不下去就會連同整個面板內容一起超出卡片邊界。放不下時 Qt 會自動
+    3. 下拉框的最小寬度不再由最長的選項決定：否則清單拉到最窄時，下拉框
+       撐不下去就會連同整個面板內容一起超出邊界。放不下時 Qt 會自動
        截斷顯示中的文字，展開的清單仍然完整。
     5. 按鈕不接受滑鼠點擊取得焦點（只接受 Tab）：「產生」這類一次動作的
        按鈕按完會一直掛著焦點框，看起來像還開著。按鈕行為的規則見 UI_RULES.md。
@@ -580,6 +527,10 @@ class AppWidgetPolisher(QObject):
             self._ring = FocusRing()
         return self._ring
 
+    def use_keyboard(self):
+        """快捷鍵（F6）移動焦點前呼叫：快捷鍵不會送出按鍵事件，要自己記成「在用鍵盤」才畫焦點框。"""
+        self._keyboard = True
+
     def _on_focus_changed(self, _old, new):
         if self._keyboard and new is not None:
             self.focus_ring().show_for(new)
@@ -591,9 +542,14 @@ class AppWidgetPolisher(QObject):
             if self._keyboard:
                 self._keyboard = False
                 self._on_focus_changed(None, None)
-        elif not self._keyboard and event.key() in FocusRing._KEYS:
+            return
+        inside_text = isinstance(QApplication.focusWidget(), Editor) and event.key() not in _LEAVING_KEYS
+        if inside_text and self._ring is not None and isValid(self._ring) and self._ring.isVisible():
+            self._ring.show_for(None)
+        if not self._keyboard and event.key() in FocusRing._KEYS:
             self._keyboard = True
-            self._on_focus_changed(None, QApplication.focusWidget())
+            if not inside_text:
+                self._on_focus_changed(None, QApplication.focusWidget())
 
     def eventFilter(self, watched, event):
         kind = event.type()
@@ -638,6 +594,7 @@ class AppWidgetPolisher(QObject):
 
 
 _CLICKABLE = (QAbstractButton, QComboBox, QTabBar)
+_LEAVING_KEYS = {Qt.Key.Key_F6, Qt.Key.Key_Shift}      # 在本文按這幾個鍵是要跳到別區，不是在打字
 
 
 def reserve_scrollbar_gutter(area):
@@ -663,102 +620,126 @@ def reserve_scrollbar_gutter(area):
     mark_idle(bar.minimum(), bar.maximum())
 
 
-def make_card_header(title_text: str, with_stretch: bool = True):
-    """回傳（標題列 widget, 可以繼續往右塞按鈕的 layout）。
-
-    with_stretch=False 是給「自己要放一個會撐滿剩餘空間的元件」的呼叫端用的
-    （本文卡片的麵包屑）：留著這裡的彈簧的話，兩者會平分空間。"""
+def make_column_header(title_text: str):
+    """欄位（清單、目錄）的標題列。回傳（標題列, 可以繼續往右塞按鈕的 layout）。"""
     header = QWidget()
-    header.setObjectName("cardHeader")
+    header.setObjectName("columnHeader")
     header.setFixedHeight(BAR)
     layout = QHBoxLayout(header)
     layout.setContentsMargins(S16, 0, S8, 0)
     layout.setSpacing(S4)
     title = QLabel(title_text)
-    title.setObjectName("cardTitle")
+    title.setObjectName("columnTitle")
     layout.addWidget(title)
-    if with_stretch:
-        layout.addStretch(1)
+    layout.addStretch(1)
     return header, layout
 
 
+def make_column_foot():
+    """欄位的底列：清單、目錄、本文同高、同一個底色，連成一條。回傳（底列, layout）。"""
+    foot = QWidget()
+    foot.setObjectName("columnFoot")
+    foot.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    foot.setFixedHeight(BAR)
+    layout = QHBoxLayout(foot)
+    layout.setContentsMargins(S12, 0, S12, 0)
+    layout.setSpacing(S8)
+    return foot, layout
+
+
 class ElidedLabel(QLabel):
-    """長文字用「…」截掉，而且絕對不會把版面撐寬。
+    """長文字用「…」截掉，而且絕對不會把版面撐寬（狀態文字、卷名與章名）。
 
-    本文卡片的麵包屑會放整條「卷 / 章」路徑，遇到很長的標題時，一般的
-    QLabel 會把這串文字的寬度回報成自己的最小寬度，整張卡片跟著被撐開、
-    擠掉旁邊的目錄；切到別章時卡片寬度還會跳來跳去。這裡把水平尺寸策略
-    設成 Ignored（完全不理會文字寬度），文字則照目前實際寬度截斷。"""
-
-    clicked = Signal()
+    一般的 QLabel 會把文字的寬度回報成自己的最小寬度，整欄跟著被撐開。這裡把水平尺寸策略設成 Ignored
+    （不理會文字寬度），文字照目前實際寬度截斷；截斷時滑鼠提示是完整的文字。"""
 
     def __init__(self, text: str = "", parent=None):
         super().__init__(text, parent)
         self._full_text = text
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
-    def mouseReleaseEvent(self, event):
-        super().mouseReleaseEvent(event)
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
-            self.clicked.emit()
-
     def setText(self, text: str):
         self._full_text = text
-        self.setToolTip(text)
         self._apply_elide()
 
     def text(self) -> str:
         return self._full_text
 
+    def text_width(self) -> int:
+        """完整文字的寬度（多 1px：剛好等寬時 Qt 也會截）。"""
+        return self.fontMetrics().horizontalAdvance(self._full_text) + 1
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._apply_elide()
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._apply_elide()
+
     def minimumSizeHint(self):
         return QSize(0, super().minimumSizeHint().height())
 
-    _ELIDE = Qt.TextElideMode.ElideRight
+    def _elided(self, width: int) -> str:
+        return self.fontMetrics().elidedText(self._full_text, Qt.TextElideMode.ElideRight, width)
 
     def _apply_elide(self):
-        metrics = self.fontMetrics()
-        super().setText(metrics.elidedText(self._full_text, self._ELIDE, max(0, self.contentsRect().width())))
+        super().setText(self._elided(max(0, self.contentsRect().width())))
+        self.setToolTip(self._full_text if self.is_elided() else "")
 
     def is_elided(self) -> bool:
         return QLabel.text(self) != self._full_text
 
 
 class MiddleElidedLabel(ElidedLabel):
-    """檔名：頭尾都重要（書名在前、作者跟副檔名在後）。夠寬時照全文；不夠時中間用「…」省略，
-    最小寬度固定（MIN_WIDTH），很長的檔名不會把右邊的大小、編碼、關閉檔案擠掉，也不會把視窗最小寬度撐到螢幕外。
-    text() 照樣是完整的檔名，滑鼠移上去也看得到完整的。"""
+    """檔名：頭尾都重要（書名在前、作者跟副檔名在後）。夠寬時照全文；不夠時省略中間、保留最後 TAIL 個字，
+    很長的檔名不會把旁邊的東西擠掉。text() 照樣是完整的檔名。"""
 
-    MIN_WIDTH = 160
-    _ELIDE = Qt.TextElideMode.ElideMiddle
+    TAIL = 12
 
     def __init__(self, text: str = "", parent=None):
         super().__init__(text, parent)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
     def sizeHint(self):
-        return QSize(self.fontMetrics().horizontalAdvance(self._full_text) + 4, super().sizeHint().height())
-
-    def minimumSizeHint(self):
-        return QSize(min(self.MIN_WIDTH, self.sizeHint().width()), super().minimumSizeHint().height())
+        return QSize(self.text_width(), super().sizeHint().height())
 
     def setText(self, text: str):
         super().setText(text)
         self.updateGeometry()
 
+    def _elided(self, width: int) -> str:
+        metrics = self.fontMetrics()
+        if metrics.horizontalAdvance(self._full_text) <= width:
+            return self._full_text
+        tail = self._full_text[-min(self.TAIL, len(self._full_text) // 2):]
+        room = width - metrics.horizontalAdvance(tail)
+        if room < metrics.horizontalAdvance("字…"):
+            return metrics.elidedText(self._full_text, Qt.TextElideMode.ElideMiddle, width)
+        return metrics.elidedText(self._full_text[:-len(tail)], Qt.TextElideMode.ElideRight, room) + tail
 
-class VDivider(QFrame):
-    """直的 1px 分隔線（工具列上分開兩組按鈕），顏色同 Divider。"""
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("divider")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedWidth(LINE)
-        self.setFixedHeight(S24)
+def fit_combo(combo: QComboBox):
+    """下拉框至少放得下最長的選項：全域規則是不照選項撐寬（AppWidgetPolisher），選項都短的才用這個。"""
+    metrics = combo.fontMetrics()
+    longest = max(metrics.horizontalAdvance(combo.itemText(i)) for i in range(combo.count()))
+    option = QStyleOptionComboBox()
+    combo.initStyleOption(option)
+    combo.setMinimumWidth(combo.style().sizeFromContents(
+        QStyle.ContentsType.CT_ComboBox, option, QSize(longest, metrics.height()), combo).width())
+
+
+def menu_heading(menu: QMenu, label) -> QWidgetAction:
+    """選單裡的小標題、說明文字（主題、版本…）：不能選，方向鍵也會跳過。label 可以給文字或做好的 QLabel。"""
+    if isinstance(label, str):
+        label = QLabel(label)
+    label.setObjectName("menuHead")
+    action = QWidgetAction(menu)
+    action.setDefaultWidget(label)
+    action.setEnabled(False)
+    menu.addAction(action)
+    return action
 
 
 class _DialogEnterKey(QObject):
@@ -900,7 +881,7 @@ class _GripHandle(QSplitterHandle):
 
 class ConditionNote(QWidget):
     """設定「現在沒作用」時寫在它底下的原因：圓圈驚嘆號＋一句話（只在沒作用時出現，
-    一般開關的說明照舊寫在狀態列，不每個都掛一行）。"""
+    一般開關的說明寫在本文下緣的狀態文字，不每個都掛一行）。"""
 
     def __init__(self, text: str, parent=None):
         super().__init__(parent)
@@ -991,42 +972,23 @@ class TocTree(QTreeWidget):
     def drawBranches(self, painter, rect, index):
         if index.data(self.FOLD_ROLE) or index.model().hasChildren(index):
             name = "chevron-down" if self.isExpanded(index) else "chevron-right"
-            cell = QRect(rect.right() - self.indentation() + 1, rect.top(), self.indentation(), rect.height())
-            icons.make_icon(name, active_tokens().ink, IMAGE_PX).paint(painter, cell)
+            # 範圍剛好是圖示的大小：給整格的話，高解析度螢幕上 Qt 會把圖放大，箭頭有鋸齒
+            arrow = QRect(rect.right() + 1 - (self.indentation() + IMAGE_PX) // 2, rect.center().y() + 1 - IMAGE_PX // 2,
+                          IMAGE_PX, IMAGE_PX)
+            icons.make_icon(name, active_tokens().ink, IMAGE_PX).paint(painter, arrow)
 
 
 class Divider(QFrame):
     """1px 分隔線，顏色吃主題的 line token。
 
     不用 QFrame 的 HLine：HLine 是 Qt 自己用調色盤畫的陰影線，樣式表
-    改不到它的顏色，畫出來會比卡片邊框、標題列底線深一截。"""
+    改不到它的顏色，畫出來會比欄與欄之間的線深一截。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("divider")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedHeight(LINE)
-
-
-class ClickableLabel(QLabel):
-    """點得下去的標籤（例如本文右下角的縮放比例：點一下回到 100%）。"""
-
-    clicked = Signal()
-    double_clicked = Signal()
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
-            self.clicked.emit()
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-    def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.double_clicked.emit()
-            event.accept()
-            return
-        super().mouseDoubleClickEvent(event)
 
 
 class _ThemedIcon:
@@ -1079,44 +1041,23 @@ class IconButton(_ThemedIcon, QToolButton):
 
 
 class IconTextButton(_ThemedIcon, QPushButton):
-    """圖示＋文字的按鈕（工具列的動作等），支援 checkable 的「開啟中」樣式。
+    """圖示＋文字的按鈕（上方的動作等），支援 checkable 的「開啟中」樣式。
 
     用 QPushButton 而不是 QToolButton：QToolButton 的「文字在圖示旁」模式
     會把圖示＋文字靠左排，按鈕比內容寬時右邊空一截；QPushButton 會把
-    整組內容水平、垂直都置中。不接受鍵盤焦點：點工具列按鈕不該把焦點
-    從本文搶走，也不會因為取得焦點而多出一圈焦點框。"""
+    整組內容水平、垂直都置中。"""
 
     def __init__(self, icon_name: str, text: str, *, checkable: bool = False, parent=None):
         super().__init__(text, parent)
         self.setObjectName("toolbarButton")
-        # 視窗太窄時只顯示圖示（見 set_compact）。文字仍然記在 _label 裡，
-        # text() 回傳的一律是完整文字，繁簡切換才有東西可以轉。
-        self._label = text
-        self._compact = False
         self._init_icon(icon_name, gap=S4 if text else 0)
         self.setCheckable(checkable)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-    def setText(self, text: str):
-        self._label = text
-        super().setText("" if self._compact else text)
-
-    def text(self) -> str:
-        return self._label
-
-    def set_compact(self, compact: bool):
-        """只顯示圖示／圖示加文字。功能與提示文字都不變。"""
-        if compact == self._compact:
-            return
-        self._compact = compact
-        self._icon_gap = 0 if compact or not self._label else S4
-        self.refresh_theme()
-        super().setText("" if compact else self._label)
 
 
 class CardButton(_ThemedIcon, QPushButton):
-    """卡片裡的一般按鈕（掃描非正文內容、辨識章節…）：圖示、文字靠左，上下好幾顆時圖示才對得齊。"""
+    """清單欄裡的一般按鈕（掃描非正文內容、辨識章節…）：圖示、文字靠左，上下好幾顆時圖示才對得齊。"""
 
     def __init__(self, icon_name: str, text: str, *, parent=None):
         super().__init__(text, parent)
@@ -1132,6 +1073,15 @@ class MenuButton(QPushButton):
         super().__init__(text, parent)
         self.setObjectName("menuButton")
 
+    def sizeHint(self):
+        # 裝了選單之後 Qt 會再替自己的箭頭留一塊，內距裡已經留過了
+        hint = super().sizeHint()
+        extra = self.style().pixelMetric(QStyle.PixelMetric.PM_MenuButtonIndicator, None, self) if self.menu() else 0
+        return QSize(hint.width() - extra, hint.height())
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
     def paintEvent(self, _event):
         option = QStyleOptionButton()
         self.initStyleOption(option)
@@ -1143,51 +1093,6 @@ class MenuButton(QPushButton):
         arrow = QRect(self.width() - S8 - IMAGE_PX, (self.height() - IMAGE_PX) // 2, IMAGE_PX, IMAGE_PX)
         icons.make_icon("chevron-down", color, IMAGE_PX).paint(painter, arrow)
         painter.end()
-
-
-class RailButton(_ThemedIcon, QToolButton):
-    """左側圖示列的一格：圖示在上、兩個字的名稱在下，名稱一直顯示（不靠滑鼠提示）。
-    不接受焦點，點了焦點留在本文。"""
-
-    def __init__(self, icon_name: str, text: str, parent=None):
-        super().__init__(parent)
-        self.setObjectName("railButton")
-        self.setText(text)
-        self.setCheckable(True)
-        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self._init_icon(icon_name, ICON_LG)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-    def nextCheckState(self):
-        # 按下去開關哪張卡片由圖示列決定（一次只開一張），按鈕自己不切換
-        pass
-
-
-class SideRail(QFrame):
-    """最左邊直立的圖示列：一格一張功能卡片，按一下打開、再按一下收起，一次只開一張。
-    貼在卡片旁邊，不用把滑鼠移到上方的工具列。items：[(代號, 圖示, 名稱)]。"""
-
-    toggled = Signal(str)      # 按了哪一格（代號）
-
-    def __init__(self, items, parent=None):
-        super().__init__(parent)
-        self.setObjectName("card")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(S4, S4, S4, S4)
-        layout.setSpacing(S4)
-        self.buttons: dict[str, RailButton] = {}
-        for key, icon_name, text in items:
-            button = RailButton(icon_name, text)
-            button.clicked.connect(lambda _checked=False, key=key: self.toggled.emit(key))
-            self.buttons[key] = button
-            layout.addWidget(button)
-        layout.addStretch(1)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-
-    def set_active(self, key: str | None):
-        for name, button in self.buttons.items():
-            button.setChecked(name == key)
 
 
 class Editor(QPlainTextEdit):
@@ -1214,8 +1119,56 @@ class Editor(QPlainTextEdit):
         # 合併下行標題的預覽：接上章名的標題段落、暫時藏起來的行
         self._preview_blocks: list = []
         self._hidden_blocks: list = []
+        self._side_margins = None
+        self._forwarding = False         # 正在把留白上的事件轉給文字區
+        self._margin_drag = False        # 從留白按下去、還沒放開：拖進文字區也繼續轉
         self._read_colors()
         self.cursorPositionChanged.connect(self._reveal_cursor_block)
+
+    # --- 左右留白 -------------------------------------------------------
+
+    _MOUSE_EVENTS = {QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
+                     QEvent.Type.MouseMove}
+
+    def set_side_margins(self, left: int, right: int):
+        """文字離本文欄左右邊多遠（捲軸在右邊留白的外側）。文件自己固定有一點留白，先扣掉。"""
+        if (left, right) == self._side_margins:
+            return
+        self._side_margins = (left, right)
+        inner = round(self.document().documentMargin())
+        self.setViewportMargins(max(0, left - inner), 0, max(0, right - inner), 0)
+
+    def event(self, event):
+        """留白不在文字區裡，滑鼠事件會停在外框：轉給文字區，在留白上照樣能捲動、選取、按右鍵。
+
+        文字區自己不處理的事件（捲到底的滾輪、右鍵…）也會往外傳到這裡，那些不能再轉回去，會沒完沒了。"""
+        kind = event.type()
+        mouse = kind in self._MOUSE_EVENTS
+        if self._forwarding or not (mouse or kind in (QEvent.Type.Wheel, QEvent.Type.ContextMenu)):
+            return super().event(event)
+        port = self.viewport()
+        spot = event.pos() if kind == QEvent.Type.ContextMenu else event.position().toPoint()
+        if port.geometry().contains(spot) and not self._margin_drag:
+            return super().event(event)
+        inner = port.mapFrom(self, spot)
+        if mouse:
+            self._margin_drag = event.buttons() != Qt.MouseButton.NoButton
+            passed = QMouseEvent(kind, QPointF(inner), event.globalPosition(), event.button(), event.buttons(),
+                                 event.modifiers())
+        elif kind == QEvent.Type.Wheel:
+            passed = QWheelEvent(QPointF(inner), event.globalPosition(), event.pixelDelta(), event.angleDelta(),
+                                 event.buttons(), event.modifiers(), event.phase(), event.inverted())
+        else:
+            passed = QContextMenuEvent(event.reason(), inner, event.globalPos(), event.modifiers())
+        self._forwarding = True
+        try:
+            QApplication.sendEvent(port, passed)
+        finally:
+            self._forwarding = False
+        return True
+
+    def focus_rect(self) -> QRect:
+        return self.rect()
 
     # --- 拖曳開檔 -------------------------------------------------------
 
@@ -1260,8 +1213,7 @@ class Editor(QPlainTextEdit):
     def _read_colors(self):
         tokens = active_tokens()
         self._whitespace_color = QColor(tokens.faint)
-        self._trailing_color = QColor(tokens.mark)
-        self._trailing_color.setAlpha(60 if tokens.is_dark else 38)
+        self._trailing_color = qcolor(tokens.control_hover)
         self._preview_color = QColor(tokens.pencil)
 
     def refresh_theme(self):
@@ -1341,7 +1293,7 @@ class Editor(QPlainTextEdit):
 
     def _paint_whitespace(self, clip):
         """把空白字元畫出來：半形空格「·」、全形空格「□」、Tab「→」，行尾
-        多餘的空白再鋪一層淡紅底。Qt 內建的 ShowTabsAndSpaces 看不到全形
+        多餘的空白再鋪一層淡底。Qt 內建的 ShowTabsAndSpaces 看不到全形
         空格，而小說縮排幾乎都是全形空格，所以自己畫；只畫畫面上看得到的
         幾行，檔案再大也不影響捲動速度。"""
         painter = QPainter(self.viewport())
@@ -1577,26 +1529,6 @@ class Segmented(QWidget):
             painter.setFont(font)
             painter.drawText(self._cell_rect(index), Qt.AlignmentFlag.AlignCenter, self.label(name))
         painter.end()
-
-
-class LanguageToggle(Segmented):
-    """介面文字「繁／简」切換。兩個字本身就是選項，不跟著介面轉換。"""
-
-    toggled = Signal(bool)   # True＝簡體
-
-    def __init__(self, parent=None):
-        super().__init__([("t", "繁"), ("s", "简")], height=CTL, pad=S12, parent=parent)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)          # 跟工具列其他按鈕一樣，不把焦點從本文搶走
-        self.changed.connect(lambda key: self.toggled.emit(key == "s"))
-
-    def label(self, name: str) -> str:
-        return name
-
-    def is_simplified(self) -> bool:
-        return self.value() == "s"
-
-    def set_simplified(self, value: bool, *, animate: bool = False):
-        self.set_value("s" if value else "t", animate=animate)
 
 
 DIFF_LIMIT = 400        # 前後相同的部分去掉後，中間超過這麼多字就不細比
@@ -2100,44 +2032,3 @@ class NoticeBar(QFrame):
     def _dismiss(self):
         self.hide()
         self.dismissed.emit()
-
-
-class ScrollEndButtons(QFrame):
-    """捲動區右下角浮著的「到最前面／到最後面」兩顆小按鈕：內容長到需要捲動時才出現，
-    不佔卡片標題列的位置。按下去做什麼由呼叫端決定（top／bottom 訊號）。"""
-
-    top_clicked = Signal()
-    bottom_clicked = Signal()
-
-    MARGIN = S12
-
-    def __init__(self, area: QAbstractScrollArea):
-        # 掛在捲動區本身、不是 viewport 上：清單捲動時 viewport 會把自己的子元件一起捲走
-        super().__init__(area)
-        self.setObjectName("scrollEnds")
-        self._area = area
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(S4, S4, S4, S4)
-        layout.setSpacing(0)
-        self.top_button = IconButton("arrow-up-to-line", "到最前面", ctl="sm")
-        self.bottom_button = IconButton("arrow-down-to-line", "到最後面", ctl="sm")
-        self.top_button.clicked.connect(self.top_clicked.emit)
-        self.bottom_button.clicked.connect(self.bottom_clicked.emit)
-        layout.addWidget(self.top_button)
-        layout.addWidget(self.bottom_button)
-        area.viewport().installEventFilter(self)
-        area.verticalScrollBar().rangeChanged.connect(lambda *_args: self._update())
-        self._update()
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.Resize:
-            self._update()
-        return False
-
-    def _update(self):
-        self.setVisible(self._area.verticalScrollBar().maximum() > 0)
-        self.adjustSize()
-        viewport = self._area.viewport().geometry()
-        self.move(viewport.right() + 1 - self.width() - self.MARGIN,
-                  viewport.bottom() + 1 - self.height() - self.MARGIN)
-        self.raise_()

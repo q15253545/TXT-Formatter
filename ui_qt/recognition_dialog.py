@@ -10,7 +10,7 @@ import re
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTableWidget, QTabWidget, QVBoxLayout,
     QWidget,
 )
@@ -34,7 +34,7 @@ from .sortable_table import PreviewTable, make_item, setup_columns
 from .suspects_page import SuspectsPage
 from .theme import LINE, S4, S8, S12, S16, S24
 from .widgets import (
-    ContextPreview, GripSplitter, IconTextButton, MenuButton, ToggleSwitch, dialog_frame, flow_container, pinned_section,
+    ContextPreview, GripSplitter, IconTextButton, MenuButton, ToggleSwitch, dialog_frame, fit_combo, flow_container, pinned_section,
     size_dialog, slider_with_spin,
 )
 
@@ -53,6 +53,7 @@ _SPECIAL_ROWS = ([(key, label) for key, label, _variants in SPECIAL_WORDS]
                  + [("番外", "番外"), ("外傳", "外傳"), ("終章", "終章"), (_NAMED_VOLUME, "名稱＋篇（青雲篇、上卷）"),
                     (_PART_VOLUME, "上中下部／卷／集（上部、書名（下部））")])
 _LINES_SHOWN = 300
+STRUCTURE_CHOICES = ["自動判斷", "單本小說", "多作品合集"]
 LEFT_MIN_WIDTH = 200       # combo list: the "+ 新增組合" button and a combo name still fit
 LEFT_DEFAULT_WIDTH = 250
 _SUSPECTS_TAB = 3
@@ -223,7 +224,7 @@ class _LevelPage(QWidget):
         self.count_label = QLabel("")
         self.count_label.setObjectName("fileLabel")
         bar_layout.addWidget(self.count_label)
-        # 展開、收起一段內容：跟檔名列的「書籍資料」同一種（文字＋上下箭頭）
+        # 展開、收起一段內容：文字＋上下箭頭
         self.lines_button = IconTextButton("chevron-down", "看本文的行", checkable=True)
         self.lines_button.setObjectName("barToggle")
         self.lines_button.toggled.connect(self._toggle_lines)
@@ -744,14 +745,15 @@ class _LevelPage(QWidget):
 class RecognitionDialog(QDialog):
     """按「保存並重掃」之後結果在 result_rules（整份自訂規則清單：自己寫的正則在前、組合在後）、
     result_disabled_words、result_special_levels、result_max_title_length、result_title_tail、
-    result_title_tail_custom；在「可疑章節」勾了行一起加入時，result_lines 是加上 [::] 之後的整份本文、
+    result_title_tail_custom、result_structure（只用在這本書，不記住）；在「可疑章節」勾了行一起加入時，result_lines 是加上 [::] 之後的整份本文、
     result_volume_rows 是其中要當成卷的行（沒有就是 None／空集合）。"""
 
     candidateHighlighted = Signal(int, int)
 
     def __init__(self, rules: list, get_document_lines, parent=None, known_rows=None,
                  title_tail_allowed: str = DEFAULT_TITLE_TAIL_ALLOWED, title_tail_custom: str = "",
-                 disabled_words=frozenset(), max_title_length: int = MAX_TITLE_LENGTH, special_levels=None):
+                 disabled_words=frozenset(), max_title_length: int = MAX_TITLE_LENGTH, special_levels=None,
+                 structure: str = STRUCTURE_CHOICES[0]):
         super().__init__(parent)
         self._custom_count_timer = QTimer(self)
         self._custom_count_timer.setSingleShot(True)
@@ -778,6 +780,7 @@ class RecognitionDialog(QDialog):
         self.result_max_title_length = None
         self.result_title_tail = None
         self.result_title_tail_custom = None
+        self.result_structure = None
         self._max_title_length = int(max_title_length)
         self._rule_lines = None
         self.result_lines = None
@@ -810,6 +813,15 @@ class RecognitionDialog(QDialog):
 
         length_row = QHBoxLayout()
         length_row.setSpacing(S8)
+        # 結構是這本書的事，不是設定：換書回到自動判斷（主視窗負責），不寫進設定檔
+        structure_label = QLabel("結構")
+        structure_label.setObjectName("fileLabel")
+        length_row.addWidget(structure_label)
+        self.structure_combo = QComboBox()
+        self.structure_combo.addItems(STRUCTURE_CHOICES)
+        self.set_structure(structure)
+        length_row.addWidget(self.structure_combo)
+        length_row.addSpacing(S16)
         _length_slider, self.title_length_spin = slider_with_spin(
             length_row, "標題最長", (10, 200), self._max_title_length, " 字")
         self.title_length_spin.valueChanged.connect(self._on_check_changed)
@@ -845,6 +857,8 @@ class RecognitionDialog(QDialog):
         for page in self.pages.values():
             page.rebuild_list()
         size_dialog(self, 1000, 820)
+        self.structure_combo.ensurePolished()
+        fit_combo(self.structure_combo)
         self._fit_minimum_width()
         # Custom special counts need the title-length / tail settings, which are built after the special page.
         self._update_custom_counts()
@@ -900,6 +914,9 @@ class RecognitionDialog(QDialog):
             page.show_current()
         self._update_special_counts()
         self._rebuild_custom_specials()
+
+    def set_structure(self, value: str):
+        i18n.set_combo_value(self.structure_combo, value)
 
     def title_check(self):
         return build_title_check(self.title_tail_allowed(), self._tail_custom, self.title_length_spin.value())
@@ -1227,7 +1244,7 @@ class RecognitionDialog(QDialog):
 
     def _save_suspect_format(self, fmt: str, candidate) -> str:
         """可疑章節的「把這種格式存成規則」：常用寫法加成組合（已經有一樣的就打開它），
-        其他寫法加成自己寫的規則。按「保存並重掃」才生效。回傳寫在狀態列的一句話。"""
+        其他寫法加成自己寫的規則。按「保存並重掃」才生效。回傳寫在狀態文字的一句話。"""
         if fmt.startswith("preset:"):
             preset_id = fmt.split(":", 1)[1]
             if preset_id in _TOGGLE_PRESETS:
@@ -1308,4 +1325,5 @@ class RecognitionDialog(QDialog):
         self.result_max_title_length = self.title_length_spin.value()
         self.result_title_tail = self.title_tail_allowed()
         self.result_title_tail_custom = self.title_tail_custom()
+        self.result_structure = i18n.combo_value(self.structure_combo)
         self.accept()

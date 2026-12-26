@@ -1,62 +1,43 @@
-"""左側「內容檢查」卡片（左側圖示列「內容」）：掃描非正文內容、逐筆檢查、標點校對、繁簡轉換，
-以及只影響畫面的開關：顯示內文空格。
+"""「非正文內容」（功能列「非正文」）、「標點校對」（功能列「標點」）兩張清單。
 
-「逐筆檢查」打開本文上方的逐筆檢查列（review_bar.py）：非正文內容一筆一筆跳過去看、刪掉；
-整批刪除在非正文內容視窗裡，可以先逐筆看過再刪。顏色的意思寫在檔名列的「說明」裡。
+目前是打開工具視窗的按鈕。「逐筆檢查」打開本文上方的逐筆檢查列（review_bar.py）：非正文內容一筆一筆跳過去看、
+刪掉；整批刪除在非正文內容視窗裡，可以先逐筆看過再刪。
 """
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from .theme import S8, S12, S16
-from .widgets import Divider, CardButton, PanelScroll, ToggleSwitch, make_card_header
-
-_ACTIONS = [
-    ("scan-search", "掃描非正文內容", "ad_scan_requested"),
-    ("step-forward", "逐筆檢查", "review_requested"),
-    ("quote", "標點校對", "quote_check_requested"),
-    ("languages", "繁簡轉換", "script_convert_requested"),
-]
+from .widgets import CardButton, PanelScroll, make_column_foot, make_column_header
 
 
-class ContentPanel(QWidget):
-    ad_scan_requested = Signal()
-    review_requested = Signal()
-    quote_check_requested = Signal()
-    script_convert_requested = Signal()
+class ActionPanel(QWidget):
+    """一張只有幾顆動作按鈕的清單。actions：[（代號, 圖示, 文字）]，按了由 requested 送出代號。"""
 
-    def __init__(self, parent=None):
+    requested = Signal(str)
+
+    def __init__(self, title: str, actions, parent=None):
         super().__init__(parent)
-        self._buttons: dict[str, CardButton] = {}
-
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-
-        header, _header_layout = make_card_header("內容檢查")
+        header, _header_layout = make_column_header(title)
         outer.addWidget(header)
-
-        scroll = PanelScroll()
-        outer.addWidget(scroll, 1)
-
-        body = QVBoxLayout(scroll.content)
+        self._scroll = PanelScroll()
+        outer.addWidget(self._scroll, 1)
+        body = QVBoxLayout(self._scroll.content)
         body.setContentsMargins(S16, S12, S16, S12)
         body.setSpacing(S8)
-        for icon_name, text, signal_name in _ACTIONS:
+        self.buttons: dict[str, CardButton] = {}
+        for key, icon_name, text in actions:
             button = CardButton(icon_name, text)
-            button.clicked.connect(getattr(self, signal_name).emit)
-            self._buttons[signal_name] = button
+            button.clicked.connect(lambda _checked=False, key=key: self.requested.emit(key))
+            self.buttons[key] = button
             body.addWidget(button)
-
-        body.addWidget(Divider())
-        # 只影響畫面的開關一律叫「顯示…」（用詞表見 UI_RULES.md）
-        self.show_whitespace_toggle = ToggleSwitch("顯示內文空格")
-        body.addWidget(self.show_whitespace_toggle)
         body.addStretch(1)
+        self.foot, _foot_layout = make_column_foot()
+        outer.addWidget(self.foot)
 
-    def button(self, signal_name: str) -> CardButton:
-        return self._buttons[signal_name]
-
-    def set_actions_enabled(self, enabled: bool):
-        for button in self._buttons.values():
-            button.setEnabled(enabled)
+    def focus_target(self) -> QWidget:
+        """打開清單、按 F6 時焦點放哪裡。"""
+        return self._scroll

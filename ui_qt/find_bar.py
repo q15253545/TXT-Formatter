@@ -1,4 +1,4 @@
-"""尋找／取代面板：跟排版設定、章節管理、內容檢查共用左側卡片。
+"""尋找／取代：左邊的一張清單（功能列「尋找」、Ctrl+F）。
 
 幾個刻意的設計：
 
@@ -26,7 +26,7 @@ from core import safe_regex
 from core.user_rules import RISKY_REGEX as _RISKY_REGEX
 from . import i18n
 from .theme import ROW, S4, S8, S12, S16, active_tokens
-from .widgets import Divider, IconButton, make_card_header, snippet_button
+from .widgets import Divider, IconButton, make_column_foot, make_column_header, snippet_button
 
 # 預覽在命中的字前面只留一小段前文：留太多會把命中的字擠出可視範圍。
 _PREVIEW_CONTEXT = 10
@@ -183,7 +183,7 @@ class FindBar(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        header, header_layout = make_card_header("尋找／取代")
+        header, header_layout = make_column_header("尋找／取代")
         self.regex_button = IconButton("regex", "正則表達式（開啟後按 Enter 或「搜尋」才執行）")
         self.regex_button.setCheckable(True)
         self.regex_button.toggled.connect(self._on_regex_toggled)
@@ -261,6 +261,8 @@ class FindBar(QWidget):
         self.hint_label.setWordWrap(True)
         self.hint_label.hide()
         root.addWidget(self.hint_label)
+        self.foot, _foot_layout = make_column_foot()
+        outer.addWidget(self.foot)
 
         self._get_text = lambda: ""
         self._on_select = lambda start, end: None
@@ -305,6 +307,10 @@ class FindBar(QWidget):
             self._on_message = on_message
         if get_cursor is not None:
             self._get_cursor = get_cursor
+
+    def focus_target(self) -> QLineEdit:
+        """打開清單、按 F6 時焦點放哪裡。"""
+        return self.find_input
 
     def focus_input(self):
         self.find_input.setFocus()

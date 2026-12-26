@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 _TEMP_DIR = Path(tempfile.gettempdir()) / "txt_tool_qt_icons"
@@ -131,36 +131,10 @@ def make_icon(name: str, color: str, size: int = 20, gap: int = 0) -> QIcon:
     cached = _cache.get(key)
     if cached is not None:
         return cached
-    icon = QIcon(_render_pixmap(name, color, size, scale, gap))
-    _cache[key] = icon
-    return icon
-
-
-def make_swatch_icon(left: str, right: str, size: int = 16) -> QIcon:
-    """主題選單用的雙色圓點：左半是桌面色、右半是主色，外面一圈淡灰框
-    （深色、淺色底上都看得到）。"""
-    scale = _device_scale()
-    key = ("swatch", f"{left}/{right}", size, scale)
-    cached = _cache.get(key)
-    if cached is not None:
-        return cached
-    pixels = max(1, round(size * scale))
-    pixmap = QPixmap(QSize(pixels, pixels))
-    pixmap.setDevicePixelRatio(scale)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    rect = QRectF(1, 1, size - 2, size - 2)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(left))
-    painter.drawPie(rect, 90 * 16, 180 * 16)
-    painter.setBrush(QColor(right))
-    painter.drawPie(rect, -90 * 16, 180 * 16)
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.setPen(QPen(QColor(128, 128, 128, 160), 1))
-    painter.drawEllipse(rect)
-    painter.end()
+    pixmap = _render_pixmap(name, color, size, scale, gap)
     icon = QIcon(pixmap)
+    # 停用的顏色由呼叫端給（faint）；不給的話 Qt 會自己調成灰色，深色主題反而變亮，看起來像能按
+    icon.addPixmap(pixmap, QIcon.Mode.Disabled)
     _cache[key] = icon
     return icon
 

@@ -8,11 +8,10 @@ import re
 import sys
 
 from PySide6.QtCore import QEvent, QObject, QRegularExpression, QTimer, Signal
-from PySide6.QtWidgets import QSplitter, QWidget
 
 from core.chapter_parse import CN_NUM_FLOAT_PATTERN, compact_toc_label
 
-from .theme import BODY_PX, CTL_XS, S8
+from .theme import BODY_PX
 
 MAX_HISTORY_STEPS = 30
 # 復原歷史每步都保存一份完整正文，必須設上限才不會把記憶體吃光。
@@ -22,7 +21,6 @@ MIN_HISTORY_STEPS = 3
 # 輸入時多久沒有新的按鍵才視為一次「停頓」、存成一個復原步驟；
 # 不是每個按鍵都存一份，那樣復原歷史會被打字過程灌爆。
 TYPING_CHECKPOINT_DELAY_MS = 450
-SIDE_RAIL_GAP = S8                 # 左側圖示列跟卡片之間的距離（功能卡片開著時是 0：合成一組）
 AUTO_TOC_REFRESH_SECONDS = 0.15   # 重建目錄在這之內的書，打字停下來就自動更新目錄
 
 DEFAULT_STRUCTURE_MODE = "自動判斷"
@@ -34,6 +32,9 @@ NOT_OPENABLE_MESSAGE = "請拖曳 TXT、Word（.docx）、EPUB 或 PDF 檔案。
 WORD_ENCODING = "docx"        # detected_encoding 的值：Word 檔沒有文字編碼
 EPUB_ENCODING = "epub"        # EPUB 也一樣（裡面的 XHTML 自己宣告編碼）
 PDF_ENCODING = "pdf"          # PDF 也是（字是照字型對照表取出來的）
+# 讀取編碼的選單：名稱 → Python 的編碼名稱；「自動」是重新偵測
+ENCODING_CODECS = {"UTF-8": "utf-8", "UTF-16": "utf-16", "Big5": "big5", "GB18030": "gb18030"}
+ENCODING_CHOICES = ["自動", *ENCODING_CODECS]
 _PACKAGED_ENCODINGS = {".docx": WORD_ENCODING, ".epub": EPUB_ENCODING, ".pdf": PDF_ENCODING}
 
 
@@ -61,49 +62,10 @@ MARKER_GUIDE = [
     ("[::T]", "手動設為特殊標題（序章、後記這類沒有編號的標題）"),
 ]
 
-MIN_WINDOW_WIDTH = 680
-TOC_DEFAULT_WIDTH = 280             # 目錄卡片的寬度（使用者拖過就照拖的）；視窗變寬時多出來的都給本文
-MIN_WINDOW_HEIGHT = 420       # 書籍資料收起時；展開時再加上它的高度（_update_minimum_height）
-# 章節管理的預覽開關：狀態列說明的結尾
+# 章節管理的預覽開關：狀態文字的結尾
 _PREVIEW_NOTE = "（預覽：一鍵排版時一起寫進本文，也可以先在目錄上方按「套用到本文」）"
 
 
-class CardSplitter(QSplitter):
-    """主視窗三張卡片的分隔。resized：自己的大小排好之後才發出——視窗的 resizeEvent 那一刻
-    這裡還是舊的寬度，拿來算目錄寬度會算錯（啟動時就設好視窗大小，目錄會偏窄）。"""
-    resized = Signal()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.resized.emit()
-
-
-class _LayoutWatcher(QObject):
-    """盯著幾個元件的 LayoutRequest（內容的大小變了），合併成一次呼叫 callback。"""
-
-    def __init__(self, callback, parent):
-        super().__init__(parent)
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.setInterval(0)
-        self._timer.timeout.connect(callback)
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.LayoutRequest:
-            self._timer.start()
-        return False
-
-
-def _settle(widget):
-    """量最小寬度之前先套好樣式、排好版面：還沒顯示過的卡片（例如開檔時自動打開上次的功能卡片）
-    沒套樣式表的字型與內距，量出來會比實際需要的窄，卡片就被壓到切掉。"""
-    widget.ensurePolished()
-    for child in widget.findChildren(QWidget):
-        child.ensurePolished()
-    layout = widget.layout()
-    if layout is not None:
-        layout.invalidate()
-        layout.activate()
 # 視窗預設大小的上限；實際大小還會被螢幕可用區域夾住（見 _fit_to_screen）。
 DEFAULT_WINDOW_SIZE = (1360, 860)
 WARM_START_DELAY_MS = 500
@@ -111,11 +73,6 @@ WARM_CHUNK_LINES = 600
 # Lines still to warm that are simply warmed on the spot when a scan window opens (about 0.3 s)
 WARM_NOW_LINES = 20000
 WARM_WAITING_SLICE = 0.04
-# 工具列縮成「只有圖示」的門檻。兩個數字不一樣是為了留遲滯：在邊界附近
-# 拖動視窗時才不會一直來回切換。
-COMPACT_TOOLBAR_WIDTH = 880
-FULL_TOOLBAR_WIDTH = 940
-COMPACT_ARROW_WIDTH = CTL_XS     # 只顯示圖示時，開啟檔案、匯出 TXT 旁邊的箭頭寬度
 _NUMBER_WITHOUT_UNIT = re.compile(r"^第\s*(" + CN_NUM_FLOAT_PATTERN + r")[\s　]+\S")
 PENDING_LINE_MAP_LIMIT = 32     # 行號位移累積幾次就折成一張表（見 _push_line_map）
 MERGE_WARN_BYTES = 30_000_000   # 合併的檔合計超過這麼大先問（合成一份後排版、檢查都很慢）

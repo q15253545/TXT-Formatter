@@ -10,7 +10,7 @@
      還原原文，不做簡轉繁。
   2. 之後才打開的對話框、右鍵選單：AppWidgetPolisher 在視窗顯示時呼叫
      retranslate()，建立它們的程式碼完全不用管語言。
-  3. 程式執行中才改的文字（狀態列、計數標籤…）：用 T() 或 set_text()。
+  3. 程式執行中才改的文字（狀態文字、計數標籤…）：用 T() 或 set_text()。
 
 書的內容（本文、目錄、檔名、搜尋結果）不是介面文字，不轉換——這些元件
 用 skip() 標記，走訪時整棵子樹跳過。
@@ -58,7 +58,7 @@ def T(text: str) -> str:
     if converted is None:
         converter = get_opencc_converter("t2s")
         converted = converter.convert(text) if converter is not None else text
-        if len(_cache) > 4000:   # 狀態列訊息帶著數字、章名，種類沒有上限
+        if len(_cache) > 4000:   # 狀態文字帶著數字、章名，種類沒有上限
             _cache.clear()
         _cache[text] = converted
     return converted

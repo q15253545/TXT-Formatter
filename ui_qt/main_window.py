@@ -1,5 +1,5 @@
-"""PySide6 主視窗：畫面、開檔／存檔、目錄樹、排版、搜尋取代、復原重做。工具視窗、右鍵操作、介面狀態
-在 window_tools／window_toc_edit／window_state（mixin）。
+"""PySide6 主視窗：開檔／存檔、目錄樹、排版、搜尋取代、復原重做。畫面的組成與寬窄切換在 window_layout，
+工具視窗、右鍵操作、介面狀態在 window_tools／window_toc_edit／window_state（都是 mixin）。
 
 章節辨識與排版邏輯完全交給 core.structure_builder，這裡只負責畫面與把使用者
 的操作轉成呼叫 core 純函式的參數。
@@ -21,13 +21,11 @@ from collections import Counter
 
 from PySide6.QtCore import QBuffer, QIODevice, QProcess, QRect, QTimer, Qt, QUrl
 from PySide6.QtGui import (
-    QAction, QColor, QDesktopServices, QFont, QImage, QKeySequence, QPainter, QShortcut, QTextBlockFormat,
-    QTextCharFormat,
-    QTextCursor, QTextFormat,
+    QColor, QDesktopServices, QFont, QImage, QPainter, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat,
 )
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-    QProgressDialog, QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QApplication, QDialog, QFileDialog, QMainWindow, QMessageBox, QProgressDialog, QTextEdit, QTreeWidget,
+    QTreeWidgetItem,
 )
 
 from core.cn_numerals import chinese_to_arabic
@@ -70,37 +68,28 @@ from core.title_markers import strip_export_markers, strip_persistent_title_mark
 from . import app_log, dialogs, i18n, icons, toc_ops
 from .app_log import action, log, native_dialog, timed
 from .help_dialog import HelpDialog
-from .content_panel import ContentPanel
-from .chapter_panel import ChapterPanel
 from .chapter_order_dialog import ChapterOrderDialog
 from .merge_files_dialog import MergeFilesDialog
-from .find_bar import FindBar
 from .filename_dialog import FilenameDialog
-from .metadata_bar import ENCODING_CODECS, MetadataBar
 from . import old_files_dialog
 from .old_files_dialog import OldFilesDialog
-from .options_panel import OptionsPanel, describe_options
-from .review_bar import ReviewBar
+from .options_panel import describe_options
 from .text_positions import PositionMap
 from .theme import (
-    BAR, BODY_FONTS, CTL, DEFAULT_THEME, IMAGE_PX, LINE, S4, S8, S12, S16, STYLESHEET_IMAGES, THEMES, TITLE_SCALE,
-    build_stylesheet, font_css, set_active_tokens, theme_tokens,
+    BODY_FONTS, DEFAULT_THEME, IMAGE_PX, STYLESHEET_IMAGES, THEMES, TITLE_SCALE, build_stylesheet, font_css,
+    set_active_tokens, theme_tokens,
 )
-from .widgets import (
-    AppWidgetPolisher, Card, ClickableLabel, DropOverlay, Editor, IconButton, IconTextButton, LanguageToggle,
-    ElidedLabel, NoticeBar, ScrollEndButtons, SideRail, ThemeButton, TocDelegate, TocTree, VDivider,
-    dropped_paths, make_card_header, refresh_theme,
-)
-from . import __version__
+from .widgets import AppWidgetPolisher, TocDelegate, TocTree, dropped_paths, refresh_theme
 from .window_common import (
-    DEFAULT_STRUCTURE_MODE, EDITOR_BASE_FONT_PX, EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, MARKER_GUIDE,
-    MARK_SCAN_DELAY_MS, MAX_HIGHLIGHT_SPANS, MAX_HISTORY_CHARS, MAX_HISTORY_STEPS, MIN_HISTORY_STEPS,
-    CardSplitter, MERGE_WARN_BYTES, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, OPEN_FILE_FILTER, PENDING_LINE_MAP_LIMIT, TYPING_CHECKPOINT_DELAY_MS, AUTO_TOC_REFRESH_SECONDS, SIDE_RAIL_GAP, TOC_DEFAULT_WIDTH, WARM_CHUNK_LINES, WARM_NOW_LINES,
-    WARM_START_DELAY_MS, WARM_WAITING_SLICE, _LayoutWatcher, _MARKER_REGEX, _MarkScanSignals, _TocBuildSignals,
-    _NUMBER_WITHOUT_UNIT, _ToolDialogWatcher, _chapter_line_mapper, _diff_line_mapper, _format_line_mapper,
-    EPUB_ENCODING, NOT_OPENABLE_MESSAGE, PDF_ENCODING, WORD_ENCODING, _line_opcodes, _settle, _tree_depth, openable,
-    packaged_encoding, short_toc_label,
+    AUTO_TOC_REFRESH_SECONDS, DEFAULT_STRUCTURE_MODE, EDITOR_BASE_FONT_PX, EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN,
+    ENCODING_CODECS, EPUB_ENCODING, MARKER_GUIDE, MARK_SCAN_DELAY_MS, MAX_HIGHLIGHT_SPANS, MAX_HISTORY_CHARS,
+    MAX_HISTORY_STEPS, MERGE_WARN_BYTES, MIN_HISTORY_STEPS, NOT_OPENABLE_MESSAGE, OPEN_FILE_FILTER, PDF_ENCODING,
+    PENDING_LINE_MAP_LIMIT, TYPING_CHECKPOINT_DELAY_MS, WARM_CHUNK_LINES, WARM_NOW_LINES, WARM_START_DELAY_MS,
+    WARM_WAITING_SLICE, WORD_ENCODING, _MARKER_REGEX, _MarkScanSignals, _NUMBER_WITHOUT_UNIT, _TocBuildSignals,
+    _ToolDialogWatcher, _chapter_line_mapper, _diff_line_mapper, _format_line_mapper, _line_opcodes, _tree_depth,
+    openable, packaged_encoding, short_toc_label,
 )
+from .window_layout import WindowLayoutMixin
 from .window_state import WindowStateMixin
 from .window_tools import ToolWindowsMixin
 from .window_toc_edit import TocEditMixin
@@ -114,7 +103,7 @@ def _file_size(path: str) -> int:
         return 0
 
 
-class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
+class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     @property
     def tokens(self):
         """目前主題的配色。"""
@@ -127,7 +116,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.setWindowIcon(icons.make_app_icon())
         # 視窗大小依螢幕決定，不寫死：直立螢幕在 200% 縮放下，
         # 程式看到的可用寬度只有 720，硬塞 1360 會有一半在畫面外。
-        self._toolbar_compact = False
         self._restore_window_geometry()
 
         self.input_file = ""
@@ -147,8 +135,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.disabled_words = frozenset()           # 「辨識章節」關掉的章節單位、特殊標題
         self._cut_tail_read = False                 # 這次讀檔去掉了結尾不成字的位元組
         self.special_levels = {}                    # 「辨識章節」改成卷或章的特殊標題（只記跟預設不同的）
-        self._side_width = 0                        # 功能卡片最後的寬度：關掉再打開時照這個寬度
-        self._toc_width = 0                         # 使用者拖過的目錄寬度；0 是沒拖過，用預設寬度
         self.max_title_length = MAX_TITLE_LENGTH    # 「辨識格式 → 標題長度」
         self.filename_ongoing = DEFAULT_ONGOING_TEMPLATE     # 匯出檔名格式（連載中／未指定）
         self.filename_completed = DEFAULT_COMPLETED_TEMPLATE  # 匯出檔名格式（已完結）
@@ -180,9 +166,13 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.toc_compact_mode = False
         self.toc_full_labels: dict = {}
         self.toc_compact_labels: dict = {}
-        self._breadcrumb_rows: list = []
-        self._breadcrumb_items: list = []
-        self._breadcrumb_current = None
+        self._place_rows: list = []         # 目錄每一項的顯示行號（排好序）、那一行的項目、游標現在在哪一項
+        self._place_items: list = []
+        self._place_current = None
+        self._chapter_numbers: dict = {}    # 章的項目 → 全書第幾章（本文上緣的「第幾／共幾章」）
+        self._toc_serial = 0                # 目錄每重建一次加一；照目錄算的東西（檔名的缺章…）憑它快取
+        self._name_parts_cache = (None, ("", 0, 0))
+        self._missing_cache = (None, [])
         # 上次畫目錄之後，正文行號經過的每一次位移（換算函式，依序套用）；
         # 重畫目錄時用來把原本選取的章節對到新位置。
         self._pending_line_maps: list = []
@@ -206,9 +196,9 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.theme_name = DEFAULT_THEME
         self._editor_zoom = 100
         # 標題加粗／隱藏標記只改字元格式，Qt 一樣會發 textChanged；這段期間
-        # 不能當成「使用者在打字」，否則「上一步」按鈕會亮起來。
+        # 不能當成「使用者在打字」，否則「復原」按鈕會亮起來。
         self._applying_formats = False
-        # 章節標記平常藏起來，按本文卡片上的切換鈕才顯示（只影響顯示）。
+        # 章節標記平常藏起來，在本文上緣的「顯示」打開才顯示（只影響顯示）。
         self._show_title_markers = False
         # 匯出時要不要移除標記：只看章節標記說明裡的勾選，跟「顯示章節標記」無關。
         self._strip_markers_on_export = True
@@ -231,7 +221,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         # 位置就不能再拿去改文字。
         self._text_version = 0
         # 字色標示：掃描到的候選、照信心篩選後要上色的行（跟哪一版本文對應）、延遲重掃的計時器、背景掃描；
-        # 內容檢查卡片的快速處理目前停在哪一筆、刪掉一筆之後重掃完要不要自動跳到下一筆
+        # 逐筆檢查目前停在哪一筆、刪掉一筆之後重掃完要不要自動跳到下一筆
         self._mark_candidates = {"ad": [], "note": []}
         self._mark_rows = {"ad": set(), "note": set()}
         self._mark_rows_version = None
@@ -273,7 +263,8 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         # 正文改過、還沒匯出：換檔案或關視窗前要先問過使用者。
         # 旗標只代表「可能改過」，真正要問之前會再跟已存檔的內容比對一次，
         # 使用者把所有修改都復原掉時就不該再問。
-        self._document_dirty = False
+        self._dirty = False
+        self._exported_version = None       # 最近一次匯出時的本文版本（任何一種匯出）
         self._saved_text_hash = None
         # 有一份文件在整理：開了檔、合併了檔，或在空白的本文區打字、貼上（未命名的新文件）
         self._document_open = False
@@ -288,11 +279,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._pending_side_panel = None
 
         self._build_ui()
-        # 右下角顯示版本（只在發布到 GitHub 時進版，見 ui_qt/__init__.py）。
-        self.version_label = QLabel(f"v{__version__}")
-        self.version_label.setObjectName("versionLabel")
-        i18n.skip(self.version_label)
-        self.statusBar().addPermanentWidget(self.version_label)
         self._apply_theme()
         self._set_document_actions_enabled(False)
         self.setAcceptDrops(True)
@@ -301,441 +287,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._settings_notice = settings_problem()
         if self._settings_notice:
             self._show_status(self._settings_notice)
-
-    # ------------------------------------------------------------------
-    # UI 建構
-    # ------------------------------------------------------------------
-
-    def _build_ui(self):
-        central = QWidget()
-        central.setObjectName("centralWidget")
-        root = QVBoxLayout(central)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-
-        root.addWidget(self._build_header())
-
-        self.metadata_bar = MetadataBar()
-        self.metadata_bar.structure_changed.connect(self._on_structure_changed)
-        self.metadata_bar.encoding_changed.connect(self._on_encoding_changed)
-        self.metadata_bar.close_file_button.clicked.connect(self.clear_all)
-        root.addWidget(self.metadata_bar)
-
-        splitter = CardSplitter(Qt.Orientation.Horizontal)
-        self.splitter = splitter
-        splitter.setChildrenCollapsible(False)
-        # 卡片之間留一小段距離就好：太寬會把畫面切得零碎，完全貼齊又分不出
-        # 是三張不同的卡片。
-        splitter.setHandleWidth(S8)
-
-        # 左側常駐一張卡片，裡面疊放幾個功能面板，一次只顯示一個，由最左邊的
-        # 圖示列開關；預設全部收起，不需要的設定不用一直佔畫面。
-        self.side_card = Card()
-        side_layout = QVBoxLayout(self.side_card)
-        side_layout.setContentsMargins(0, 0, 0, 0)
-        self.options_panel = OptionsPanel(self.format_options)
-        self.options_panel.option_toggled.connect(self._on_format_option_toggled)
-        self.options_panel.choice_changed.connect(self._on_format_choice_changed)
-        self.options_panel.changed.connect(self._save_one_click_settings)
-        side_layout.addWidget(self.options_panel)
-        self.options_panel.hide()
-
-        # 內容檢查：掃描非正文內容、逐筆檢查、標點校對、繁簡轉換、顯示內文空格
-        self.content_panel = ContentPanel()
-        self.content_panel.ad_scan_requested.connect(self.open_ad_scan_dialog)
-        self.content_panel.review_requested.connect(self.start_review)
-        self.content_panel.quote_check_requested.connect(self.open_quote_check_dialog)
-        self.content_panel.script_convert_requested.connect(self.open_script_convert_dialog)
-        self.content_panel.show_whitespace_toggle.toggled.connect(self._on_whitespace_toggled)
-        self.content_panel.show_whitespace_toggle.clicked.connect(
-            lambda on: self._show_status("顯示內文空格：半形 ·、全形 □、Tab →，行尾多餘的空白標紅"
-                                         if on else "不顯示內文空格"))
-        side_layout.addWidget(self.content_panel)
-        self.content_panel.hide()
-
-        self.chapter_panel = ChapterPanel()
-        self.chapter_panel.recognition_requested.connect(self.open_recognition_dialog)
-        self.chapter_panel.check_missing_requested.connect(self.check_missing_chapters)
-        self.chapter_panel.missing_mode_changed.connect(self._refresh_missing_report)
-        self.chapter_panel.merge_titles_toggled.connect(self._on_merge_titles_toggled)
-        self.chapter_panel.infer_volumes_toggled.connect(self._on_infer_volumes_toggled)
-        self.chapter_panel.report_link_activated.connect(self._on_missing_report_link)
-        self.chapter_panel.report_closed.connect(self._on_missing_report_closed)
-        side_layout.addWidget(self.chapter_panel)
-        self.chapter_panel.hide()
-
-        # 尋找／取代也放進同一張卡片：本文不再被壓縮，搜尋結果也有完整高度。
-        self.find_bar = FindBar()
-        self.find_bar.bind(
-            get_text=lambda: self.editor.toPlainText(),
-            on_select=self._find_on_select,
-            on_replace_one=self._find_on_replace_one,
-            on_replace_all_text=self._find_on_replace_all_text,
-            on_matches_changed=self._find_on_matches_changed,
-            get_version=self._text_version_now,
-            on_message=self._show_status,
-            get_cursor=self._find_cursor,
-        )
-        side_layout.addWidget(self.find_bar)
-        self.find_bar.hide()
-
-        # 不寫死最小寬度：讓卡片最窄就是「剛好裝得下面板內容」，寫死的數字
-        # 一旦比內容窄，拉到最小時下拉框、按鈕就會超出卡片。No maximum either: once the TOC card is at its
-        # minimum, QSplitter keeps pushing and the text card gives up the width.
-        self.side_card.hide()
-        splitter.addWidget(self.side_card)
-
-        self.tree_card = Card()
-        tree_layout = QVBoxLayout(self.tree_card)
-        tree_layout.setContentsMargins(0, 0, 0, 0)
-        tree_layout.setSpacing(0)
-
-        self.tree = TocTree()
-        self.tree.setHeaderHidden(True)
-        self.tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
-        self.tree.itemClicked.connect(self._on_tree_item_clicked)
-        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.tree.customContextMenuRequested.connect(self._show_toc_context_menu)
-        i18n.skip(self.tree)   # 目錄是書的內容，不跟著介面切換繁簡
-        self.tree.setItemDelegate(TocDelegate(self.tree))
-        self.tree.setUniformRowHeights(True)     # 每一列一樣高：大目錄不用逐列量
-
-        tree_header, tree_header_layout = make_card_header("目錄")
-        button = IconButton("refresh-cw", "重新掃描目錄（F5）")
-        button.clicked.connect(self.rescan_toc)
-        tree_header_layout.addWidget(button)
-        # 全部展開、全部摺疊是互斥的兩件事，一顆按鈕照目前的狀態做另一件（圖示、提示跟著換）
-        self.toc_fold_button = IconButton("unfold-vertical", "全部展開")
-        self.toc_fold_button.clicked.connect(self._toggle_toc_folding)
-        tree_header_layout.addWidget(self.toc_fold_button)
-        # 重建目錄時每個卷展開都會送一次訊號：併成一次再重算按鈕
-        self._toc_fold_timer = QTimer(self)
-        self._toc_fold_timer.setSingleShot(True)
-        self._toc_fold_timer.setInterval(0)
-        self._toc_fold_timer.timeout.connect(self._update_toc_fold_button)
-        self.tree.itemExpanded.connect(lambda item: self._on_toc_folded(item, True))
-        self.tree.itemCollapsed.connect(lambda item: self._on_toc_folded(item, False))
-        self.tree.currentItemChanged.connect(self._reveal_folded_part)
-        # 目錄只顯示章號：開關型圖示，開著時底色加深
-        self.toc_compact_button = IconButton("hash", "只顯示章號")
-        self.toc_compact_button.setCheckable(True)
-        self.toc_compact_button.clicked.connect(self._on_toc_compact_clicked)
-        tree_header_layout.addWidget(self.toc_compact_button)
-        tree_layout.addWidget(tree_header)
-
-        tree_body = QVBoxLayout()
-        tree_body.setContentsMargins(S4, S8, S4, S8)
-        tree_body.setSpacing(S8)            # 提示列之間、提示列跟目錄之間留一點距離
-        # 目錄上方的提示列（widgets.NoticeBar），由上到下：
-        # 預覽中——章節管理的預覽開關開著：套用到本文、取消預覽都在這裡，跟預覽的目錄在一起；
-        self.preview_bar = NoticeBar()
-        self.preview_apply_button = self.preview_bar.add_button("套用到本文")
-        self.preview_apply_button.clicked.connect(self.apply_toc_preview)
-        self.preview_bar.add_button("取消預覽").clicked.connect(self.cancel_toc_preview)
-        # 目錄是空的、本文卻有很多同一種常用寫法（1 標題、#1…）：提示一鍵加成辨識章節的組合；
-        self.toc_hint = NoticeBar(closable=True)
-        self.toc_hint_label = self.toc_hint.label
-        self.toc_hint_button = self.toc_hint.add_button("加入辨識章節")
-        self.toc_hint_button.clicked.connect(self._accept_toc_hint)
-        self.toc_hint.dismissed.connect(lambda: self._dismiss_toc_notice(self._toc_hint_notice))
-        # 有章放錯位置（章號跟前後接不上、搬到別處就連續）：一鍵依章號重排。
-        # 後兩種可以按 ✕ 略過，這本書之後不再提示（同樣的內容才不提示，換了別的問題照樣提示）。
-        self.order_hint = NoticeBar(closable=True)
-        self.order_hint.add_button("依章號重排").clicked.connect(self.reorder_misplaced_chapters)
-        self.order_hint.dismissed.connect(lambda: self._dismiss_toc_notice(self._order_hint_notice))
-        # 這個檔讀出來有問題（有字解不開、看起來像亂碼）：存檔會掉字，不能只寫在狀態列。排在最上面
-        self.file_notice = NoticeBar(closable=True)
-        self.file_notice.dismissed.connect(lambda: self._dismiss_toc_notice(self._file_notice_key))
-        self._file_notice_key = None
-        self._toc_hint_notice = self._order_hint_notice = None
-        self._toc_hint_template = None
-        self._toc_hint_format = None
-        self._toc_hint_key = self._toc_hint_result = None
-        self._toc_hint_timer = QTimer(self)
-        self._toc_hint_timer.setSingleShot(True)
-        self._toc_hint_timer.setInterval(0)
-        self._toc_hint_timer.timeout.connect(self._update_toc_hint)
-        for bar in (self.file_notice, self.preview_bar, self.toc_hint, self.order_hint):
-            tree_body.addWidget(bar)
-        tree_body.addWidget(self.tree)
-        # 目錄右下角：到最前面／到最後面，本文的游標一起到開頭／最後一個字
-        self.toc_ends = ScrollEndButtons(self.tree)
-        self.toc_ends.top_clicked.connect(lambda: self._jump_to_document_end(False))
-        self.toc_ends.bottom_clicked.connect(lambda: self._jump_to_document_end(True))
-        tree_layout.addLayout(tree_body, 1)
-        splitter.addWidget(self.tree_card)
-
-        self.editor_card = Card()
-        self.editor_card.setProperty("face", "paper")
-        editor_layout = QVBoxLayout(self.editor_card)
-        editor_layout.setContentsMargins(0, 0, 0, 0)
-        editor_layout.setSpacing(0)
-
-        # 麵包屑自己吃掉剩下的寬度（stretch=1），所以標題列不另外放彈簧：
-        # 兩個都放的話會平分，麵包屑只剩一半寬度可用。章節名稱靠最右邊。
-        editor_header, editor_header_layout = make_card_header("本文", with_stretch=False)
-        self.breadcrumb_label = ElidedLabel("")
-        self.breadcrumb_label.setObjectName("fileLabel")
-        self.breadcrumb_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        i18n.skip(self.breadcrumb_label)
-        # 點麵包屑：目錄選到這一章並捲過去（本文不動，還在看的地方）
-        self.breadcrumb_label.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.breadcrumb_label.clicked.connect(self._reveal_current_chapter)
-        editor_header_layout.addWidget(self.breadcrumb_label, 1)
-        editor_header_layout.addSpacing(S8)
-        editor_layout.addWidget(editor_header)
-        # 逐筆檢查列：開始逐筆檢查時出現在本文正上方，要看的內容就在旁邊（不用回左邊的卡片）
-        self.review_bar = ReviewBar()
-        self.review_bar.previous_requested.connect(lambda: self.goto_mark(False))
-        self.review_bar.next_requested.connect(lambda: self.goto_mark(True))
-        self.review_bar.delete_requested.connect(self.delete_current_mark)
-        self.review_bar.close_requested.connect(self.stop_review)
-        self.review_bar.types_changed.connect(self._on_review_types_changed)
-        self.review_bar.confidence_changed.connect(self._on_mark_confidence_changed)
-        editor_layout.addWidget(self.review_bar)
-        # 章節標記平常藏起來（1px 透明字），但它們是真的寫在檔案裡的：顯示與否在「章節管理」卡片，
-        # 匯出時要不要拿掉在匯出設定；說明按鈕在檔名列。
-        self.marker_button = self.chapter_panel.show_markers_toggle
-        self.marker_button.toggled.connect(self._on_markers_toggled)
-        self.marker_help_button = self.metadata_bar.help_button
-        self.marker_help_button.clicked.connect(self._show_marker_help)
-
-        self.editor = Editor()
-        self.editor.setObjectName("bodyText")
-        self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-        self.editor.setPlaceholderText("開啟或把 TXT 檔案拖曳到這裡，也可以直接貼上文字（Ctrl+O）")
-        self.editor.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.editor.customContextMenuRequested.connect(self._show_editor_context_menu)
-        self.editor.undo_requested.connect(self._undo)
-        self.editor.redo_requested.connect(self._redo)
-        self.editor.zoom_requested.connect(self._on_editor_zoom)
-        self.editor.file_dropped.connect(self._open_dropped_file)
-        self.editor.textChanged.connect(self._on_editor_text_changed)
-        editor_layout.addWidget(self.editor, 1)
-
-        # 游標位置與編碼放在本文卡片自己的底部列，而不是視窗最下面的狀態列：
-        # 它們講的是「這份本文」的狀態，貼著本文看比較直覺，也讓狀態列專心
-        # 顯示操作結果訊息。
-        editor_footer = QWidget()
-        editor_footer.setObjectName("cardFooter")
-        footer_layout = QHBoxLayout(editor_footer)
-        editor_footer.setFixedHeight(BAR)
-        footer_layout.setContentsMargins(S16, 0, S8, 0)
-        self.cursor_position_label = QLabel("第 1 行 · 第 1 欄")
-        self.cursor_position_label.setObjectName("footerLabel")
-        # 每次移動游標都會重寫；切換繁簡時由 _update_cursor_position_label 自己重畫。
-        i18n.skip(self.cursor_position_label)
-        footer_layout.addWidget(self.cursor_position_label)
-        footer_layout.addSpacing(S12)
-        # 選取文字時顯示幾個字（檢查廣告長度、抓一段的字數）；沒選取就不顯示
-        self.selection_label = QLabel("")
-        self.selection_label.setObjectName("footerLabel")
-        i18n.skip(self.selection_label)
-        self.selection_label.hide()
-        footer_layout.addWidget(self.selection_label)
-        footer_layout.addStretch(1)
-        # 編碼·換行｜－ 縮放 ＋：沒開檔時編碼跟分隔線都不顯示，不會留下孤零零的符號
-        self.encoding_footer_label = QLabel("")
-        self.encoding_footer_label.setObjectName("footerLabel")
-        self.encoding_footer_label.hide()
-        footer_layout.addWidget(self.encoding_footer_label)
-        footer_layout.addSpacing(S8)
-        self.footer_divider = VDivider()
-        self.footer_divider.setFixedHeight(S16)
-        self.footer_divider.hide()
-        footer_layout.addWidget(self.footer_divider)
-        footer_layout.addSpacing(S8)
-        self.zoom_out_button = IconButton("minus", "縮小（Ctrl＋滾輪）", ctl="sm")
-        self.zoom_out_button.clicked.connect(lambda: self._on_editor_zoom(-1))
-        footer_layout.addWidget(self.zoom_out_button)
-        self.zoom_label = ClickableLabel("100%")
-        self.zoom_label.setObjectName("footerLabel")
-        # 點得下去的百分比要說明點了會怎樣（使用者要求；其他純顯示的小標籤照舊不放提示）
-        self.zoom_label.setToolTip("點一下回到 100%")
-        self.zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.zoom_label.setMinimumWidth(self.zoom_label.fontMetrics().horizontalAdvance("300%") + S12)
-        self.zoom_label.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.zoom_label.clicked.connect(lambda: self._on_editor_zoom(0))
-        self.zoom_label.double_clicked.connect(lambda: self._on_editor_zoom(0))
-        footer_layout.addWidget(self.zoom_label)
-        self.zoom_in_button = IconButton("plus", "放大（Ctrl＋滾輪）", ctl="sm")
-        self.zoom_in_button.clicked.connect(lambda: self._on_editor_zoom(1))
-        footer_layout.addWidget(self.zoom_in_button)
-        editor_layout.addWidget(editor_footer)
-        splitter.addWidget(self.editor_card)
-        # 卡片內容變寬（本文底部的編碼文字在開檔後才填上、換主題換字型…）就重算視窗最小寬度：
-        # 只在開關卡片那一刻算，開檔時自動打開上次的功能卡片會量到還沒填字的本文卡片而偏窄。
-        self._card_watcher = _LayoutWatcher(self._update_minimum_width, self)
-        for card in (self.side_card, self.tree_card, self.editor_card):
-            card.installEventFilter(self._card_watcher)
-
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 0)
-        splitter.setStretchFactor(2, 1)
-        splitter.splitterMoved.connect(self._on_card_dragged)
-        splitter.resized.connect(self._fit_toc_width)
-
-        splitter_wrap = QWidget()
-        splitter_wrap_layout = QHBoxLayout(splitter_wrap)
-        splitter_wrap_layout.setContentsMargins(S12, S8, S12, S12)
-        splitter_wrap_layout.setSpacing(SIDE_RAIL_GAP)
-        # 最左邊的圖示列：一格一張功能卡片，貼在卡片旁邊（名稱一直顯示，不靠滑鼠提示）
-        self.side_rail = SideRail([
-            ("options", "sliders-horizontal", "排版"),
-            ("chapter", "list-tree", "章節"),
-            ("content", "file-check", "內容"),
-            ("find", "text-search", "尋找"),
-        ])
-        self.side_rail.toggled.connect(self._on_side_rail_toggled)
-        splitter_wrap_layout.addWidget(self.side_rail)
-        splitter_wrap_layout.addWidget(splitter)
-        root.addWidget(splitter_wrap, 1)
-
-        self.setCentralWidget(central)
-        # 已經開著檔案時拖檔案進來：蓋一層放置區，放在哪一區就做哪一件
-        self.drop_overlay = DropOverlay([
-            ("open", "開啟新檔", "換成這個檔案"),
-            ("update", "接續更新章節", "跟本文比對，只加入本文沒有的章節"),
-        ], central)
-        self.drop_overlay.dropped.connect(self._on_overlay_dropped)
-        # 還沒開檔時只有一區：拖進來一樣看得到放置區，知道放下去會做什麼
-        self.empty_drop_overlay = DropOverlay([
-            ("open", "開啟檔案", "放一個檔直接開啟；一次放好幾個檔會合併成一份（每章一個檔時）"),
-        ], central)
-        self.empty_drop_overlay.dropped.connect(self._on_overlay_dropped)
-        self.editor.file_drag_entered.connect(self._show_drop_overlay)
-        # 工具列縮成只有圖示時，版面本身的最小寬度是 677；設成 680 剛好塞得進
-        # 直立螢幕（200% 縮放下只有 720）。開著功能卡片時卡片要更寬，見 _update_minimum_width。
-        self.setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
-        self.metadata_bar.details_height_changed.connect(self._update_minimum_height)
-        self._show_status("準備就緒")
-        self.editor.cursorPositionChanged.connect(self._update_cursor_position_label)
-        self.editor.selectionChanged.connect(self._update_selection_label)
-
-        QShortcut(QKeySequence("Ctrl+F"), self, activated=self.toggle_find_bar)
-        QShortcut(QKeySequence("Ctrl+H"), self, activated=self.open_replace)
-        QShortcut(QKeySequence("F5"), self, activated=self.rescan_toc)
-        # 視窗層級的快捷鍵：焦點在目錄樹（剛做完右鍵選單操作）時按 Ctrl+Z 也要
-        # 能復原。焦點在本文時，本文編輯器會自己攔下這兩組按鍵（見
-        # widgets.Editor），不會重複觸發。
-        QShortcut(QKeySequence("Ctrl+Z"), self, activated=self._undo)
-        QShortcut(QKeySequence("Ctrl+Y"), self, activated=self._redo)
-        QShortcut(QKeySequence("Ctrl+Shift+Z"), self, activated=self._redo)
-        QShortcut(QKeySequence("Ctrl+Shift+L"), self, activated=self.open_log_folder)
-        QShortcut(QKeySequence("Esc"), self, activated=self._on_escape)
-        # 逐筆檢查：F8 下一筆（還沒開始就開始）、Shift+F8 上一筆
-        QShortcut(QKeySequence("F8"), self, activated=lambda: self.goto_mark(True) if self.review_bar.is_active()
-                  else self.start_review())
-        QShortcut(QKeySequence("Shift+F8"), self, activated=lambda: self.goto_mark(False)
-                  if self.review_bar.is_active() else self.start_review())
-
-    def _build_header(self) -> QWidget:
-        header = QWidget()
-        header.setObjectName("headerBar")
-        header.setFixedHeight(CTL + 2 * S12)
-        layout = QHBoxLayout(header)
-        layout.setContentsMargins(S16, 0, S16, 0)
-        # 所有按鈕之間用同一個間距，不再分組各自加空白；左右兩群之間只靠
-        # 中間的伸縮空間隔開。
-        layout.setSpacing(S8)
-
-        # 開啟檔案旁邊的箭頭：開啟檔案、接續更新章節（跟匯出 TXT 的箭頭同一種，兩顆像同一顆分兩半）
-        open_group = QHBoxLayout()
-        open_group.setSpacing(LINE)
-        self.open_button = self._add_text_button(
-            open_group, "folder-open", "開啟檔案", "", self.open_file, "Ctrl+O")
-        self.open_button.setProperty("split", "left")
-        self.open_menu_button = self._add_text_button(
-            open_group, "chevron-down", "", "開啟檔案、接續更新章節、合併多個檔案", self._show_open_menu, None)
-        self.open_menu_button.setProperty("split", "right")
-        layout.addLayout(open_group)
-        self.open_menu = QMenu(self)
-        self.open_file_action = self.open_menu.addAction("開啟檔案…")
-        self.open_file_action.triggered.connect(lambda: self.open_file())
-        self.update_chapters_action = self.open_menu.addAction("接續更新章節…")
-        self.update_chapters_action.triggered.connect(lambda: self.import_chapter_update())
-        self.merge_files_action = self.open_menu.addAction("合併多個檔案…")
-        self.merge_files_action.triggered.connect(lambda: self.merge_files())
-        self.one_click_button = self._add_text_button(
-            layout, "wand-sparkles", "一鍵排版", "", self.one_click_format, None, primary=True)
-        # 工具列只放動作；開關功能卡片在最左邊的圖示列（貼在卡片旁邊）
-        layout.addStretch(1)
-
-        # 只有圖示的按鈕放滑鼠提示（名稱＋快捷鍵）；有文字的按鈕不放，文字已經說了
-        self.undo_button = self._add_header_button(layout, "undo-2", "上一步（Ctrl+Z）", self._undo, None)
-        self.redo_button = self._add_header_button(layout, "redo-2", "下一步（Ctrl+Y）", self._redo, None)
-        # 編輯動作（上一步、下一步）跟外觀設定（主題、繁簡）之間一條直線
-        layout.addSpacing(S4)
-        layout.addWidget(VDivider())
-        layout.addSpacing(S4)
-        self.theme_button = ThemeButton(THEMES.values(), "主題")
-        self.theme_button.themeSelected.connect(self.set_theme)
-        layout.addWidget(self.theme_button)
-        self.language_toggle = LanguageToggle()
-        if not i18n.available():
-            self.language_toggle.setEnabled(False)
-            self.language_toggle.setToolTip("需要安裝 OpenCC 才能切換簡體介面")
-        self.language_toggle.toggled.connect(self._on_language_toggled)
-        layout.addWidget(self.language_toggle)
-        # 匯出 TXT 旁邊的箭頭打開匯出設定；兩顆靠在一起，像同一顆按鈕分成兩半
-        save_group = QHBoxLayout()
-        save_group.setSpacing(LINE)
-        self.save_button = self._add_text_button(
-            save_group, "download", "匯出 TXT", "", self.save_file_as, "Ctrl+S")
-        self.save_button.setProperty("split", "left")
-        self.filename_button = self._add_text_button(
-            save_group, "chevron-down", "", "匯出設定", self.open_filename_dialog, None)
-        self.filename_button.setProperty("split", "right")
-        layout.addLayout(save_group)
-        return header
-
-    def _add_header_button(self, layout, icon_name, tooltip, slot, shortcut) -> IconButton:
-        button = IconButton(icon_name, tooltip)
-        button.setObjectName("toolbarButton")
-        if slot is not None:
-            button.clicked.connect(slot)
-        if shortcut is not None:
-            action = QAction(self)
-            action.setShortcut(shortcut)
-            if slot is not None:
-                action.triggered.connect(slot)
-            self.addAction(action)
-        layout.addWidget(button)
-        return button
-
-    def _add_text_button(self, layout, icon_name, text, tooltip, slot, shortcut,
-                          *, primary: bool = False, checkable: bool = False) -> IconTextButton:
-        button = IconTextButton(icon_name, text, checkable=checkable)
-        button.setToolTip(tooltip)
-        if primary:
-            button.setObjectName("primary")
-        if slot is not None:
-            button.clicked.connect(slot)
-        if shortcut is not None:
-            action = QAction(self)
-            action.setShortcut(shortcut)
-            if slot is not None:
-                action.triggered.connect(slot)
-            self.addAction(action)
-        layout.addWidget(button)
-        return button
-
-    def _set_document_actions_enabled(self, enabled: bool):
-        for button in (self.one_click_button, self.save_button, self.filename_button,
-                       *self.side_rail.buttons.values()):
-            button.setEnabled(enabled)
-        self.metadata_bar.close_file_button.setVisible(enabled)
-        self.content_panel.set_actions_enabled(enabled)
-        if not enabled:
-            self._set_active_side_panel(None)
-        self._update_history_buttons()
-
-    def _update_history_buttons(self):
-        """上一步／下一步按鈕：沒有可以退回或重做的步驟時變灰。打字到一半、
-        還沒被計時器存成一步時，也算有「上一步」可退。"""
-        typing = self._typing_checkpoint_timer.isActive()
-        self.undo_button.setEnabled(self._history_position > 0 or typing)
-        self.redo_button.setEnabled(not typing and self._history_position < len(self._history) - 1)
 
     # ------------------------------------------------------------------
     # 主題
@@ -760,7 +311,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         for window in (self, *getattr(self, "_tool_dialogs", {}).values()):
             refresh_theme(window)
         self._apply_editor_style()
-        self.theme_button.set_current(self.theme_name)
+        self.theme_actions[self.theme_name].setChecked(True)
         # 目錄裡自己上色的項目（推定卷、已剪下）要照新主題重算。
         self._style_virtual_volumes()
         self._style_cut_items()
@@ -768,16 +319,37 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         # 目錄不是最新的話，下次重建目錄時就會畫，這裡不必為此重建。
         if hasattr(self, "_toc_text_version") and self._toc_text_version == self._text_version:
             self._apply_title_formats()
-        self._sync_side_panel_widths()
+        self.options_panel.fit_combos()          # 樣式表會影響下拉框需要的寬度
         # 只有尋找列開著時才重搜（反白顏色要跟著主題換）；關著時重搜會把
         # 已經清掉的搜尋反白又畫回本文上。
-        if self.find_bar.isVisible():
+        if self._find_open():
             self.find_bar.refresh()
 
     # ------------------------------------------------------------------
     # 關閉視窗、換檔前確認未匯出的修改
     # ------------------------------------------------------------------
 
+
+    @property
+    def _document_dirty(self) -> bool:
+        return self._dirty
+
+    @_document_dirty.setter
+    def _document_dirty(self, dirty: bool):
+        """改過、還沒存成完整的 TXT：關閉、換檔前要先問。匯出檔名旁的「未匯出」跟著這個旗標，
+        但任何一種匯出（EPUB、每章一個檔、移除過標記的）之後就先收起來，再改過才出現。"""
+        self._dirty = dirty
+        self.export_name.set_dirty(dirty and self._text_version != self._exported_version)
+
+    def _mark_exported(self):
+        """匯出成功：這一版的本文已經有一份檔案了。"""
+        self._exported_version = self._text_version
+        self._document_dirty = self._dirty
+
+    def _settle_dirty(self, text: str):
+        """打字停下來、復原或重做之後：內容跟存過的一樣就不算改過。"""
+        if self._dirty and self._saved_text_hash is not None and hash(text) == self._saved_text_hash:
+            self._document_dirty = False
 
     def _confirm_discard_changes(self) -> bool:
         """換掉目前這份正文之前先問過：可以先匯出、直接捨棄或取消。
@@ -878,7 +450,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
 
     @action
     def _open_dropped_file(self, paths: list):
-        """拖曳到本文卡片（還沒開檔、放置區沒有出現時）：跟拖到視窗其他地方一樣。一次好幾個檔就是合併。"""
+        """拖曳到本文（還沒開檔、放置區沒有出現時）：跟拖到視窗其他地方一樣。一次好幾個檔就是合併。"""
         usable = [path for path in paths if openable(path)]
         if not usable:
             dialogs.error(self, "無法載入", NOT_OPENABLE_MESSAGE)
@@ -989,10 +561,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             progress.deleteLater()
         return parts, skipped
 
-    def _show_open_menu(self):
-        self.update_chapters_action.setEnabled(self._has_document())
-        self.open_menu.popup(self.open_menu_button.mapToGlobal(self.open_menu_button.rect().bottomLeft()))
-
     def dragEnterEvent(self, event):
         if dropped_paths(event):
             event.acceptProposedAction()
@@ -1033,8 +601,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.auto_titles = {}
         self.force_lv1_chapters = set()
         self.force_lv2_chapters = set()
-        self.structure_mode = DEFAULT_STRUCTURE_MODE
-        self.format_options.structure = DEFAULT_STRUCTURE_MODE
+        self._set_structure(DEFAULT_STRUCTURE_MODE)
         self.toc_full_labels = {}
         self.chapter_raw_map = {}
         self._pending_line_maps = []
@@ -1043,11 +610,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.chapter_panel.clear_report()
 
         self.metadata_bar.reset()
-        self.metadata_bar.set_structure(DEFAULT_STRUCTURE_MODE)
-        encoding_choice = next((label for label, codec in ENCODING_CODECS.items() if codec == encoding), "自動")
-        self.metadata_bar.set_encoding_choice(encoding_choice)
-        # Word、EPUB、PDF 沒有文字編碼可選（讀出來就是 Unicode）
-        self.metadata_bar.encoding_combo.setEnabled(not packaged)
 
         self._history = []
         self._history_position = -1
@@ -1070,21 +632,24 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             size_mb = len(content.encode("utf-8" if packaged else encoding, "replace")) / (1024 * 1024)
         display_name = merged[1] if merged is not None else os.path.basename(path)
         self.metadata_bar.set_filename(display_name, f"{size_mb:.2f} MB")
-        self._set_footer_encoding(
-            self.detected_encoding.upper() if packaged else
-            f"{self.detected_encoding.upper()} · {'LF' if merged is not None else detect_line_ending(path)}")
+        if packaged:
+            self._show_encoding("", "這種檔案沒有編碼可以換")
+        elif merged is not None:
+            self._show_encoding("LF", "合併的文件沒有編碼可以換")
+        else:
+            self._show_encoding(detect_line_ending(path))
         status = i18n.T("已載入：") + display_name
         if self._settings_notice:
             status += "；" + i18n.T(self._settings_notice)
             self._settings_notice = ""
-        # 會掉字的問題放在目錄上方的提示列（狀態列一閃就過）；其餘只是告知做了什麼，留在狀態列
+        # 會掉字的問題放在目錄上方的提示列（狀態文字一閃就過）；其餘只是告知做了什麼，寫在狀態文字
         warnings = []
         if damaged:
             warnings.append(f"有 {damaged} 個字元無法以 {encoding.upper()} 解碼（顯示為 �），存檔會永久遺失。")
         if merged is None and self._cut_tail_read:
             warnings.append("檔案結尾的最後一個字不完整，已略過；檔案可能沒有下載完整。")
         if not packaged and looks_misdecoded(content):
-            warnings.append("文字看起來像亂碼：編碼可能不對，在書籍資料的「讀取編碼」換一種。")
+            warnings.append("文字看起來像亂碼：編碼可能不對，在本文下方的編碼選單換一種。")
         self._show_file_notice(warnings)
         if removed_boms:
             status += i18n.T(f"；已移除 {removed_boms} 個 BOM 字元")
@@ -1106,6 +671,11 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         # 合併出來的本文還沒有檔案：關閉前要提醒匯出
         self._document_dirty = merged is not None
         self._saved_text_hash = hash(content) if merged is None else None
+        # 書名欄還在編輯的話先離開：編輯中不換列，新檔案的書名會擠在舊的排法裡
+        if self.metadata_bar.is_editing():
+            self.editor.setFocus()
+        # 檔名現在就算好：等下一輪再算的話，上方會先排一次、又換一次列
+        self._refresh_export_name()
         self._warm_scan_caches()
 
     def _warm_scan_caches(self):
@@ -1179,9 +749,9 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         """EPUB 裡寫的書名、作者比檔名可靠：有寫就用它蓋掉從檔名猜的（狀態還是照檔名）。"""
         info = self._epub_info or {}
         if info.get("title"):
-            self.metadata_bar.title_input.setText(info["title"])
+            self.metadata_bar.title_input.fill(info["title"])
         if info.get("author"):
-            self.metadata_bar.author_input.setText(info["author"])
+            self.metadata_bar.author_input.fill(info["author"])
 
     def _report_read_failure(self, path: str, error: OSError):
         """讀不到檔（被別的程式佔用、沒有權限、檔案不見了）：說原因和下一步，目前的本文不動。"""
@@ -1311,13 +881,12 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             self.metadata_bar.set_author_if_empty(intro_author)
         self.metadata_bar.set_status(filename_status)
 
-    @action
-    def _on_structure_changed(self, value: str):
-        if not (self.input_file or self._has_document()):    # 合併檔沒有原檔路徑，一樣要能換結構
-            return
-        self.structure_mode = value
-        self.format_options.structure = value
-        self.rescan_toc()
+    def _set_structure(self, value: str):
+        """這本書的結構（單本、合集）；換書、關檔回到自動判斷，開著的辨識章節視窗也跟著改。"""
+        self.structure_mode = self.format_options.structure = value
+        dialog = self._tool_dialogs.get("recognition")
+        if dialog is not None:
+            dialog.set_structure(value)
 
     @action
     def _on_encoding_changed(self, choice: str):
@@ -1327,11 +896,20 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         if self._confirm_discard_changes():
             encoding = smart_detect_encoding(self.input_file) if choice == "自動" else ENCODING_CODECS[choice]
             self.load_file_path(self.input_file, encoding=encoding)
-        # 沒有換成（使用者取消、檔案讀不到、編碼不符選了不開）：下拉選單要轉回原本的編碼，
-        # 不然顯示的跟實際讀的不一致。有換成時這裡得到的就是新的編碼。
-        current = next((label for label, codec in ENCODING_CODECS.items()
-                        if codec == self.detected_encoding), "自動")
-        self.metadata_bar.set_encoding_choice(current)
+        # 沒有換成（使用者取消、檔案讀不到、編碼不符選了不開）：選單要轉回原本的編碼，
+        # 不然打勾的跟實際讀的不一致。有換成時這裡得到的就是新的編碼。
+        self.encoding_button.set_choice(self._encoding_name("自動"))
+
+    def _encoding_name(self, fallback: str) -> str:
+        """目前這個檔的編碼在選單上的名稱；選單裡沒有的（Word、EPUB…）回傳 fallback。"""
+        return next((name for name, codec in ENCODING_CODECS.items() if codec == self.detected_encoding), fallback)
+
+    def _show_encoding(self, line_ending: str, fixed: str = ""):
+        """本文下緣的讀取編碼。line_ending 是空的＝Word、EPUB、PDF，讀出來就是 Unicode；
+        fixed：不能換編碼的原因，寫在滑鼠提示。"""
+        self.encoding_button.set_choice(self._encoding_name("自動"))
+        self.encoding_button.show_encoding(self._encoding_name(self.detected_encoding.upper()), line_ending,
+                                           changeable=not fixed, reason=fixed)
 
     def _set_editor_text(self, text: str, map_row=None):
         """換掉整份內容（行距一起套，避免分兩階段變化）。
@@ -1392,7 +970,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         if not self._document_open and not self._restoring_history:
             # 等這次輸入結束再建立：建目錄會套標題格式，不能在文字變動的通知裡改文件
             QTimer.singleShot(0, self._start_untitled_document)
-        if self.find_bar.isVisible():
+        if self._find_open():
             # 搜尋結果記的是字元位置，正文一變就全部作廢，不能再拿去取代。
             self.find_bar.invalidate()
         if self.review_bar.marking():
@@ -1422,8 +1000,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._rebuild_toc()
         self._autofill_book_metadata()
         self.metadata_bar.set_filename(i18n.T("未命名"))
-        self.metadata_bar.encoding_combo.setEnabled(False)     # 沒有檔案可以換編碼重讀
-        self._set_footer_encoding("UTF-8 · LF")
+        self._show_encoding("LF", "未命名的文件沒有編碼可以換")
         self._show_file_notice([])
         status = i18n.T("已建立新文件")
         if removed_boms:
@@ -1436,6 +1013,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             self._open_pending_side_panel()
         self._document_dirty = True
         self._saved_text_hash = None
+        self._refresh_export_name()
         self._warm_scan_caches()
 
     @timed
@@ -1448,6 +1026,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         # 先把「記在第幾行」的章節狀態對到目前的文字，否則快照會是「新的文字
         # 配舊的行號」，復原之後強制層級、自動標題記錄會落在別行。
         state = self._document_state()
+        self._settle_dirty(state[0])
         if self._history_position >= 0 and self._history[self._history_position] == state:
             self._update_history_buttons()
             return
@@ -1509,32 +1088,26 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._checkpoint_document()
         target = self._history_position + direction
         if not 0 <= target < len(self._history):
-            self._show_status("沒有上一步了" if direction < 0 else "沒有下一步了")
+            self._show_status("沒有可以復原的步驟" if direction < 0 else "沒有可以重做的步驟")
             return
         self._restore_state(self._history[target])
         self._history_position = target
+        self._settle_dirty(self._history[target][0])
         self._update_history_buttons()
-        self._show_status("已回到上一步" if direction < 0 else "已重做下一步")
+        self._show_status("已復原" if direction < 0 else "已重做")
 
     def _on_editor_zoom(self, step: int):
         """Ctrl＋滾輪：本文字級每格 10%，範圍 50%～300%；只影響顯示。"""
         zoom = 100 if step == 0 else min(EDITOR_ZOOM_MAX, max(EDITOR_ZOOM_MIN, self._editor_zoom + step * 10))
         if zoom == self._editor_zoom:
             return
-        self._editor_zoom = zoom
-        self._apply_editor_style()
-        self.zoom_label.setText(f"{zoom}%")
-        self._update_zoom_buttons()
+        self._set_zoom(zoom)
         self._format_refresh_timer.start()
 
-    def _update_zoom_buttons(self):
-        self.zoom_out_button.setEnabled(self._editor_zoom > EDITOR_ZOOM_MIN)
-        self.zoom_in_button.setEnabled(self._editor_zoom < EDITOR_ZOOM_MAX)
-
-    def _set_footer_encoding(self, text: str):
-        self.encoding_footer_label.setText(text)
-        self.encoding_footer_label.setVisible(bool(text))
-        self.footer_divider.setVisible(bool(text))
+    def _set_zoom(self, zoom: int):
+        self._editor_zoom = zoom
+        self._apply_editor_style()
+        self.zoom_stepper.set_value(zoom, EDITOR_ZOOM_MIN, EDITOR_ZOOM_MAX)
 
     def _update_selection_label(self):
         """選取的字數：用位置相減、扣掉跨過的換行，不把選取的文字整段複製出來（整本全選的大檔也不卡）。"""
@@ -1585,13 +1158,13 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
 
     def _update_cursor_position_label(self):
         cursor = self.editor.textCursor()
-        self.cursor_position_label.setText(i18n.T("第 {line} 行 · 第 {column} 欄").format(
-            line=cursor.blockNumber() + 1, column=cursor.positionInBlock() + 1))
-        self._update_breadcrumb(cursor.blockNumber())
+        self.cursor_position_label.setText(i18n.T("第 {line} 行，第 {column} 欄").format(
+            line=f"{cursor.blockNumber() + 1:,}", column=f"{cursor.positionInBlock() + 1:,}"))
+        self._update_place(cursor.blockNumber())
 
     @action
     def _on_whitespace_toggled(self, enabled: bool):
-        """內容檢查卡片的「顯示內文空格」；狀態列說明只在使用者自己切換時顯示（clicked）。"""
+        """本文上緣「顯示」的內文空格；說明只在使用者自己切換時寫在狀態文字（triggered）。"""
         self.editor.set_show_whitespace(enabled)
 
     def _on_format_option_toggled(self, label: str, on: bool, description: str):
@@ -1611,10 +1184,15 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     # 介面繁／簡
     # ------------------------------------------------------------------
 
+    @property
+    def simplified(self) -> bool:
+        """介面文字是不是簡體。"""
+        return self.language_actions[True].isChecked()
+
     @action
-    def _on_language_toggled(self, simplified: bool):
-        """只換介面文字，不動本文與目錄；匯出檔名的繁簡預設跟著換，仍可在
-        「書籍資料」裡另外指定。"""
+    def set_language(self, simplified: bool):
+        """只換介面文字，不動本文與目錄；匯出檔名的繁簡預設跟著換，仍可在匯出設定裡另外指定。"""
+        self.language_actions[simplified].setChecked(True)
         i18n.set_simplified(simplified)
         i18n.install_qt_translation(QApplication.instance())
         for widget in QApplication.topLevelWidgets():
@@ -1623,9 +1201,14 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         if not self._filename_script_chosen:
             self.filename_script = SCRIPT_SIMP if simplified else SCRIPT_TRAD
         self.metadata_bar.refresh_language()
+        self.index_tabs.refresh_language()
         self.chapter_panel.refresh_language()
+        self.encoding_button.refresh_language()
+        self.options_panel.fit_combos()
         self._update_cursor_position_label()
+        self._update_toc_count()
         self._style_virtual_volumes()
+        self._refresh_export_name()
         self._show_status("介面已切換為簡體" if simplified else "介面已切換為繁體")
 
     def open_log_folder(self):
@@ -1646,34 +1229,38 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             self.open_log_folder()
 
     def _show_status(self, message: str, *, translated: bool = False):
-        """狀態列訊息一律經過這裡，才會跟著介面切換繁簡。"""
-        self.statusBar().showMessage(message if translated else i18n.T(message))
+        """本文下緣的狀態文字，一律經過這裡才會跟著介面切換繁簡。新的一句蓋掉舊的，太長的截掉、完整的在滑鼠提示。"""
+        self.status_label.setText(message if translated else i18n.T(message))
 
-    def _update_breadcrumb(self, line_number: int):
-        """本文卡片標題列最右邊顯示游標目前落在哪一卷／哪一章。"""
-        position = bisect.bisect_right(self._breadcrumb_rows, line_number + 1) - 1
-        current = self._breadcrumb_items[position] if position >= 0 else None
-        if current is self._breadcrumb_current:
+    def _update_place(self, line_number: int):
+        """本文上緣顯示游標目前落在哪一卷／哪一章、第幾章。"""
+        position = bisect.bisect_right(self._place_rows, line_number + 1) - 1
+        current = self._place_items[position] if position >= 0 else None
+        if current is self._place_current:
             return          # 還在同一章，連文字都不用重設
-        self._breadcrumb_current = current
-        if current is None:
-            self.breadcrumb_label.setText("")
-            return
+        self._place_current = current
         names = []
         node = current
         while node is not None:
             names.insert(0, self.toc_full_labels.get(node, node.text(0)))
             node = node.parent()
-        self.breadcrumb_label.setText(" / ".join(names))
+        number = self._chapter_numbers.get(current)
+        self.place_bar.set_place(names, f"{number:,} / {len(self._chapter_numbers):,}" if number else "")
+
+    def _update_toc_count(self):
+        """目錄下緣的章數（卷不算）。"""
+        self.toc_count_label.setText(i18n.T(f"{len(self._chapter_numbers):,} 章") if self._document_open else "")
 
     def _reveal_current_chapter(self):
-        """目錄裡選到游標所在的那一章、捲到看得見；目錄過期就先重建。"""
+        """目錄裡選到游標所在的那一章、捲到看得見；目錄過期就先重建。窄視窗正在看清單時切到目錄。"""
         self._ensure_toc_current()
-        self._breadcrumb_current = None
-        self._update_breadcrumb(self.editor.textCursor().blockNumber())
-        item = self._breadcrumb_current
+        self._place_current = None
+        self._update_place(self.editor.textCursor().blockNumber())
+        item = self._place_current
         if item is None:
             return
+        if self.toc_column.isHidden():
+            self._view_toc()
         self.tree.clearSelection()
         self.tree.setCurrentItem(item)
         self.tree.scrollToItem(item, QTreeWidget.ScrollHint.PositionAtCenter)
@@ -1714,6 +1301,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
                           f"{describe_file_error(error, writing=True)}\n\n原本的檔案沒有被更動。")
             return False
         self._ui_state["last_export_dir"] = os.path.dirname(path)
+        self._mark_exported()
         if stripped:
             # 寫出去的內容跟編輯器裡的不一樣（少了標記），所以這次不算「已存檔」：
             # 關閉前還是會提醒一次，要留住目錄狀態的話可以再存一份沒移除的。
@@ -1728,14 +1316,11 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         return True
 
     def _set_export_format(self, export_format):
-        """匯出設定的「匯出格式」；工具列的匯出按鈕跟著寫「匯出 TXT／匯出 EPUB」。"""
+        """匯出設定的「匯出格式」；上方的匯出按鈕跟著寫「匯出 TXT／匯出 EPUB」。"""
         self.export_format = export_format if export_format in ("TXT", "EPUB") else "TXT"
         if self.export_format != "TXT":
             self.export_split = False
-        label = f"匯出 {self.export_format}"
-        i18n.set_text(self.save_button, label)
-        if self._toolbar_compact:
-            self.save_button.setToolTip(self.save_button.text() + "（Ctrl+S）")
+        i18n.set_text(self.save_button, f"匯出 {self.export_format}")
 
     def _epub_sections(self):
         """目錄的每一項一段：（EpubSection 清單, 第一個目錄項目之前的行）。卷底下的章縮一層。"""
@@ -1789,7 +1374,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         不算「已存檔」：本文還是 TXT 的形式，關閉前照常提醒。"""
         self._sync_raw_lines()
         self._ensure_toc_current()
-        default_name = os.path.splitext(self._suggest_export_filename())[0] + ".epub"
+        default_name = self._export_name()
         folder = (self._remembered_dir("last_export_dir")
                   or (os.path.dirname(self.input_file) if self.input_file else "")
                   or self._remembered_dir("last_open_dir"))
@@ -1813,6 +1398,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
                           f"{describe_file_error(error, writing=True)}\n\n原本的檔案沒有被更動。")
             return False
         self._ui_state["last_export_dir"] = os.path.dirname(path)
+        self._mark_exported()
         self._show_status(i18n.T("已匯出：") + path + i18n.T(f"（EPUB，目錄 {len(sections)} 項）"), translated=True)
         return True
 
@@ -1828,7 +1414,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             parent = QFileDialog.getExistingDirectory(self, i18n.T("選擇要放資料夾的位置"), start)
         if not parent:
             return False
-        folder = os.path.join(parent, os.path.splitext(self._suggest_export_filename())[0])
+        folder = os.path.join(parent, self._export_name())
         sections = split_sections(self.raw_lines, self.chapter_raw_map.values())
         names = section_filenames([title for title, _body in sections])
         existing = [name for name in names if os.path.exists(os.path.join(folder, name))]
@@ -1849,12 +1435,13 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             dialogs.error(self, "存檔失敗", f"無法寫入檔案：\n{folder}\n\n{describe_file_error(error, writing=True)}")
             return False
         self._ui_state["last_export_dir"] = parent
+        self._mark_exported()
         self._show_status(i18n.T(f"已匯出 {len(names)} 個檔案到：") + folder, translated=True)
         return True
 
     def _offer_old_file_cleanup(self, new_path: str) -> str:
         """匯出後：資料夾裡同一本書的舊檔（檔名的書名、作者一樣）、剛才開啟的檔案，問過才移到資源回收筒。
-        回傳要接在狀態列後面的說明（沒做什麼就是空字串）。"""
+        回傳要接在狀態文字後面的說明（沒做什麼就是空字串）。"""
         if not self._ask_old_files_on_export:
             return ""
         title, author, _status = extract_filename_metadata(new_path)
@@ -1887,10 +1474,22 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             dialogs.error(self, "無法移到資源回收筒", "這些檔案沒有移動：\n" + "\n".join(failed))
         return i18n.T(f"；已把 {len(moved)} 個舊檔移到資源回收筒") if moved else ""
 
-    def _filename_fields(self) -> dict:
+    def _filename_fields(self, refresh: bool = True) -> dict:
         """匯出檔名的變數：書籍資料的欄位，加上目錄裡的卷數與番外章數
-        （章名有「番外」、或放在名稱有「番外」的卷底下的章都算）。"""
-        self._current_toc()
+        （章名有「番外」、或放在名稱有「番外」的卷底下的章都算）。refresh=False：目錄落後本文時不先更新。"""
+        if refresh:
+            self._current_toc()
+        extra, volumes, missing = self._toc_name_parts()
+        bar = self.metadata_bar
+        return filename_fields(bar.book_title(), bar.author(), bar.status(), bar.last_vol_text(),
+                               bar.last_ch_text(), extra, volumes, missing)
+
+    def _toc_name_parts(self) -> tuple:
+        """匯出檔名裡照目錄算的部分：（番外章數, 卷數, 缺章）。目錄沒重建、檢查方式沒換就沿用
+        （改書名時每打一個字都會更新檔名）。"""
+        key = (self._toc_serial, self.chapter_panel.missing_mode())
+        if self._name_parts_cache[0] == key:
+            return self._name_parts_cache[1]
         extra = volumes = 0
         for item, record in self.chapter_records.items():
             if record.get("kind") == "volume":
@@ -1900,9 +1499,8 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
                 parent_title = self.chapter_records.get(parent, {}).get("title", "") if parent is not None else ""
                 if record.get("prefix") == "番外" or "番外" in record.get("title", "") or "番外" in parent_title:
                     extra += 1
-        bar = self.metadata_bar
-        return filename_fields(bar.book_title(), bar.author(), bar.status(), bar.last_vol_text(),
-                               bar.last_ch_text(), extra, volumes, self._filename_missing())
+        self._name_parts_cache = (key, (extra, volumes, self._filename_missing()))
+        return self._name_parts_cache[1]
 
     def _filename_missing(self) -> str:
         """檔名的缺章：跟「檢查章節」同一份結果（照缺章檢查範圍）。合集不寫（分不清是哪一部）；
@@ -1934,14 +1532,30 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             return name
         return f"第{number}{next((char for char in name if char in '卷部篇集季'), '卷')}"
 
-    def _suggest_export_filename(self) -> str:
+    def _export_name(self, refresh: bool = True) -> str:
+        """實際匯出時用的名稱：TXT、EPUB 是檔名，每章一個檔是資料夾名稱。上方看到的也是這一個。"""
+        name = self._suggest_export_filename(refresh)
+        if self.export_format == "EPUB":
+            return os.path.splitext(name)[0] + ".epub"
+        return os.path.splitext(name)[0] if self.export_split else name
+
+    def _refresh_export_name(self):
+        """上方的匯出檔名。大檔打字之後目錄還沒更新時先照舊的目錄寫（改書名的每個字都會來這裡，不能每次等目錄）；
+        真的匯出前會更新目錄，目錄一更新這裡就跟著重寫。"""
+        self._export_name_timer.stop()
+        if self._document_open:
+            self.export_name.set_name(self._export_name(refresh=False), folder=self.export_split)
+        else:
+            self.export_name.set_name(None)
+
+    def _suggest_export_filename(self, refresh: bool = True) -> str:
         if not self.metadata_bar.book_title():
             if not self.input_file:
                 return "未命名.txt"
             # 開的是 Word 檔也存成 TXT
             return os.path.splitext(os.path.basename(self.input_file))[0] + ".txt"
         template = filename_template_for(self.metadata_bar.status(), self.filename_ongoing, self.filename_completed)
-        return convert_script(build_smart_filename(self._filename_fields(), template), self.filename_script)
+        return convert_script(build_smart_filename(self._filename_fields(refresh), template), self.filename_script)
 
     def _current_toc(self):
         """大檔打字後目錄不會自己更新：要拿目錄算東西（檔名的最新章、缺章）之前先更新。"""
@@ -1965,11 +1579,10 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self._strip_markers_on_export = dialog.result_strip_markers
         self._set_export_format(dialog.result_format)
         self.export_split = dialog.result_split
-        name = self._suggest_export_filename()
-        if self.export_format == "EPUB":
-            name = os.path.splitext(name)[0] + ".epub"
-        elif self.export_split:
-            name = i18n.T("資料夾「") + os.path.splitext(name)[0] + i18n.T("」，每章一個檔")
+        self._refresh_export_name()
+        name = self._export_name()
+        if self.export_split:
+            name = i18n.T("資料夾「") + name + i18n.T("」，每章一個檔")
         self._show_status(i18n.T(f"匯出格式：{self.export_format}；") + i18n.T("匯出檔名：") + name
                           + i18n.T("；匯出時移除章節標記" if self._strip_markers_on_export else "；匯出時保留章節標記"),
                           translated=True)
@@ -1993,10 +1606,10 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
 
     @action
     def clear_all(self):
-        """關閉檔案（檔名旁的「關閉檔案」）：清掉目前的本文與所有章節標記狀態，回到剛啟動時的樣子。
+        """關閉檔案（開啟檔案旁的箭頭）：清掉目前的本文與所有章節標記狀態，回到剛啟動時的樣子。
 
         復原歷史整個重設（不是疊加一筆「關閉後」的快照）：
-        關閉之後沒有「上一步」可以復原，這是刻意的——關閉前的內容已經
+        關閉之後不能復原，這是刻意的——關閉前的內容已經
         用「另存新檔」或原始檔案保住了，不需要靠復原堆疊撐著。
         """
         if not self._document_open and not self.editor.toPlainText().strip():
@@ -2004,7 +1617,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         if self._document_dirty:
             if not self._confirm_discard_changes():
                 return
-        elif not dialogs.confirm(self, "關閉檔案", "確定要關閉目前的檔案嗎？本文與目錄都會清掉，不能用上一步復原。"):
+        elif not dialogs.confirm(self, "關閉檔案", "確定要關閉目前的檔案嗎？本文與目錄都會清掉，不能復原。"):
             return
         self.close_find_bar()
         self.stop_review()
@@ -2019,11 +1632,14 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.auto_titles = {}
         self.force_lv1_chapters = set()
         self.force_lv2_chapters = set()
+        self._set_structure(DEFAULT_STRUCTURE_MODE)
         self.tree.clear()
         self._cut_state = None
-        self._breadcrumb_rows = []
-        self._breadcrumb_items = []
-        self._breadcrumb_current = None
+        self._place_rows = []
+        self._place_items = []
+        self._place_current = None
+        self._chapter_numbers = {}
+        self._toc_serial += 1
         self._mark_synced("")
         self.virtual_volume_items = {}
         self.split_volume_items = set()
@@ -2040,8 +1656,9 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.toc_compact_labels = {}
         self._pending_line_maps = []
         self.metadata_bar.reset()
-        self.breadcrumb_label.setText("")
-        self._set_footer_encoding("")
+        self.place_bar.set_place([], "")
+        self.encoding_button.show_encoding("", "", changeable=False)
+        self._update_toc_count()
         self._history = []
         self._history_position = -1
         self._checkpoint_document()
@@ -2216,18 +1833,23 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             self._outline_generation += 1
             if rescan_marks and self.review_bar.marking():
                 self._schedule_mark_scan(0)
-        # 麵包屑要靠「行號 → 章節」查表；先排好序，游標移動時就只要二分搜尋，
+        # 本文上緣的卷章要靠「行號 → 章節」查表；先排好序，游標移動時就只要二分搜尋，
         # 不必每次掃過全部章節。
-        self._breadcrumb_rows = sorted(self.chapter_index_map.values())
+        self._place_rows = sorted(self.chapter_index_map.values())
         rows_to_item: dict = {}
         for item, row in self.chapter_index_map.items():
-            # 同一行有卷有章時用最深的那個（章）：麵包屑本來就會帶出上層的卷。
+            # 同一行有卷有章時用最深的那個（章）：上層的卷本來就會帶出來。
             current = rows_to_item.get(row)
             if current is None or _tree_depth(item) > _tree_depth(current):
                 rows_to_item[row] = item
-        self._breadcrumb_items = [rows_to_item[row] for row in self._breadcrumb_rows]
-        self._breadcrumb_current = None
-        self.breadcrumb_label.setText("")
+        self._place_items = [rows_to_item[row] for row in self._place_rows]
+        self._place_current = None
+        self.place_bar.set_place([], "")
+        chapters = sorted((row, index, item) for index, (item, row) in enumerate(self.chapter_index_map.items())
+                          if self.chapter_records.get(item, {}).get("kind") == "chapter")
+        self._chapter_numbers = {item: number for number, (_row, _index, item) in enumerate(chapters, 1)}
+        self._toc_serial += 1
+        self._update_toc_count()
         self.toc_full_labels = {item: item.text(0) for item in node_map.values()}
         self.toc_compact_labels = {item: short_toc_label(label) for item, label in self.toc_full_labels.items()}
         self._apply_toc_label_mode()
@@ -2242,13 +1864,14 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
                                          force=self._force_last_found)
         if self._missing_report_active:
             self._refresh_missing_report()
-        # 目錄剛重建，行號跟本文一致；麵包屑照游標現在的位置重新顯示一次，
+        # 目錄剛重建，行號跟本文一致；本文上緣照游標現在的位置重新顯示一次，
         # 不然改了章名、刪了章節之後還是舊的字，要移動游標才會更新。
-        self._update_breadcrumb(self.editor.textCursor().blockNumber())
+        self._update_place(self.editor.textCursor().blockNumber())
+        self._export_name_timer.start()
         self._toc_hint_timer.start()
 
     def _update_toc_hint(self):
-        """目錄卡片上面的提示，按一下把漏掉的章節收進來：
+        """目錄上方的提示，按一下把漏掉的章節收進來：
         目錄沒有卷——本文有連號的「卷一 卷名」（不帶「第」），加成組合；
         目錄是空的或太稀——本文裡最多的一種常用寫法（高信心的可疑章節至少 3 行、目錄章數的五倍），
         加成辨識章節的組合；
@@ -2606,8 +2229,8 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             parent.reject()
         self.close()
 
-    def _show_marker_help(self):
-        """檔名列的問號（說明）：章節標記、本文字色、自動補齊卷號與卷名、設定檔位置。"""
+    def open_help(self):
+        """「更多」的說明（F1）：章節標記、本文字色、設定檔位置。"""
         dialog = HelpDialog(self.tokens, [(mark, i18n.T(detail)) for mark, detail in MARKER_GUIDE],
                             APP_DATA_DIR, self, on_restore=self.restore_defaults)
         dialog.exec()
@@ -2618,7 +2241,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         預設縮成 1px 並設成透明，畫面上等於看不到，但字還在文字裡——存檔、
         復原、章節辨識都照舊。
 
-        按下「顯示章節標記」之後改成用強調色加淡底畫出來，一眼就看得出
+        打開「章節標記」之後改成用藍筆畫出來，一眼就看得出
         「這是工具加的，不是作者寫的」。
 
         先用 raw_lines 找出「哪幾行有標記」（純字串比對，很快），再只在那幾
@@ -2674,8 +2297,8 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         for item, label in labels.items():
             item.setText(0, label)
 
-    def _on_toc_compact_clicked(self, on: bool):
-        """目錄卡片標題列的開關：目錄只顯示章號／顯示完整標題。"""
+    def _on_toc_compact_chosen(self, on: bool):
+        """目錄「顯示」選單：只顯示章號／顯示完整標題。"""
         self.toc_compact_mode = on
         self._apply_toc_label_mode()
         self._show_status("目錄只顯示章號" if on else "目錄顯示完整標題")
@@ -2684,9 +2307,15 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     # 缺章檢查
     # ------------------------------------------------------------------
 
-    def _find_collection_missing_from_toc(self):
-        """單本與合集共用已確認章節資料，作品間不互相延續編號。"""
-        mode = self.chapter_panel.missing_mode()
+    def _find_collection_missing_from_toc(self) -> list:
+        """缺章、重複、放錯位置：單本與合集共用已確認章節資料，作品間不互相延續編號。只看目錄，所以目錄沒重建、
+        檢查方式沒換就用上一次的（檔名、目錄上方的提示、檢查結果都要用，每次重建目錄只算一次）。"""
+        key = (self._toc_serial, self.chapter_panel.missing_mode())
+        if self._missing_cache[0] != key:
+            self._missing_cache = (key, self._collect_missing(key[1]))
+        return self._missing_cache[1]
+
+    def _collect_missing(self, mode: str) -> list:
         groups = group_formal_chapters(
             self.chapter_records, lambda node: node.parent(),
             lambda node: self.toc_full_labels.get(node, node.text(0)))
@@ -2797,7 +2426,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
 
     @timed
     def _refresh_missing_report(self):
-        # 章節管理卡片收起來時不算（看不到）；再打開卡片時重算一次
+        # 章節管理收起來時不算（看不到）；再打開時重算一次
         if not self._missing_report_active or not self.chapter_panel.isVisible():
             return
         self._sync_raw_lines()
@@ -2900,6 +2529,11 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             found.setdefault(number, []).append((row, reason))
         return found
 
+    def _on_missing_mode_changed(self):
+        """章號檢查方式換了：檢查結果重算，匯出檔名的缺章也跟著換。"""
+        self._refresh_missing_report()
+        self._export_name_timer.start()
+
     def _on_missing_report_closed(self):
         self._missing_report_active = False
 
@@ -2934,119 +2568,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.tree.setCurrentItem(target)
         self.tree.scrollToItem(target)
         self._on_tree_item_clicked(target, 0)
-
-    # ------------------------------------------------------------------
-    # 側邊面板切換（格式選項／章節管理／內容清理）
-    # ------------------------------------------------------------------
-
-    def _set_active_side_panel(self, panel: QWidget | None):
-        was_open = self.side_card.isVisible()
-        sizes = self.splitter.sizes()
-        for widget in (self.options_panel, self.chapter_panel, self.content_panel, self.find_bar):
-            widget.setVisible(widget is panel)
-        if panel is not self.find_bar:
-            self.editor.setExtraSelections([])      # 關掉搜尋面板就把反白收掉
-        self.side_rail.set_active({self.options_panel: "options", self.chapter_panel: "chapter",
-                                   self.content_panel: "content", self.find_bar: "find"}.get(panel))
-        self.side_card.setVisible(panel is not None)
-        self._join_side_card(panel is not None)
-        if panel is self.chapter_panel:
-            self._refresh_missing_report()
-        if was_open != (panel is not None):
-            self._resize_cards_for_side_panel(sizes, opening=panel is not None)
-
-    def _join_side_card(self, joined: bool):
-        """功能卡片開著時，左側圖示列跟它合成一組：中間不留空隙、共用外圈的圓角（圖示列右側、卡片左側直角，
-        中間只剩卡片的左框線當分隔），一眼看得出卡片是哪一排按鈕開的。收起時圖示列照舊是獨立的圓角小卡。"""
-        self.side_rail.parentWidget().layout().setSpacing(0 if joined else SIDE_RAIL_GAP)
-        for widget, name in ((self.side_rail, "joinedRight"), (self.side_card, "joinedLeft")):
-            if widget.property(name) != joined:
-                widget.setProperty(name, joined)
-                widget.style().unpolish(widget)
-                widget.style().polish(widget)
-
-    def _resize_cards_for_side_panel(self, sizes, opening: bool):
-        """開、關功能卡片時目錄卡片維持原本的寬度，只由本文卡片讓出或拿回：
-        關掉時目錄移到左邊那個位置，不是目錄變寬。"""
-        side, _tree, editor = sizes
-        tree = self._toc_target_width()
-        handle = self.splitter.handleWidth()
-        if not opening:
-            self._side_width = side
-            self._update_minimum_width(settle=True)
-            self.splitter.setSizes([0, tree, max(0, self.splitter.width() - tree - handle)])
-            return
-        self._update_minimum_width(settle=True)
-        side = max(self._side_width, self.side_card.minimumSizeHint().width())
-        margins = self.splitter.parentWidget().layout().contentsMargins()
-        rail = self.side_rail.sizeHint().width() + self.splitter.parentWidget().layout().spacing()
-        available = max(self.splitter.width(), self.minimumWidth() - margins.left() - margins.right() - rail)
-        editor = max(self.editor_card.minimumSizeHint().width(), available - side - tree - 2 * handle)
-        tree = max(self.tree_card.minimumSizeHint().width(), available - side - editor - 2 * handle)
-        self.splitter.setSizes([side, tree, editor])
-
-    def _toc_target_width(self) -> int:
-        """目錄該有的寬度：拖過就照拖的，沒拖過用預設；視窗窄的時候照比例縮，本文才不會太擠。"""
-        total = self.splitter.width()
-        if self._toc_width:
-            return min(self._toc_width, total // 2)
-        return min(TOC_DEFAULT_WIDTH, total // 4)
-
-    def _fit_toc_width(self):
-        """視窗大小改變後把目錄調回該有的寬度，其餘都給本文。"""
-        side = self.side_card.width() if not self.side_card.isHidden() else 0
-        handles = self.splitter.handleWidth() * (2 if side else 1)
-        room = self.splitter.width() - side - handles
-        tree = max(self.tree_card.minimumSizeHint().width(),
-                   min(self._toc_target_width(), room - self.editor_card.minimumSizeHint().width()))
-        if room > tree and self.tree_card.width() != tree:
-            self.splitter.setSizes([side, tree, room - tree])
-
-    def _on_card_dragged(self, _position: int, _handle: int):
-        """記住使用者拖出來的目錄寬度（拖功能卡片右邊那條線時目錄也會變，一樣照畫面上的記）。"""
-        self._toc_width = self.tree_card.width()
-
-    def _update_minimum_width(self, settle: bool = False):
-        """視窗最窄：工具列只剩圖示的寬度，跟目前顯示的卡片都完整放得下的寬度，取大的
-        （拉窄視窗時卡片不會被壓到比內容窄、按鈕被切掉）。螢幕放不下時以螢幕為準。
-        settle：剛打開卡片時先套好樣式再量（平常內容變了由 _card_watcher 呼叫，不必再整張檢查）。"""
-        # 自己加總：剛打開的卡片，分隔條的最小寬度要等版面重排後才會算進去
-        cards = [card for card in (self.side_card, self.tree_card, self.editor_card) if not card.isHidden()]
-        if settle:
-            for card in cards:
-                _settle(card)
-        margins = self.splitter.parentWidget().layout().contentsMargins()
-        needed = (sum(max(card.minimumSizeHint().width(), card.minimumWidth()) for card in cards)
-                  + self.splitter.handleWidth() * (len(cards) - 1) + margins.left() + margins.right()
-                  + self.side_rail.sizeHint().width() + self.splitter.parentWidget().layout().spacing())
-        screen = self.screen()
-        if screen is not None:
-            needed = min(needed, screen.availableGeometry().width())
-        self.setMinimumWidth(max(MIN_WINDOW_WIDTH, needed))
-
-    def _update_minimum_height(self):
-        """書籍資料展開時，最矮的高度加上它的高度：欄位不會被壓扁，由下面的卡片讓出空間。"""
-        details = self.metadata_bar.details
-        needed = MIN_WINDOW_HEIGHT + (details.sizeHint().height() if not details.isHidden() else 0)
-        screen = self.screen()
-        if screen is not None:
-            needed = min(needed, screen.availableGeometry().height())
-        self.setMinimumHeight(needed)
-
-    def _sync_side_panel_widths(self):
-        """左側卡片裡的三個面板用同一個最小寬度（以最寬的那個為準）：
-        不然切換「排版設定」「章節管理」時，卡片寬度會跟著跳。
-        字型與樣式表會影響寬度，所以每次套用主題後重算。"""
-        panels = (self.options_panel, self.chapter_panel, self.content_panel, self.find_bar)
-        for panel in panels:
-            panel.setMinimumWidth(0)
-            _settle(panel)
-        self.options_panel.fit_combos()
-        _settle(self.options_panel)             # the combos' new minimum reaches the panel's size hint
-        width = max(panel.minimumSizeHint().width() for panel in panels)
-        for panel in panels:
-            panel.setMinimumWidth(width)
-        self._update_minimum_width(settle=True)
 
     def _on_toc_folded(self, item, expanded: bool):
         if item in self.part_separator_items:
@@ -3098,23 +2619,13 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.toc_fold_button.set_icon_name("fold-vertical" if expanded else "unfold-vertical")
         self.toc_fold_button.setToolTip("全部摺疊" if expanded else "全部展開")
 
-    def _toggle_side_panel(self, panel: QWidget):
-        self._set_active_side_panel(None if panel.isVisible() else panel)
-
-    def _on_side_rail_toggled(self, key: str):
-        if key == "find":
-            self.toggle_find_bar()
-            return
-        self._toggle_side_panel({"options": self.options_panel, "chapter": self.chapter_panel,
-                                 "content": self.content_panel}[key])
-
     # ------------------------------------------------------------------
     # 格式選項／一鍵排版
     # ------------------------------------------------------------------
 
     @action
     def one_click_format(self):
-        """一鍵排版：照排版設定卡片目前的設定排整份（卡片就是一鍵排版的設定，改了自動記住；
+        """一鍵排版：照排版設定目前的樣子排整份（那裡就是一鍵排版的設定，改了自動記住；
         第一次用是內建的常用組合，見 _default_one_click_options）。章節管理的預覽開關
         （自動合併標題、自動補齊卷號與卷名）開著時，目錄上看到的預覽先寫進本文，跟排版算同一步。
 
@@ -3163,7 +2674,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         )
 
     def _save_one_click_settings(self):
-        """排版設定卡片改了任何一項：記下來（關程式前也會再存一次，見 _collect_ui_state）。"""
+        """排版設定改了任何一項：記下來（關程式前也會再存一次，見 _collect_ui_state）。"""
         self._ui_state["one_click_format"] = self.options_panel.options_state()
 
     def _confirm_one_click_warnings(self, result) -> bool:
@@ -3176,7 +2687,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             warnings.append("缺章：" + "；".join(problems))
         ads = self._high_confidence_ads()
         if ads:
-            warnings.append(f"高信心廣告：{len(ads)} 處（可先到「內容檢查 → 掃描非正文內容」刪除）")
+            warnings.append(f"高信心廣告：{len(ads)} 處（可先到「非正文 → 掃描非正文內容」刪除）")
         if not warnings:
             return True
         return dialogs.confirm(
@@ -3258,7 +2769,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             self, "套用格式到選取的章",
             f"將對選取的 {chapter_count} 章（共 {lines_count} 行）套用：\n\n"
             + "\n".join(f"• {item}" for item in items)
-            + "\n\n只會排版選取的章節，其餘章節維持原樣。可用「上一步」復原。\n\n是否繼續？",
+            + "\n\n只會排版選取的章節，其餘章節維持原樣。可以按 Ctrl+Z 復原。\n\n是否繼續？",
         ):
             return
 
@@ -3338,46 +2849,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     # ------------------------------------------------------------------
     # 尋找／取代
     # ------------------------------------------------------------------
-
-    def _on_escape(self):
-        """Esc 一次收一樣，由近到遠：取消剪下 → 結束逐筆檢查 → 收起尋找取代 → 清掉本文上的跳轉底色
-        （從視窗點一列跳過來的）→ 收起開著的功能卡片（功能卡片沒有自己的收起鈕）。"""
-        if self._cut_state is not None:
-            self.cancel_cut()
-            return
-        if self.review_bar.is_active():
-            self.stop_review()
-            return
-        if self.find_bar.isVisible():
-            self.close_find_bar()
-        elif self.editor.extraSelections():
-            self.editor.setExtraSelections([])
-        elif self.side_card.isVisible():
-            self._set_active_side_panel(None)
-
-    def toggle_find_bar(self):
-        if not self.raw_lines:
-            return
-        if self.find_bar.isVisible():
-            self.close_find_bar()
-        else:
-            self._set_active_side_panel(self.find_bar)
-            self.find_bar.refresh()
-            self.find_bar.focus_input()
-
-    def open_replace(self):
-        """Ctrl+H: open find & replace (never closes it) with the caret in the replace box."""
-        if not self.raw_lines:
-            return
-        if not self.find_bar.isVisible():
-            self._set_active_side_panel(self.find_bar)
-            self.find_bar.refresh()
-        self.find_bar.focus_replace()
-
-    def close_find_bar(self):
-        if self.find_bar.isVisible():
-            self._set_active_side_panel(None)
-        self.editor.setExtraSelections([])
 
     # 尋找列算出來的是 Python 字元位置，游標吃的是 Qt（UTF-16）位置：
     # 本文只要出現過一個 emoji 或擴充漢字，後面每個位置就會差一格，取代會

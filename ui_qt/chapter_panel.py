@@ -1,5 +1,5 @@
-"""左側「章節管理」面板（左側圖示列「章節」）。
-只影響目錄顯示的動作（重掃、展開、摺疊、只顯示章號）在目錄卡片標題列，不在這裡。"""
+"""「章節管理」清單（功能列「章節」）。
+只影響目錄顯示的動作（重掃、展開、摺疊、只顯示章號）在目錄標題列，章節標記顯示與否在本文上緣的「顯示」，不在這裡。"""
 
 import html
 
@@ -10,7 +10,9 @@ from PySide6.QtWidgets import (
 
 from . import i18n
 from .theme import S4, S8, S12, S16, active_tokens
-from .widgets import Divider, FlowLayout, CardButton, IconButton, PanelScroll, ToggleSwitch, make_card_header
+from .widgets import (
+    Divider, FlowLayout, CardButton, IconButton, PanelScroll, ToggleSwitch, make_column_foot, make_column_header,
+)
 
 MISSING_CHECK_MODES = ["僅檢查中間缺口", "每卷從第1章起算", "同作品跨卷接續"]
 
@@ -27,7 +29,6 @@ class ChapterPanel(QWidget):
     missing_mode_changed = Signal()
     merge_titles_toggled = Signal(bool)
     infer_volumes_toggled = Signal(bool)
-    show_markers_toggled = Signal(bool)
     # 點檢查結果裡的某一筆：「群組索引|章號|gap 或 dup」
     report_link_activated = Signal(str)
     report_closed = Signal()
@@ -40,11 +41,13 @@ class ChapterPanel(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        header, header_layout = make_card_header("章節管理")
+        header, _header_layout = make_column_header("章節管理")
         outer.addWidget(header)
 
-        scroll = PanelScroll()
+        scroll = self._scroll = PanelScroll()
         outer.addWidget(scroll, 1)
+        self.foot, _foot_layout = make_column_foot()
+        outer.addWidget(self.foot)
         root = QVBoxLayout(scroll.content)
         root.setContentsMargins(S16, S12, S16, S12)
         root.setSpacing(S8)
@@ -67,16 +70,11 @@ class ChapterPanel(QWidget):
         self.merge_titles_toggle.toggled.connect(self._on_merge_titles_toggled)
         root.addWidget(self.merge_titles_toggle)
         # 自動補齊卷號與卷名：本文沒寫卷標題時，從卷結尾行（第一卷終…）、章號重新從 1 起算、
-        # 每章前面帶的卷（「卷一 山路 第一章」）推出缺少的卷，只加在目錄上當預覽（說明見檔名列的「說明」）。
+        # 每章前面帶的卷（「卷一 山路 第一章」）推出缺少的卷，只加在目錄上當預覽。
         self.infer_volumes_toggle = ToggleSwitch("自動補齊卷號與卷名")
         self.infer_volumes_toggle.toggled.connect(self._on_infer_volumes_toggled)
         root.addWidget(self.infer_volumes_toggle)
 
-        root.addWidget(Divider())
-        # 章節標記（[::] 這類，寫在檔案裡保存目錄的手動調整）顯示與否；匯出時要不要拿掉在匯出設定
-        self.show_markers_toggle = ToggleSwitch("顯示章節標記")
-        self.show_markers_toggle.toggled.connect(self.show_markers_toggled.emit)
-        root.addWidget(self.show_markers_toggle)
         root.addWidget(Divider())
 
         # 檢查章節：缺章、重複、順序錯亂、字數異常一起列在結果區，處理的入口（重複章節、依章號重排、
@@ -94,6 +92,10 @@ class ChapterPanel(QWidget):
         self._root_layout = root
         self._tail_stretch_index = root.count() - 1
         self._report = None
+
+    def focus_target(self) -> QWidget:
+        """打開清單、按 F6 時焦點放哪裡。"""
+        return self._scroll
 
     def _on_merge_titles_toggled(self, on: bool):
         self.merge_titles_toggled.emit(on)
@@ -114,7 +116,7 @@ class ChapterPanel(QWidget):
         self.infer_volumes_toggle.blockSignals(False)
 
     def _build_report_pane(self) -> QWidget:
-        """檢查章節的結果：固定顯示在按鈕下方，不再用狀態列（狀態列會被下
+        """檢查章節的結果：固定顯示在按鈕下方，不寫在狀態文字（會被下
         一個操作的訊息蓋掉）。之後每次目錄重建都自動重算，一邊合併、修改
         章節，一邊就能看到問題清單縮短，不用反覆按檢查。"""
         self.report_pane = QFrame()

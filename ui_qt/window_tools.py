@@ -801,7 +801,7 @@ class ToolWindowsMixin:
 
     def _convert_lines_with_progress(self, lines: list, rows, mode: str, keep_words=(),
                                      vocabulary=()) -> list:
-        """逐塊做繁簡轉換，中間更新狀態列。
+        """逐塊做繁簡轉換，中間更新狀態文字。
 
         OpenCC 是逐字轉換，2.6 MB 實測要 6 秒、5.8 MB 的檔案十幾秒；
         一口氣轉完的話視窗整個沒反應，看起來就像當掉（卡死監看也會記一筆）。
@@ -834,7 +834,7 @@ class ToolWindowsMixin:
         return lines
 
     def _jump_to_document_end(self, end: bool):
-        """目錄右下角的到最前面／到最後面：目錄捲到頭並選到第一個／最後一個項目，
+        """目錄下緣的到最前面／到最後面：目錄捲到頭並選到第一個／最後一個項目，
         本文的游標也到開頭／最後一個字。"""
         target = self.tree.topLevelItem(0)
         if end and target is not None:
@@ -973,10 +973,10 @@ class ToolWindowsMixin:
         self._highlight_ad_candidate(line_number - 1, line_number - 1)
 
     def _jump_to_line_and_chapter(self, line_number: int):
-        """跳到某一行，目錄也選到那一行所屬的章（游標移動時麵包屑已經算好）。
+        """跳到某一行，目錄也選到那一行所屬的章（游標移動時已經算好）。
         只給章節導向的結果用：非正文內容、標點校對的範圍是照目錄選取算的，不能被點一筆結果改掉。"""
         self._jump_to_line(line_number)
-        item = self._breadcrumb_current
+        item = self._place_current
         if item is not None:
             self.tree.clearSelection()
             self.tree.setCurrentItem(item)
@@ -996,7 +996,7 @@ class ToolWindowsMixin:
                                        title_tail_allowed=self.title_tail_allowed,
                                        title_tail_custom=self.title_tail_custom,
                                        disabled_words=self.disabled_words, max_title_length=self.max_title_length,
-                                       special_levels=self.special_levels)
+                                       special_levels=self.special_levels, structure=self.structure_mode)
             dialog.candidateHighlighted.connect(self._highlight_ad_candidate)
             return dialog
 
@@ -1027,6 +1027,8 @@ class ToolWindowsMixin:
             # 排版時記下的自動標題會優先採用：辨識的設定改了就照新的設定重新辨識（作品名稱照舊）
             self.auto_titles = {row: record for row, record in self.auto_titles.items()
                                 if record.get("kind") == "work"}
+        if self.input_file or self._has_document():    # 合併檔沒有原檔路徑，一樣要能換結構
+            self._set_structure(dialog.result_structure)
         self.rescan_toc()
         # 規則有自己的檔案；單位、特殊標題、標題長度跟介面狀態存在一起
         saved = "保存章節規則；其他設定這次不會保存" if ui_state_unread() else "保存辨識章節的設定"

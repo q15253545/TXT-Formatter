@@ -1,11 +1,8 @@
 """匯出設定（匯出按鈕旁邊的箭頭）：連載中／已完結兩個檔名格式（各自即時預覽）、插入變數的小標籤、
 檔名繁簡、匯出格式（TXT／EPUB）與方式（整本一個檔／每章一個檔），以及匯出時要不要移除章節標記。"""
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStyle,
-    QStyleOptionComboBox,
-)
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QPushButton
 
 from core.filename_meta import (
     DEFAULT_COMPLETED_TEMPLATE, DEFAULT_ONGOING_TEMPLATE, FILENAME_VARIABLES, build_smart_filename,
@@ -13,7 +10,7 @@ from core.filename_meta import (
 from core.script_convert import SCRIPT_CHOICES, convert_script
 from . import i18n
 from .theme import S4, S8, S16
-from .widgets import ConditionNote, Divider, ToggleSwitch, dialog_frame, flow_container, keep_on_screen
+from .widgets import ConditionNote, Divider, ToggleSwitch, dialog_frame, fit_combo, flow_container, keep_on_screen
 
 
 class _TemplateInput(QLineEdit):
@@ -135,14 +132,8 @@ class FilenameDialog(QDialog):
     def showEvent(self, event):
         # 開窗時游標放在格式最後面，不要整段反白（一按鍵就把格式整個蓋掉）
         super().showEvent(event)
-        # 全域規則是下拉框不照選項撐寬；這兩個選項都短，照實際字寬（含樣式表的內距）放得下最長的
         for combo in (self.format_combo, self.mode_combo):
-            metrics = combo.fontMetrics()
-            longest = max(metrics.horizontalAdvance(combo.itemText(i)) for i in range(combo.count()))
-            option = QStyleOptionComboBox()
-            combo.initStyleOption(option)
-            combo.setMinimumWidth(combo.style().sizeFromContents(
-                QStyle.ContentsType.CT_ComboBox, option, QSize(longest, metrics.height()), combo).width())
+            fit_combo(combo)
         QTimer.singleShot(0, self._place_cursor)
 
     def _place_cursor(self):

@@ -1,27 +1,25 @@
-"""「排版設定」卡片（左側圖示列「排版」）：一鍵排版的設定（排版開關與下拉）。
+"""「排版設定」清單（功能列「排版」）：一鍵排版的設定（排版開關與下拉），最下面是繁簡轉換。
 
 開關狀態存在面板自己身上，改了就存（changed）；一鍵排版、目錄右鍵「套用格式」用 current_options() 讀。
 「合併下行標題」在章節管理（預覽＋套用到本文），不在這裡；只排選取的章在目錄右鍵。
 """
 
-from PySide6.QtCore import QSize, Signal
-from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QGridLayout, QLabel, QStyle, QStyleOptionComboBox, QVBoxLayout, QWidget,
-)
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QCheckBox, QComboBox, QGridLayout, QLabel, QVBoxLayout, QWidget
 
 from core.format_options import KEEP_ORIGINAL, FormatOptions
 from core.paragraph_split import SPLIT_CHOICES, SPLIT_HIGH, SPLIT_MEDIUM, SPLIT_OFF
 from core.text_format import QUOTE_KEEP, QUOTE_STYLES
 from . import i18n
 from .theme import S8, S12, S16
-from .widgets import Divider, PanelScroll, ToggleSwitch, make_card_header
+from .widgets import CardButton, Divider, PanelScroll, ToggleSwitch, fit_combo, make_column_foot, make_column_header
 
 _CHECKBOX_FIELDS = [
     ("reflow_paragraphs", "整理段落換行"),
     ("remove_extra_spaces", "刪除多餘空格"),
 ]
 
-# 開關不放滑鼠提示：切換之後在狀態列說一句這個開關會做什麼。
+# 開關不放滑鼠提示：切換之後在本文下緣的狀態文字說一句這個開關會做什麼。
 OPTION_STATUS = {
     "reflow_paragraphs": "排版時把固定字數斷開的段落接回同一行",
     "remove_extra_spaces": "排版時刪掉行尾與中文字之間的空白，中英數之間的空格保留",
@@ -63,7 +61,7 @@ DIGIT_CHOICES = ["不轉換", "轉全形", "轉半形"]
 def describe_options(options: FormatOptions) -> list:
     """目前會生效的排版項目，用來寫在確認視窗裡。
 
-    從目錄右鍵「套用格式到這幾章」時不一定看得到排版設定卡片，
+    從目錄右鍵「套用格式到這幾章」時不一定看得到排版設定，
     所以要把即將套用的項目列出來，不能只說「要套用格式嗎」。"""
     items = [label for field, label in _CHECKBOX_FIELDS if getattr(options, field)]
     for label, choice, unchanged in (("段落之間", paragraph_choice(options), "保留原樣"),
@@ -91,12 +89,13 @@ def describe_options(options: FormatOptions) -> list:
 
 
 class OptionsPanel(QWidget):
-    # 使用者切換了某個開關：（開關名稱, 開或關, 一句說明）→ 主視窗顯示在狀態列
+    # 使用者切換了某個開關：（開關名稱, 開或關, 一句說明）→ 主視窗寫在狀態文字
     option_toggled = Signal(str, bool, str)
     # 使用者換了某個下拉：（標籤, 選到的值）
     choice_changed = Signal(str, str)
     # 使用者改了任何一項（開關或下拉）：主視窗存成一鍵排版的設定
     changed = Signal()
+    script_convert_requested = Signal()
 
     def __init__(self, initial: FormatOptions, parent=None):
         super().__init__(parent)
@@ -106,10 +105,9 @@ class OptionsPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        header, header_layout = make_card_header("排版設定")
+        header, _header_layout = make_column_header("排版設定")
         root.addWidget(header)
 
-        # 視窗矮時選項要能捲動；「套用格式」固定在捲動區外面的底部，不會被捲走。
         scroll = self._scroll = PanelScroll()
         root.addWidget(scroll, 1)
 
@@ -124,7 +122,7 @@ class OptionsPanel(QWidget):
             # 設定類選項用開關：文字在左、開關靠右
             checkbox = ToggleSwitch(label)
             checkbox.setChecked(getattr(initial, field))
-            # clicked 只在使用者自己切換時送出；還原設定、一鍵排版後歸零不會洗掉狀態列
+            # clicked 只在使用者自己切換時送出；還原設定、一鍵排版後歸零不會洗掉狀態文字
             checkbox.clicked.connect(
                 lambda on, label=label, field=field: self.option_toggled.emit(label, on, OPTION_STATUS[field]))
             checkbox.clicked.connect(lambda _on: self.changed.emit())
@@ -162,16 +160,24 @@ class OptionsPanel(QWidget):
         self.digit_combo = self._add_combo(combos, 2, "數字", DIGIT_CHOICES, digit_default)
         self._align_combo_labels()
 
+        body.addWidget(Divider())
+        self.convert_button = CardButton("languages", "繁簡轉換…")
+        self.convert_button.clicked.connect(self.script_convert_requested.emit)
+        body.addWidget(self.convert_button)
         body.addStretch(1)
 
-        # 這張卡片就是一鍵排版的設定：改了自動記住，排版由工具列的「一鍵排版」或目錄右鍵「套用格式」來做，
-        # 卡片上不另外放套用、保存按鈕（兩組設定容易搞不清楚哪一組會生效）。
-        root.addWidget(Divider())
+        # 這裡就是一鍵排版的設定：改了自動記住，排版由上方的「一鍵排版」或目錄右鍵「套用格式」來做，
+        # 不另外放套用、保存按鈕（兩組設定容易搞不清楚哪一組會生效）。
+        self.foot, foot_layout = make_column_foot()
         self.usage_label = QLabel("用於一鍵排版和目錄右鍵的「套用格式」，變更會自動儲存。")
         self.usage_label.setObjectName("fileLabel")
         self.usage_label.setWordWrap(True)
-        self.usage_label.setContentsMargins(S16, S8, S16, S12)
-        root.addWidget(self.usage_label)
+        foot_layout.addWidget(self.usage_label, 1)
+        root.addWidget(self.foot)
+
+    def focus_target(self) -> QWidget:
+        """打開清單、按 F6 時焦點放哪裡。"""
+        return self._scroll
 
     def _combo_grid(self, body: QVBoxLayout) -> QGridLayout:
         combos = QGridLayout()
@@ -210,22 +216,10 @@ class OptionsPanel(QWidget):
         return combo
 
     def fit_combos(self):
-        """下拉框至少放得下最長的選項。全域規則是下拉框不照選項撐寬（見 widgets.AppWidgetPolisher），
-        但這張卡片的選項都短，照實際字寬（含樣式表的內距）算，字型變大時卡片跟著變寬、不截字。
-        套用主題、切換繁簡之後由主視窗重算卡片寬度前呼叫。"""
+        """下拉框至少放得下最長的選項，不截字。套用主題、切換繁簡之後由主視窗呼叫。"""
         for combo in self.findChildren(QComboBox):
-            metrics = combo.fontMetrics()
-            longest = max(metrics.horizontalAdvance(combo.itemText(i)) for i in range(combo.count()))
-            option = QStyleOptionComboBox()
-            combo.initStyleOption(option)
-            size = combo.style().sizeFromContents(QStyle.ContentsType.CT_ComboBox, option,
-                                                  QSize(longest, metrics.height()), combo)
-            combo.setMinimumWidth(size.width())
-        # the combos sit in the scroll area's own layout, which re-lays out only on its next event:
-        # do it now so the card's minimum width measured right after already counts them
-        layout = self._scroll.content.layout()
-        layout.invalidate()
-        layout.activate()
+            combo.ensurePolished()
+            fit_combo(combo)
 
     def current_options(self, structure_mode: str) -> FormatOptions:
         punct = i18n.combo_value(self.punct_combo)

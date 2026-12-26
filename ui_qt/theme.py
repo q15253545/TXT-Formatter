@@ -20,6 +20,22 @@ SCROLL_W, SCROLL_MIN = 12, 32                     # 捲軸寬（滑塊左右各�
 SWITCH_W, SWITCH_H = 36, 20                       # 開關
 CELL_INSET = 3                                    # Qt 在表格每一格的內容前面固定多留的距離，標題要跟著加才對得齊
 
+# ---------------------------------------------------------------- 版面
+WINDOW_MIN = (680, 480)
+NARROW_BELOW = 950                                # 視窗比這窄：上方固定三列，清單和目錄共用一欄
+HEAD = 56                                         # 上方只有一列（或只有匯出檔名換列）時的第一列
+HEAD_ROWS, HEAD_ROWS_LOW = (48, 44, 36), (44, 40, 32)    # 上方分成三列時各列的高；LOW 是視窗矮的時候
+LIST_WIDE, LIST_WIDE_FROM, LIST_WIDTH, LIST_MIN = 312, 1180, 280, 270     # 清單：視窗 1180 以上預設 312，其餘 280
+TOC_WIDTH, TOC_MIN = 280, 190                     # 目錄：預設 min(280, 視窗寬／6)
+PAPER_MIN = 300                                   # 本文至少留這麼寬，放不下時縮清單和目錄
+BODY_MARGINS = ((760, 56), (420, 32), (0, 20))    # 本文欄寬多少以上 → 文字左右留多少
+NOTE_COLUMN = 248                                 # 右側旁註欄：本文欄寬 760 以上、有旁註時才放
+TAB_BAR, TAB_BAR_SM = 50, 44                      # 直書標籤那一條的寬：一般、窄視窗
+TAB, TAB_ON, TAB_SM, TAB_ON_SM = 37, 44, 34, 39   # 標籤寬：沒選到、選到
+TAB_H, TAB_H_PLAIN = 98, 78                       # 標籤高：有筆數的、沒有筆數的
+TAB_H_LOW, TAB_H_PLAIN_LOW = 71, 42               # 視窗矮的時候
+BADGE = 18                                        # 筆數的圓角底
+
 # ---------------------------------------------------------------- 字型（依序補字：前一個沒有的字由後一個補）
 UI_FONTS = ("Microsoft JhengHei UI", "Segoe UI")
 # TC 缺很多簡體字，同一個家族的 SC 補得齊；兩個都沒裝就整份用正黑體，不會落到系統隨便挑的字型
@@ -247,39 +263,22 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QDialog {{
         background: {t.sheet};
     }}
-    #headerBar, #metadataBar {{
-        background: {t.desk};
-        border: none;
-        border-bottom: {LINE}px solid {t.line};
-    }}
-    #card {{
+    /* 三欄：清單和目錄同色、本文最亮；欄與欄的線由 columns.ColumnHandle 畫 */
+    #column {{
         background: {t.sheet};
-        border: {LINE}px solid {t.line};
-        border-radius: {R_LG}px;
+        border: none;
     }}
-    #card[face="paper"] {{
+    #column[face="paper"] {{
         background: {t.paper};
     }}
-    /* 功能卡片開著時，左側圖示列跟它合成一組：共用外圈的圓角，中間只剩卡片的左框線（main_window._join_side_card） */
-    #card[joinedRight="true"] {{
-        border-right: none;
-        border-top-right-radius: 0;
-        border-bottom-right-radius: 0;
-    }}
-    #card[joinedLeft="true"] {{
-        border-top-left-radius: 0;
-        border-bottom-left-radius: 0;
-    }}
-    #cardHeader, #findPanel, #panelScroll, #panelScrollContent, QFrame#comboPane {{
+    #columnHeader, #findPanel, #panelScroll, #panelScrollContent, QFrame#comboPane {{
         background: transparent;
         border: none;
     }}
-    #cardFooter {{
+    #columnFoot {{
         background: {t.foot};
         border: none;
         border-top: {LINE}px solid {t.line};
-        border-bottom-left-radius: {R_LG - LINE}px;
-        border-bottom-right-radius: {R_LG - LINE}px;
     }}
     #dialogFooter {{
         background: {t.foot};
@@ -288,38 +287,36 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         background: {t.line};
         border: none;
     }}
-    QStatusBar {{
-        background: {t.desk};
-        color: {t.sub};
-        border-top: {LINE}px solid {t.line};
-        font-size: {FS_SM}px;
-        padding: 0 {S4}px;
-    }}
-    QStatusBar::item {{
-        border: none;
-    }}
     QSplitter, QSplitter::handle {{
         background: transparent;
     }}
 
     /* ---------------- 純顯示的文字：不用主色、不上底色 */
-    #cardTitle, #appTitle, QLabel#blockHead, QLabel#reviewTitle, QLabel#resultLine {{
+    #columnTitle, #appTitle, QLabel#blockHead, QLabel#reviewTitle, QLabel#resultLine {{
         font-weight: 600;
     }}
     #dialogIntro {{
         color: {t.sub};
     }}
-    #fileLabel, #footerLabel, #badge, #versionLabel, QLabel#confidence {{
+    #fileLabel, #footerLabel, #badge, #menuHead, QLabel#confidence {{
         font-size: {FS_SM}px;
         color: {t.sub};
+    }}
+    #menuHead {{
+        background: transparent;
+        padding: {S4}px {S12}px;
+    }}
+    #exportName, #exportDirty {{
+        font-size: {FS_SM}px;
+    }}
+    #placeChapter {{
+        font-family: {font_css(BODY_FONTS)};
+        font-weight: 600;
     }}
     #reportTitle {{
         font-size: {FS_SM}px;
         font-weight: 600;
         color: {t.sub};
-    }}
-    #versionLabel {{
-        padding: 0 {S8}px 0 {S4}px;
     }}
     #reportBody {{
         background: transparent;
@@ -359,6 +356,10 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         min-height: {CTL_XS}px;
         padding: 0 {S8}px;
         font-size: {FS_SM}px;
+    }}
+    /* 「格式…」跟其他按鈕同一列時一樣高，自己一列時矮一點；字和寬度不變（寬度變了會影響換不換列） */
+    QPushButton[ctl="xs"][tall="true"] {{
+        min-height: {CTL}px;
     }}
     QPushButton#cardButton {{
         text-align: left;
@@ -408,6 +409,9 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         text-align: left;
         padding: 0 {S24 + S4}px 0 {S12}px;
     }}
+    QPushButton#menuButton[ctl="sm"] {{
+        padding: 0 {S24}px 0 {S8}px;
+    }}
     /* 動作＋旁邊的箭頭：看起來是同一顆分兩半 */
     QPushButton[split="left"] {{
         border-top-right-radius: 0;
@@ -417,10 +421,6 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         border-top-left-radius: 0;
         border-bottom-left-radius: 0;
         padding: 0 {S8}px;
-    }}
-    /* 工具列只剩圖示時按鈕是正方形：左右不留內距，圖示才不會被縮小 */
-    QPushButton[compact="true"] {{
-        padding: 0;
     }}
     /* 多選的選項：選中加有色框 */
     QPushButton#blockChip {{
@@ -468,17 +468,20 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QToolButton[filled="true"]:disabled {{
         background: {t.control_off};
     }}
-    /* 左側圖示列：圖示在上、名稱在下 */
-    QToolButton#railButton {{
-        padding: {S4}px 0;
-        min-width: {ROW_2}px;
+    /* 縮放：－、百分比、＋ 併成一組，底由外框畫 */
+    #stepper {{
+        background: {t.control};
+        border: none;
+        border-radius: {R_SM}px;
+    }}
+    QPushButton#stepValue {{
+        background: transparent;
+        min-height: {CTL_SM}px;
+        padding: 0;
         font-size: {FS_SM}px;
     }}
-    QToolButton#railButton:checked {{
-        font-weight: 600;
-    }}
-    QToolButton#railButton:disabled {{
-        color: {t.faint};
+    QPushButton#stepValue:hover {{
+        background: {t.control};
     }}
 
     /* ---------------- 輸入：稿紙色＋細框＋底線，灰底會像停用 */
@@ -506,10 +509,54 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QLineEdit[ctl="sm"]:focus, QSpinBox[ctl="sm"]:focus {{
         min-height: {CTL_SM - LINE - FOCUS}px;
     }}
+    /* 數字框要連上限一起給：Qt 會在最小高度外再多加 3px，就跟旁邊的控制項不同高 */
+    QSpinBox {{
+        max-height: {CTL - 2 * LINE}px;
+    }}
+    QSpinBox:focus {{
+        max-height: {CTL - LINE - FOCUS}px;
+    }}
+    QSpinBox[ctl="sm"] {{
+        max-height: {CTL_SM - 2 * LINE}px;
+    }}
+    QSpinBox[ctl="sm"]:focus {{
+        max-height: {CTL_SM - LINE - FOCUS}px;
+    }}
     QLineEdit:disabled, QSpinBox:disabled {{
         background: {t.control_off};
         border-color: {t.line};
         color: {t.faint};
+    }}
+    /* 書籍資料：沒有框和底，底線＝可以改；滑過、編輯中才像輸入欄 */
+    QLineEdit#bookField, QLineEdit#bookTitle {{
+        background: transparent;
+        border: none;
+        border-bottom: {LINE}px solid {t.edge};
+        border-radius: 0;
+        padding: 0 {S8}px;
+        min-height: {CTL - LINE}px;
+    }}
+    QLineEdit#bookTitle {{
+        font-family: {font_css(BODY_FONTS)};
+        font-size: {SERIF_PX}px;
+        font-weight: 600;
+    }}
+    QLineEdit#bookField[role="author"] {{
+        color: {t.sub};
+    }}
+    QLineEdit#bookField:hover, QLineEdit#bookTitle:hover {{
+        background: {t.control};
+    }}
+    QLineEdit#bookField:focus, QLineEdit#bookTitle:focus {{
+        background: {t.paper};
+        color: {t.ink};
+        border: none;
+        border-bottom: {FOCUS}px solid {t.key};
+        min-height: {CTL - FOCUS}px;
+    }}
+    QLineEdit#bookField:disabled, QLineEdit#bookTitle:disabled {{
+        background: transparent;
+        border-bottom-color: transparent;
     }}
     QPlainTextEdit#wordList {{
         padding: {S4}px;
@@ -555,7 +602,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         background: {t.control};
         border: none;
         border-radius: {R_SM}px;
-        padding: 0 {S24 + S4}px 0 {S8}px;
+        padding: 0 0 0 {S8}px;      /* 右邊由 ::drop-down 的寬度讓出來，再加內距會扣兩次 */
         min-height: {CTL}px;
     }}
     QComboBox:hover {{
@@ -780,7 +827,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QPlainTextEdit {{
         background: transparent;
         border: none;
-        padding: {S16}px {S24}px;
+        padding: 0;                 /* 本文左右留白在捲軸裡面，由 widgets.Editor 設 */
         placeholder-text-color: {t.sub};
         selection-background-color: {t.find_now};
         selection-color: {t.ink};
@@ -891,11 +938,6 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         border: none;
         padding: {S4}px {S8}px;
         font-size: {FS_SM}px;
-    }}
-    QFrame#scrollEnds {{
-        background: {t.paper};
-        border: {LINE}px solid {t.line};
-        border-radius: {R_MD}px;
     }}
     QFrame#dropZone {{
         background: {t.paper};

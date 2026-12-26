@@ -254,7 +254,7 @@ class PreviewTable(QTableWidget):
     def set_rows_checked(self, rows, checked: bool):
         """勾選／取消勾選這幾列：一格一格改勾選狀態，表格的擁有者照平常的 itemChanged 更新自己的記錄。"""
         state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
-        # batch_checking：擁有者每改一格就重算狀態列的話，幾千列要算幾千次；這段期間先只記勾選，
+        # batch_checking：擁有者每改一格就重算狀態文字的話，幾千列要算幾千次；這段期間先只記勾選，
         # 改完由 batchChecked 通知一次
         self.batch_checking = True
         try:
@@ -355,6 +355,7 @@ class _FitLastColumn(QObject):
         self._table = table
         self._content_width = 0
         self._content_dirty = True
+        self._fitting = False
         self._user_width = None          # 使用者自己拉過最後一欄：之後照他拉的寬度（至少撐滿）
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -371,6 +372,8 @@ class _FitLastColumn(QObject):
         self._timer.start()
 
     def _section_resized(self, column, _old, new):
+        if self._fitting:
+            return
         if column == self._table.columnCount() - 1:
             self._user_width = new
         else:
@@ -407,9 +410,10 @@ class _FitLastColumn(QObject):
         wanted = self._user_width if self._user_width is not None else self._content_width
         width = max(fill, wanted, MIN_COLUMN_WIDTH)
         if table.columnWidth(column) != width:
-            table.horizontalHeader().blockSignals(True)
+            # 不能擋掉標題列的訊號：表格自己也靠它更新橫向捲軸，擋掉的話要等視窗大小變了才捲得動
+            self._fitting = True
             table.setColumnWidth(column, width)
-            table.horizontalHeader().blockSignals(False)
+            self._fitting = False
             table.viewport().update()
             table.horizontalHeader().viewport().update()
 
