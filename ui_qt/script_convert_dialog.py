@@ -14,6 +14,7 @@ from core.script_convert import (
     BODY_SCRIPT_CHOICES, BODY_SCRIPT_SAMPLE_SOURCE, BODY_SCRIPT_SAMPLES, vocabulary_problems,
 )
 from . import i18n
+from .theme import S8, S12
 from .widgets import ScopeToggle, dialog_frame, keep_on_screen
 
 
@@ -31,8 +32,8 @@ class ScriptConvertDialog(QDialog):
         outer.addWidget(self.tabs, 1)
         convert_page = QWidget()
         root = QVBoxLayout(convert_page)
-        root.setContentsMargins(0, 12, 0, 0)
-        root.setSpacing(10)
+        root.setContentsMargins(0, S12, 0, 0)
+        root.setSpacing(S8)
 
         self.scope_check = ScopeToggle("轉換", selected_count)
         root.addWidget(self.scope_check)
@@ -59,8 +60,8 @@ class ScriptConvertDialog(QDialog):
 
         words_page = QWidget()
         words = QVBoxLayout(words_page)
-        words.setContentsMargins(0, 12, 0, 0)
-        words.setSpacing(8)
+        words.setContentsMargins(0, S12, 0, 0)
+        words.setSpacing(S8)
         keep_label = QLabel("不轉換的詞（一行一個）")
         keep_label.setObjectName("fileLabel")
         words.addWidget(keep_label)

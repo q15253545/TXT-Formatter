@@ -12,6 +12,8 @@ from PySide6.QtWidgets import QSplitter, QWidget
 
 from core.chapter_parse import CN_NUM_FLOAT_PATTERN, compact_toc_label
 
+from .theme import BODY_PX, CTL_XS, S8
+
 MAX_HISTORY_STEPS = 30
 # 復原歷史每步都保存一份完整正文，必須設上限才不會把記憶體吃光。
 MAX_HISTORY_CHARS = 30_000_000
@@ -20,7 +22,7 @@ MIN_HISTORY_STEPS = 3
 # 輸入時多久沒有新的按鍵才視為一次「停頓」、存成一個復原步驟；
 # 不是每個按鍵都存一份，那樣復原歷史會被打字過程灌爆。
 TYPING_CHECKPOINT_DELAY_MS = 450
-SIDE_RAIL_GAP = 10                 # 左側圖示列跟卡片之間的距離（功能卡片開著時是 0：合成一組）
+SIDE_RAIL_GAP = S8                 # 左側圖示列跟卡片之間的距離（功能卡片開著時是 0：合成一組）
 AUTO_TOC_REFRESH_SECONDS = 0.15   # 重建目錄在這之內的書，打字停下來就自動更新目錄
 
 DEFAULT_STRUCTURE_MODE = "自動判斷"
@@ -43,8 +45,7 @@ def packaged_encoding(path: str) -> str | None:
     """Word、EPUB、PDF 讀出來就是 Unicode，沒有文字編碼可偵測、可選：回傳代替編碼名稱的值；TXT 回傳 None。"""
     return _PACKAGED_ENCODINGS.get(os.path.splitext(path)[1].lower())
 
-# 本文字級縮放：基準跟 theme.py 樣式表 * 規則的 font-size 一致。
-EDITOR_BASE_FONT_PX = 14
+EDITOR_BASE_FONT_PX = BODY_PX      # 本文縮放 100% 的字級
 EDITOR_ZOOM_MIN = 50
 EDITOR_ZOOM_MAX = 300
 
@@ -114,7 +115,7 @@ WARM_WAITING_SLICE = 0.04
 # 拖動視窗時才不會一直來回切換。
 COMPACT_TOOLBAR_WIDTH = 880
 FULL_TOOLBAR_WIDTH = 940
-COMPACT_ARROW_WIDTH = 26     # 只顯示圖示時，開啟檔案、匯出 TXT 旁邊的箭頭寬度
+COMPACT_ARROW_WIDTH = CTL_XS     # 只顯示圖示時，開啟檔案、匯出 TXT 旁邊的箭頭寬度
 _NUMBER_WITHOUT_UNIT = re.compile(r"^第\s*(" + CN_NUM_FLOAT_PATTERN + r")[\s　]+\S")
 PENDING_LINE_MAP_LIMIT = 32     # 行號位移累積幾次就折成一張表（見 _push_line_map）
 MERGE_WARN_BYTES = 30_000_000   # 合併的檔合計超過這麼大先問（合成一份後排版、檢查都很慢）

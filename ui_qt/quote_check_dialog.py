@@ -21,7 +21,7 @@ from core.quote_check import (
 )
 from . import dialogs, i18n
 from .sortable_table import HeaderCheckBox, PreviewTable, carry_over, data_index, enable_sorting, limit_rows, make_item, resort, setup_columns
-from .theme import active_tokens
+from .theme import S8, S12, active_tokens
 from .widgets import ChoiceMenuButton, ContextPreview, ScopeToggle, char_opcodes, dialog_frame, size_dialog
 
 # 每種問題該怎麼看待，寫在勾選框的提示裡。
@@ -98,7 +98,7 @@ class _DiffDelegate(QStyledItemDelegate):
         if not text:
             return
         rect = QRectF(style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, widget))
-        rect.adjust(8, 0, -8, 0)          # 跟樣式表的儲存格左右 padding 一致
+        rect.adjust(S8, 0, -S8, 0)          # 跟樣式表的儲存格左右 padding 一致
         changed = set(index.data(_CHANGED_ROLE) or ())     # 每個字都要查一次，用 set 才不會變成平方時間
         focus = index.data(_FOCUS_ROLE)
         tokens = active_tokens()
@@ -135,7 +135,8 @@ class _DiffDelegate(QStyledItemDelegate):
         painter.save()
         x = rect.left()
         right = rect.right()
-        normal_color, diff_color = QColor(tokens.text), QColor(tokens.diff_text)
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        normal_color, diff_color = QColor(tokens.ink), QColor(tokens.mark_on_sel if selected else tokens.mark)
         if start > 0:
             painter.setFont(normal_font)
             painter.setPen(normal_color)
@@ -211,7 +212,7 @@ class QuoteCheckDialog(QDialog):
         self._warm_timer.timeout.connect(self._warm_step)
 
         root, footer = dialog_frame(self, intro="找出引號、斷行、標點與可疑字詞的問題，有正確寫法的可以勾選後一次修正。")
-        root.setSpacing(12)
+        root.setSpacing(S12)
 
         # 「只檢查選取的章節」是範圍，所有工具視窗都放在最上面（預設關著，見 ScopeToggle）。
         self.scope_check = ScopeToggle("檢查", selected_count if self._selected_ranges else 0)
@@ -222,7 +223,7 @@ class QuoteCheckDialog(QDialog):
         # 分隔線統一：同一本書裡 --- 和 === 混用時，由使用者決定要不要統一、統一成哪一種；只列這本書出現過的
         # 樣式（附行數，多的在前），選了之後，其他樣式的分隔線才列成「分隔線不一致」。
         settings_row = QHBoxLayout()
-        settings_row.setSpacing(10)
+        settings_row.setSpacing(S8)
         self.kind_buttons = {}
         for title, labels in (("檢查項目", {key: label for key, label in QUOTE_PROBLEM_LABELS.items()
                                             if key != _SEPARATOR_KIND}),
@@ -235,7 +236,7 @@ class QuoteCheckDialog(QDialog):
             button.changed.connect(self._refresh)
             self.kind_buttons[title] = button
             settings_row.addWidget(button)
-            settings_row.addSpacing(8)
+            settings_row.addSpacing(S8)
         separator_label = QLabel("分隔線統一成")
         separator_label.setObjectName("fileLabel")
         settings_row.addWidget(separator_label)
@@ -479,11 +480,11 @@ class QuoteCheckDialog(QDialog):
         fix = problem["fix"]
         if fix:
             # 可以修正的：直接顯示修正後的樣子，同一行標出改動（fix 的範圍是 raw_lines 的索引，不含 end）
-            self.preview.show_fix(self._raw_lines, fix["start"], fix["end"] - 1, fix["after"], "diff_text")
+            self.preview.show_fix(self._raw_lines, fix["start"], fix["end"] - 1, fix["after"], "mark")
         else:
             # 只是提醒的：那一行加底色，字不換色（problem["line"] 從 1 起算）
             row = problem["line"] - 1
-            self.preview.show_rows(self._raw_lines, row, row, "text")
+            self.preview.show_rows(self._raw_lines, row, row, "ink")
         return problem
 
     def _set_all_checked(self, checked: bool):

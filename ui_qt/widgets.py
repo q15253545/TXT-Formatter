@@ -1,20 +1,23 @@
-"""共用的小型元件：圓角卡片容器、依主題與 hover 狀態換色的圖示按鈕、
-攔截 Ctrl+Z/Ctrl+Shift+Z 交給自訂復原系統的編輯器、繁／簡切換鈕。"""
+"""共用元件：按鈕、開關、切換、卡片、提示列、焦點框，和攔截 Ctrl+Z／Ctrl+Shift+Z 交給自訂復原系統的編輯器。
+
+哪一種情況用哪一個元件見 DESIGN.md 的對照表。顏色在畫的時候才從 active_tokens() 取；換主題時
+refresh_theme(視窗) 會叫裡面每個有 refresh_theme 方法的元件重畫，元件不用自己記顏色。"""
 
 import difflib
 
 from PySide6.QtCore import (
-    Property, QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation,
+    Property, QEasingCurve, QEvent, QModelIndex, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
-    QColor, QFont, QGuiApplication, QKeySequence, QPainter, QPainterPath, QPen, QTextBlockFormat,
+    QColor, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPainter, QPainterPath, QPen, QTextBlockFormat,
     QTextCharFormat, QTextCursor, QTextLayout,
 )
+from shiboken6 import isValid
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPlainTextEdit,
+    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPlainTextEdit, QProgressBar,
     QPushButton, QScrollArea,
-    QSizePolicy, QSplitter, QSplitterHandle, QStyle, QStyleOptionViewItem, QTabBar, QTextEdit, QSlider, QSpinBox, QStyledItemDelegate, QToolButton, QVBoxLayout,
+    QSizePolicy, QSplitter, QSplitterHandle, QStyle, QStyleOptionButton, QStyleOptionViewItem, QStylePainter, QTabBar, QTextEdit, QSlider, QSpinBox, QStyledItemDelegate, QToolButton, QVBoxLayout,
     QTreeWidget, QWidget,
 )
 
@@ -23,10 +26,126 @@ from core.title_markers import EXPORT_MARKER_REGEX
 
 from . import i18n, icons
 from .text_positions import PositionMap
-from .theme import active_tokens
+from .theme import (
+    BAR, CTL, CTL_SM, CTL_XS, FOCUS, FS_SM, ICON, ICON_LG, IMAGE_PX, LINE, R_IN, R_SM, S4, S8, S12, S16, S24, SWITCH_H, SWITCH_W,
+    active_tokens,
+)
 
 
-_TRACK_W, _TRACK_H, _KNOB_MARGIN, _TOGGLE_GAP = 36, 20, 2, 12
+def qcolor(value: str) -> QColor:
+    """token 的顏色（#RRGGBB 或 rgba(r, g, b, a)）轉成 QColor。"""
+    if value.startswith("rgba("):
+        return QColor(*(int(part) for part in value[5:-1].split(",")))
+    return QColor(value)
+
+
+def refresh_theme(root: QWidget):
+    """換主題：root 裡自己取色的元件（圖示、自繪、預覽）照新主題重畫。"""
+    for widget in root.findChildren(QWidget):
+        refresh = getattr(widget, "refresh_theme", None)
+        if refresh is not None:
+            refresh()
+
+
+class FocusRing(QWidget):
+    """鍵盤焦點框：整個程式只有這一個，跟著焦點移到那個控制項外面 1px（貼著邊放不下時畫在裡面）。
+
+    樣式表的 :focus 做不到：框線畫在控制項裡面，實心按鈕上看不見，也沒辦法只在用鍵盤時出現。
+    用滑鼠點過的控制項不畫；輸入欄用自己的底線表示焦點（theme.py）。
+    自繪元件想指定框住哪一塊，提供 focus_rect()（自己座標的 QRect）。"""
+
+    _KEYS = {Qt.Key.Key_Tab, Qt.Key.Key_Backtab, Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right,
+             Qt.Key.Key_Home, Qt.Key.Key_End, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_Space, Qt.Key.Key_F6}
+
+    def __init__(self):
+        super().__init__()
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.target = None
+        self._inside = False
+        self.hide()
+
+    @staticmethod
+    def rect_for(widget):
+        """（要框住的範圍, 一定畫在裡面）；不用框的元件回傳 None。"""
+        if widget is None or widget.window().windowType() == Qt.WindowType.Popup:
+            return None
+        custom = getattr(widget, "focus_rect", None)
+        if custom is not None:
+            return custom(), False
+        if isinstance(widget, QAbstractItemView):
+            return widget.rect(), True
+        if isinstance(widget, QTabBar):
+            return widget.tabRect(widget.currentIndex()), True
+        if isinstance(widget, QCheckBox):
+            option = QStyleOptionButton()
+            widget.initStyleOption(option)
+            return widget.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, widget), False
+        if isinstance(widget, (QAbstractButton, QComboBox, QSlider)):
+            return widget.rect(), False
+        return None
+
+    def show_for(self, widget):
+        """widget 是 None 或不用框的元件：收起來。"""
+        if self.target is not None and isValid(self.target):
+            self.target.removeEventFilter(self)
+        found = self.rect_for(widget)
+        self.target = widget if found else None
+        if not found:
+            self.hide()
+            return
+        # 清單的框是它自己的子元件；其他的跟控制項同一層，捲動時一起動、一起被切掉。
+        # QSplitter 會把加進來的子元件當成一格，也改掛在控制項自己身上
+        parent = widget.parentWidget()
+        if found[1] or parent is None or isinstance(parent, QSplitter):
+            parent = widget
+        if self.parentWidget() is not parent:
+            self.setParent(parent)
+        widget.installEventFilter(self)
+        self.place()
+        self.show()
+        self.raise_()
+
+    def place(self):
+        if self.target is None or not isValid(self.target):
+            return
+        rect, inside = self.rect_for(self.target)
+        if self.parentWidget() is not self.target:
+            rect = QRect(self.target.mapToParent(rect.topLeft()), rect.size())
+            room = LINE + FOCUS
+            outer = rect.adjusted(-room, -room, room, room)
+            inside = inside or not self.parentWidget().rect().contains(outer)
+            rect = rect if inside else outer
+        else:
+            inside = True
+        self._inside = inside
+        self.setGeometry(rect)
+        self.update()
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind in (QEvent.Type.Move, QEvent.Type.Resize):
+            self.place()
+        elif kind == QEvent.Type.KeyPress and isinstance(watched, QTabBar):
+            QTimer.singleShot(0, self, self.place)       # 左右鍵換分頁：換完才知道框哪一頁
+        elif kind == QEvent.Type.Hide:
+            self.hide()
+        return False
+
+    def paintEvent(self, _event):
+        tokens = active_tokens()
+        filled = self._inside and self.target is not None and self.target.objectName() == "primary"
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(tokens.key_text if filled else tokens.key), FOCUS))
+        half = FOCUS / 2
+        radius = R_SM if self._inside else R_SM + LINE + half
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(half, half, -half, -half), radius, radius)
+        painter.end()
+
+
+_TOGGLE_GAP = S12
 
 
 class ToggleSwitch(QCheckBox):
@@ -84,8 +203,8 @@ class ToggleSwitch(QCheckBox):
 
     def sizeHint(self):
         metrics = self.fontMetrics()
-        width = metrics.horizontalAdvance(self.text()) + _TOGGLE_GAP + _TRACK_W + 2
-        return QSize(width, max(metrics.height(), _TRACK_H) + 6)
+        gap = _TOGGLE_GAP if self.text() else 0
+        return QSize(metrics.horizontalAdvance(self.text()) + gap + SWITCH_W, max(metrics.height(), SWITCH_H) + S8)
 
     def minimumSizeHint(self):
         return self.sizeHint()
@@ -93,42 +212,42 @@ class ToggleSwitch(QCheckBox):
     def hitButton(self, pos):
         return self.rect().contains(pos)      # 整列都可以點，不只開關本身
 
+    def _track(self) -> QRect:
+        return QRect(self.width() - SWITCH_W, (self.height() - SWITCH_H) // 2, SWITCH_W, SWITCH_H)
+
+    def focus_rect(self) -> QRect:
+        return self._track()
+
     def paintEvent(self, _event):
         tokens = active_tokens()
+        enabled = self.isEnabled()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        enabled = self.isEnabled()
-        if not enabled:
-            painter.setOpacity(0.45)
-        rect = self.rect()
-        track = QRectF(rect.right() - _TRACK_W - 1, (rect.height() - _TRACK_H) / 2, _TRACK_W, _TRACK_H)
-        painter.setPen(QColor(tokens.text))
+        track = QRectF(self._track())
+        painter.setPen(QColor(tokens.ink if enabled else tokens.faint))
         painter.setFont(self.font())
-        text_rect = QRectF(rect.left(), rect.top(), max(0.0, track.left() - _TOGGLE_GAP - rect.left()), rect.height())
+        text_rect = QRectF(0, 0, max(0.0, track.left() - _TOGGLE_GAP), self.height())
         text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, int(text_rect.width()))
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
-        # 軌道：關＝半透明淡灰、開＝主要按鈕色，滑動時兩色漸變
-        off = QColor(tokens.text_faint)
-        off.setAlpha(120)
-        on = QColor(tokens.accent)
+        if not enabled:
+            painter.setOpacity(0.5)
+        # 軌道：關＝淡底、開＝主色；圓鈕：關＝稿紙色加看得清楚的邊、開＝主色上的字色。滑動時漸變
         t = self._offset
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(round(off.red() + (on.red() - off.red()) * t),
-                                round(off.green() + (on.green() - off.green()) * t),
-                                round(off.blue() + (on.blue() - off.blue()) * t),
-                                round(off.alpha() + (255 - off.alpha()) * t)))
-        painter.drawRoundedRect(track, _TRACK_H / 2, _TRACK_H / 2)
-        knob = _TRACK_H - _KNOB_MARGIN * 2
-        x = track.left() + _KNOB_MARGIN + (_TRACK_W - _KNOB_MARGIN * 2 - knob) * t
-        painter.setBrush(QColor("#FFFFFF"))
-        painter.drawEllipse(QRectF(x, track.top() + _KNOB_MARGIN, knob, knob))
-        if self.hasFocus() and enabled:          # 鍵盤焦點（Tab 過來、空白鍵切換）
-            focus = QColor(tokens.icon_hover)      # 焦點框跟其他控制項一樣用互動色
-            focus.setAlpha(90)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(focus)
-            painter.drawRoundedRect(track.adjusted(-2, -2, 2, 2), _TRACK_H / 2 + 2, _TRACK_H / 2 + 2)
+        painter.setBrush(_mix(qcolor(tokens.control_hover), QColor(tokens.key), t))
+        painter.drawRoundedRect(track, SWITCH_H / 2, SWITCH_H / 2)
+        knob = SWITCH_H - 2 * R_IN - LINE
+        margin = (SWITCH_H - knob) / 2
+        x = track.left() + margin + (SWITCH_W - 2 * margin - knob) * t
+        painter.setPen(QPen(_mix(QColor(tokens.edge), QColor(tokens.key_text), t), LINE))
+        painter.setBrush(_mix(QColor(tokens.paper), QColor(tokens.key_text), t))
+        painter.drawEllipse(QRectF(x, track.top() + margin, knob, knob))
         painter.end()
+
+
+def _mix(first: QColor, second: QColor, amount: float) -> QColor:
+    """兩色之間的漸變（含透明度）；amount 0＝first、1＝second。"""
+    return QColor(*(round(a + (b - a) * amount) for a, b in zip(first.getRgb(), second.getRgb())))
 
 
 class CompactToggle(ToggleSwitch):
@@ -160,7 +279,7 @@ class ScopeToggle(CompactToggle):
 
 
 class ThemeButton(QToolButton):
-    """工具列的主題按鈕：按鈕上畫目前主題的雙色圓點（左半底色、右半主要按鈕色），
+    """工具列的主題按鈕：按鈕上畫目前主題的雙色圓點（左半桌面色、右半主色），
     點了跳出主題選單。選單依序列出淺色系、分隔線、深色系，目前的主題打勾。"""
 
     themeSelected = Signal(str)
@@ -170,15 +289,17 @@ class ThemeButton(QToolButton):
         self._themes = list(themes)
         self._current = None
         self.setObjectName("toolbarButton")
+        self.setProperty("filled", True)
+        self.setFixedSize(CTL, CTL)
         self.setToolTip(tooltip)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setIconSize(QSize(20, 20))
+        self.setIconSize(QSize(ICON_LG, ICON_LG))
         self.clicked.connect(self._show_menu)
 
     def set_current(self, name: str):
         self._current = name
         tokens = next((t for t in self._themes if t.name == name), self._themes[0])
-        self.setIcon(icons.make_swatch_icon(tokens.bg, tokens.primary_bg, 20))
+        self.setIcon(icons.make_swatch_icon(tokens.desk, tokens.key, ICON_LG))
 
     def build_menu(self) -> QMenu:
         """組出選單（不 exec，方便測試）。"""
@@ -190,7 +311,7 @@ class ThemeButton(QToolButton):
             previous_dark = tokens.is_dark
             # 「\t」後面的字會靠右顯示（選單的快速鍵欄位），拿來放目前主題的打勾。
             label = i18n.T(tokens.label) + ("\t✓" if tokens.name == self._current else "")
-            action = menu.addAction(icons.make_swatch_icon(tokens.bg, tokens.primary_bg, 16), label)
+            action = menu.addAction(icons.make_swatch_icon(tokens.desk, tokens.key, ICON), label)
             action.setIconVisibleInMenu(True)
             action.setData(tokens.name)
             action.triggered.connect(lambda _checked=False, name=tokens.name: self.themeSelected.emit(name))
@@ -198,7 +319,7 @@ class ThemeButton(QToolButton):
 
     def _show_menu(self):
         menu = self.build_menu()
-        menu.exec(self.mapToGlobal(QPoint(0, self.height() + 4)))
+        menu.exec(self.mapToGlobal(QPoint(0, self.height() + S4)))
         menu.deleteLater()
 
 
@@ -209,7 +330,7 @@ class FlowLayout(QLayout):
     撐出邊界；這個版面照實際寬度決定一列放幾個。uniform=True 時每一格都用
     最寬那一項的寬度，排出來仍然像對齊的表格，只是欄數會跟著寬度變。"""
 
-    def __init__(self, parent=None, h_spacing: int = 18, v_spacing: int = 6, uniform: bool = False):
+    def __init__(self, parent=None, h_spacing: int = S16, v_spacing: int = S8, uniform: bool = False):
         super().__init__(parent)
         self._items: list = []
         self._h_spacing = h_spacing
@@ -279,7 +400,7 @@ class FlowLayout(QLayout):
         return y + line_height - rect.y() + margins.bottom()
 
 
-def flow_container(uniform: bool = False, h_spacing: int = 18, v_spacing: int = 6):
+def flow_container(uniform: bool = False, h_spacing: int = S16, v_spacing: int = S8):
     """回傳（放在一般版面裡的 QWidget, 往裡面加元件用的 FlowLayout）。
 
     包一層 QWidget 是為了讓外層的 QVBoxLayout 照「這個寬度需要幾列」給高度。"""
@@ -437,43 +558,83 @@ class AppWidgetPolisher(QObject):
     6. 捲動區一律預留直向捲軸的位置（見 reserve_scrollbar_gutter）。
     7. 點得下去的元件用手指游標。
     8. 選單不畫 Qt 自己帶的圖示（右鍵選單的剪下、貼上…）：那些圖示的顏色跟著 Windows 的深淺色走，
-       不跟本程式的主題，淺色主題會變成白底白圖示。要畫的（主題色塊）自己設 setIconVisibleInMenu。"""
+       不跟本程式的主題，淺色主題會變成白底白圖示。要畫的（主題色塊）自己設 setIconVisibleInMenu。
+    9. 鍵盤焦點框（FocusRing）：最後一次操作是鍵盤才畫，用滑鼠就收起來。
+    10. 進度條只有一條細線，數字寫在它上面的文字裡。"""
 
     _HINTING = QFont.HintingPreference.PreferFullHinting
-    _FONT_EVENTS = (QEvent.Type.Polish, QEvent.Type.FontChange)
+
+    _KINDS = {QEvent.Type.Polish, QEvent.Type.FontChange, QEvent.Type.Show, QEvent.Type.KeyPress,
+              QEvent.Type.MouseButtonPress}
 
     def __init__(self, parent=None):
         super().__init__(parent)
         QApplication.setAttribute(Qt.ApplicationAttribute.AA_DontShowIconsInMenus)
+        self._keyboard = False
+        self._ring = None
+        QApplication.instance().focusChanged.connect(self._on_focus_changed)
+
+    def focus_ring(self) -> FocusRing:
+        # 框掛在別人的視窗裡，那個視窗關掉時會一起被刪掉
+        if self._ring is None or not isValid(self._ring):
+            self._ring = FocusRing()
+        return self._ring
+
+    def _on_focus_changed(self, _old, new):
+        if self._keyboard and new is not None:
+            self.focus_ring().show_for(new)
+        elif self._ring is not None and isValid(self._ring):
+            self._ring.show_for(None)
+
+    def _track_input(self, kind, event):
+        if kind == QEvent.Type.MouseButtonPress:
+            if self._keyboard:
+                self._keyboard = False
+                self._on_focus_changed(None, None)
+        elif not self._keyboard and event.key() in FocusRing._KEYS:
+            self._keyboard = True
+            self._on_focus_changed(None, QApplication.focusWidget())
 
     def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind not in self._KINDS:              # 每個事件都會經過這裡，不處理的盡早離開
+            return False
+        if kind in (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress):
+            self._track_input(kind, event)
+            return False
+        if not isinstance(watched, QWidget):
+            return False
         # 4. 介面切成簡體時，之後才打開的對話框、右鍵選單在顯示前轉換文字。
-        if (event.type() == QEvent.Type.Show and i18n.is_simplified()
-                and isinstance(watched, QWidget) and watched.isWindow()):
-            i18n.retranslate(watched)
-        if event.type() in self._FONT_EVENTS and isinstance(watched, QWidget):
-            font = watched.font()
-            if font.hintingPreference() != self._HINTING:
-                font.setHintingPreference(self._HINTING)
-                watched.setFont(font)
-        if (event.type() == QEvent.Type.Polish and isinstance(watched, (QPushButton, QToolButton))
+        if kind == QEvent.Type.Show:
+            if i18n.is_simplified() and watched.isWindow():
+                i18n.retranslate(watched)
+            return False
+        font = watched.font()
+        if font.hintingPreference() != self._HINTING:
+            font.setHintingPreference(self._HINTING)
+            watched.setFont(font)
+        if kind == QEvent.Type.Polish:
+            self._polish(watched)
+        return False
+
+    @staticmethod
+    def _polish(watched):
+        if (isinstance(watched, (QPushButton, QToolButton))
                 and watched.focusPolicy() in (Qt.FocusPolicy.StrongFocus, Qt.FocusPolicy.ClickFocus)):
             watched.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        if event.type() == QEvent.Type.Polish and isinstance(watched, QComboBox):
-            if not watched.property("styledPopup"):
-                watched.setProperty("styledPopup", True)
-                watched.setItemDelegate(QStyledItemDelegate(watched))
-                watched.setSizeAdjustPolicy(
-                    QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-                watched.setMinimumContentsLength(3)
-        if event.type() == QEvent.Type.Polish and isinstance(watched, QAbstractScrollArea):
+        if isinstance(watched, QComboBox) and not watched.property("styledPopup"):
+            watched.setProperty("styledPopup", True)
+            watched.setItemDelegate(QStyledItemDelegate(watched))
+            watched.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            watched.setMinimumContentsLength(3)
+        if isinstance(watched, QAbstractScrollArea):
             reserve_scrollbar_gutter(watched)
+        if isinstance(watched, QProgressBar):
+            watched.setTextVisible(False)
         # 7. 點得下去的一律是手指游標（按鈕、勾選框、開關、分頁、下拉框），在這裡統一套，
         #    新元件不用各自設定；輸入框、本文是文字游標，表格、目錄這種選取清單維持箭頭。
-        if (event.type() == QEvent.Type.Polish and isinstance(watched, _CLICKABLE)
-                and not watched.testAttribute(Qt.WidgetAttribute.WA_SetCursor)):
+        if isinstance(watched, _CLICKABLE) and not watched.testAttribute(Qt.WidgetAttribute.WA_SetCursor):
             watched.setCursor(Qt.CursorShape.PointingHandCursor)
-        return False
 
 
 _CLICKABLE = (QAbstractButton, QComboBox, QTabBar)
@@ -502,11 +663,6 @@ def reserve_scrollbar_gutter(area):
     mark_idle(bar.minimum(), bar.maximum())
 
 
-# 三張卡片（格式選項／章節管理、目錄、本文）的標題列一律同一個高度：
-# 以沒有圖示按鈕的「本文」為準，剛好容得下目錄那排 30px 高的圖示按鈕。
-CARD_HEADER_HEIGHT = 44
-
-
 def make_card_header(title_text: str, with_stretch: bool = True):
     """回傳（標題列 widget, 可以繼續往右塞按鈕的 layout）。
 
@@ -514,10 +670,10 @@ def make_card_header(title_text: str, with_stretch: bool = True):
     （本文卡片的麵包屑）：留著這裡的彈簧的話，兩者會平分空間。"""
     header = QWidget()
     header.setObjectName("cardHeader")
-    header.setFixedHeight(CARD_HEADER_HEIGHT)
+    header.setFixedHeight(BAR)
     layout = QHBoxLayout(header)
-    layout.setContentsMargins(16, 0, 10, 0)
-    layout.setSpacing(4)
+    layout.setContentsMargins(S16, 0, S8, 0)
+    layout.setSpacing(S4)
     title = QLabel(title_text)
     title.setObjectName("cardTitle")
     layout.addWidget(title)
@@ -601,8 +757,8 @@ class VDivider(QFrame):
         super().__init__(parent)
         self.setObjectName("divider")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedWidth(1)
-        self.setFixedHeight(24)
+        self.setFixedWidth(LINE)
+        self.setFixedHeight(S24)
 
 
 class _DialogEnterKey(QObject):
@@ -649,9 +805,9 @@ class _DialogEnterKey(QObject):
                 target.setFocus()
 
 
-def dialog_frame(dialog, margins=(20, 18, 20, 14), enter_submits: bool = False, intro: str = ""):
-    """功能視窗的版面：上面放內容，最下面一條貫穿整個視窗的分隔線，線下面是按鈕列
-    （跟側邊卡片置底的按鈕同一種做法）。回傳（內容用的 QVBoxLayout, 按鈕列用的 QHBoxLayout）。
+def dialog_frame(dialog, margins=(S16, S16, S16, S12), enter_submits: bool = False, intro: str = ""):
+    """功能視窗的版面：上面放內容，最下面一條貫穿整個視窗的分隔線，線下面是按鈕列（底列的底色）。
+    回傳（內容用的 QVBoxLayout, 按鈕列用的 QHBoxLayout）。
 
     enter_submits：只有簡單的確認視窗（新增章節、匯出設定…）在輸入框按 Enter 等於按主要按鈕；
     工具視窗的 Enter 只做那一欄的事。主要按鈕的 objectName 設成 primary 就會是預設按鈕（見 _DialogEnterKey）。
@@ -664,7 +820,7 @@ def dialog_frame(dialog, margins=(20, 18, 20, 14), enter_submits: bool = False, 
     body = QVBoxLayout(body_host)
     left, top, right, bottom = margins
     body.setContentsMargins(left, top, right, bottom)
-    body.setSpacing(12)
+    body.setSpacing(S12)
     if intro:
         label = QLabel(intro)
         label.setObjectName("dialogIntro")
@@ -672,21 +828,24 @@ def dialog_frame(dialog, margins=(20, 18, 20, 14), enter_submits: bool = False, 
         body.addWidget(label)
     outer.addWidget(body_host, 1)
     outer.addWidget(Divider())
-    footer = QHBoxLayout()
-    footer.setContentsMargins(left, 12, right, 14)
-    footer.setSpacing(10)
-    outer.addLayout(footer)
+    footer_host = QWidget()
+    footer_host.setObjectName("dialogFooter")
+    footer_host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    footer = QHBoxLayout(footer_host)
+    footer.setContentsMargins(left, S8, right, S8)
+    footer.setSpacing(S8)
+    outer.addWidget(footer_host)
     return body, footer
 
 
-def pinned_section(dialog, margins=(20, 12, 20, 12)) -> QVBoxLayout:
+def pinned_section(dialog, margins=(S16, S12, S16, S12)) -> QVBoxLayout:
     """dialog_frame 的按鈕列上面再加一段固定在底部的設定（每個分頁都用得到的，例如辨識章節的標題最長）：
     跟按鈕列一樣用貫穿整個視窗的分隔線隔開，不隨內容捲走。回傳放設定用的 QVBoxLayout。"""
     outer = dialog.layout()
     host = QWidget()
     section = QVBoxLayout(host)
     section.setContentsMargins(*margins)
-    section.setSpacing(12)
+    section.setSpacing(S12)
     index = outer.count() - 2          # 按鈕列那條分隔線的位置
     outer.insertWidget(index, host)
     outer.insertWidget(index, Divider())
@@ -695,18 +854,12 @@ def pinned_section(dialog, margins=(20, 12, 20, 12)) -> QVBoxLayout:
 
 class GripSplitter(QSplitter):
     """工具視窗裡上下兩區中間可以拖的分隔：中間畫一條 1px 的線，跟 Divider 同色、同粗細（樣式表畫的漸層線
-    在 150% 縮放下會變成兩三個像素、跟旁邊的分隔線粗細不一），滑鼠移上去變互動色、游標變成上下箭頭。"""
-
-    colors = ("#E2E7EE", "#3869D8")      # （平常, 滑鼠移上去）：主視窗套主題時設定（set_theme_colors）
+    在 150% 縮放下會變成兩三個像素、跟旁邊的分隔線粗細不一），滑鼠移上去變粗、變主色，游標變成上下箭頭。"""
 
     def __init__(self, orientation=Qt.Orientation.Vertical, parent=None):
         super().__init__(orientation, parent)
         self.setChildrenCollapsible(False)
-        self.setHandleWidth(11)
-
-    @classmethod
-    def set_theme_colors(cls, line: str, hover: str):
-        cls.colors = (line, hover)
+        self.setHandleWidth(S12)
 
     def createHandle(self):
         return _GripHandle(self.orientation(), self)
@@ -720,12 +873,13 @@ class _GripHandle(QSplitterHandle):
     def paintEvent(self, event):
         if not self.isEnabled():
             return                      # 停用（旁邊那區收起來、沒有東西可以調）：不畫線
+        tokens = active_tokens()
+        color, thick = (tokens.key, FOCUS) if self.underMouse() else (tokens.line, LINE)
         painter = QPainter(self)
-        color = QColor(GripSplitter.colors[1 if self.underMouse() else 0])
         if self.orientation() == Qt.Orientation.Vertical:
-            painter.fillRect(0, self.height() // 2, self.width(), 1, color)
+            painter.fillRect(0, self.height() // 2, self.width(), thick, QColor(color))
         else:
-            painter.fillRect(self.width() // 2, 0, 1, self.height(), color)
+            painter.fillRect(self.width() // 2, 0, thick, self.height(), QColor(color))
 
     def changeEvent(self, event):
         if event.type() == QEvent.Type.EnabledChange:
@@ -745,97 +899,104 @@ class _GripHandle(QSplitterHandle):
 
 
 class ConditionNote(QWidget):
-    """設定「現在沒作用」時寫在它底下的原因：圓圈驚嘆號＋一句話（UI_RULES：只在沒作用時出現，
+    """設定「現在沒作用」時寫在它底下的原因：圓圈驚嘆號＋一句話（只在沒作用時出現，
     一般開關的說明照舊寫在狀態列，不每個都掛一行）。"""
 
     def __init__(self, text: str, parent=None):
         super().__init__(parent)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+        layout.setSpacing(S8)
         self.icon = QLabel()
         layout.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
         self.label = QLabel(text)
         self.label.setObjectName("fileLabel")
         self.label.setWordWrap(True)
         layout.addWidget(self.label, 1)
+        self.refresh_theme()
         self.hide()
 
-    def set_colors(self, tokens):
-        size = self.label.fontMetrics().height() - 2
-        self.icon.setPixmap(icons.make_icon("circle-alert", tokens.warn_text, size).pixmap(size, size))
-        self.icon.setFixedSize(size, self.label.fontMetrics().height())
+    def refresh_theme(self):
+        self.icon.setPixmap(icons.make_icon("circle-alert", active_tokens().warn, ICON).pixmap(ICON, ICON))
+        self.icon.setFixedSize(ICON, max(ICON, self.label.fontMetrics().height()))
 
 
-class TocSeparatorDelegate(QStyledItemDelegate):
-    """目錄裡的分隔列（三層的書裡沒有收章的「第N部」）：字下面墊一條視窗底色的圓角帶。
-    目錄的樣式表管著項目底色，setBackground 畫不出來，所以在 delegate 裡先畫。"""
+class TocDelegate(QStyledItemDelegate):
+    """目錄每一列的字：部（ROLE）小一級、卷半粗。"""
 
     ROLE = Qt.ItemDataRole.UserRole + 41
 
-    def paint(self, painter, option, index):
-        if index.data(self.ROLE):
-            painter.save()
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(active_tokens().bg))
-            painter.drawRoundedRect(QRectF(option.rect).adjusted(0, 1, 0, -1), 8, 8)
-            painter.restore()
-        super().paint(painter, option, index)
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        part = bool(index.data(self.ROLE))
+        if part or index.model().hasChildren(index):
+            font = QFont(option.font)
+            if part:
+                font.setPixelSize(FS_SM)
+            else:
+                font.setWeight(QFont.Weight.DemiBold)
+            option.font = font
+            option.fontMetrics = QFontMetrics(font)
 
 
 class TocTree(QTreeWidget):
-    """目錄樹。部的分隔列沒有子項目，Qt 只在摺起來時畫箭頭（樣式表的 has-children 要真的有子項目），
-    展開時這裡補畫向下的箭頭，跟卷的箭頭同一個圖示、同一個位置。"""
+    """目錄樹，一列自己畫：底色（選取、滑過）從縮排一路鋪到底，是完整的一塊；箭頭用圖示畫。
+    樣式表做不到：縮排和標題會各自上色、中間有一道縫，::branch 的圖片會被拉大、有鋸齒，
+    部的分隔列（FOLD_ROLE）沒有子項目，Qt 也不會替它畫箭頭。"""
 
     FOLD_ROLE = Qt.ItemDataRole.UserRole + 42
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._hover = QModelIndex()
+        self.setMouseTracking(True)
+
+    def _set_hover(self, index):
+        if index != self._hover:
+            self._hover = index
+            self.viewport().update()
+
+    def mouseMoveEvent(self, event):
+        self._set_hover(self.indexAt(event.position().toPoint()))
+        super().mouseMoveEvent(event)
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.Leave:
+            self._set_hover(QModelIndex())
+        return super().viewportEvent(event)
+
+    def drawRow(self, painter, option, index):
+        tokens = active_tokens()
+        selected = self.selectionModel().isSelected(index)
+        if selected or index == self._hover:
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(qcolor(tokens.sel if selected else tokens.control))
+            painter.drawRoundedRect(QRectF(option.rect), R_SM, R_SM)
+            painter.restore()
+        cell = self.visualRect(index)
+        self.drawBranches(painter, QRect(0, cell.top(), cell.left(), cell.height()), index)
+        item = QStyleOptionViewItem(option)
+        item.rect = cell
+        item.widget = self
+        item.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver
+                        | QStyle.StateFlag.State_HasFocus)
+        if selected:
+            font = QFont(item.font)
+            font.setWeight(QFont.Weight.DemiBold)
+            item.font = font
+        self.itemDelegate().paint(painter, item, index)
+
     def drawBranches(self, painter, rect, index):
-        if index.data(self.FOLD_ROLE) and self.isExpanded(index):
-            # 交給樣式表照「有子項目、展開中」畫，箭頭跟卷的完全一樣
-            option = QStyleOptionViewItem()
-            option.initFrom(self)
-            option.rect = QRect(rect.right() - self.indentation() + 1, rect.top(), self.indentation(), rect.height())
-            option.state |= QStyle.StateFlag.State_Item | QStyle.StateFlag.State_Children | QStyle.StateFlag.State_Open
-            if self.selectionModel().isSelected(index):
-                option.state |= QStyle.StateFlag.State_Selected
-            self.style().drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorBranch, option, painter, self)
-            return
-        super().drawBranches(painter, rect, index)
-
-
-def retheme_window(root, old, new):
-    """換主題時重畫已經開著的視窗（主視窗以外）：圖示的顏色是建立時從主題色取出的色碼，
-    照舊主題查它是哪個主題色，換成新主題的同一個；預覽重畫；自繪的表格重畫。"""
-    names = {}
-    for name in ("icon", "icon_hover", "text_faint", "checked_text", "accent_text", "primary_text"):
-        names.setdefault(getattr(old, name).lower(), name)
-    for name, value in vars(old).items():
-        if isinstance(value, str) and value.startswith("#"):
-            names.setdefault(value.lower(), name)
-
-    def remap(color):
-        name = names.get(color.lower()) if isinstance(color, str) else None
-        return getattr(new, name) if name else color
-
-    for button in root.findChildren(QAbstractButton):
-        if not hasattr(button, "_icon_name") or not hasattr(button, "_color"):
-            continue
-        for attr in ("_color", "_hover_color", "_disabled_color", "_active_color"):
-            if hasattr(button, attr):
-                setattr(button, attr, remap(getattr(button, attr)))
-        if isinstance(button, IconButton):
-            button._refresh_icon(hovering=button.underMouse())
-        else:
-            button._refresh_icon()
-    for preview in root.findChildren(ContextPreview):
-        preview.refresh_theme()
-    for view in root.findChildren(QAbstractItemView):
-        view.viewport().update()
+        if index.data(self.FOLD_ROLE) or index.model().hasChildren(index):
+            name = "chevron-down" if self.isExpanded(index) else "chevron-right"
+            cell = QRect(rect.right() - self.indentation() + 1, rect.top(), self.indentation(), rect.height())
+            icons.make_icon(name, active_tokens().ink, IMAGE_PX).paint(painter, cell)
 
 
 class Divider(QFrame):
-    """1px 分隔線，顏色吃主題的 border token。
+    """1px 分隔線，顏色吃主題的 line token。
 
     不用 QFrame 的 HLine：HLine 是 Qt 自己用調色盤畫的陰影線，樣式表
     改不到它的顏色，畫出來會比卡片邊框、標題列底線深一截。"""
@@ -844,7 +1005,7 @@ class Divider(QFrame):
         super().__init__(parent)
         self.setObjectName("divider")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedHeight(1)
+        self.setFixedHeight(LINE)
 
 
 class ClickableLabel(QLabel):
@@ -868,82 +1029,74 @@ class ClickableLabel(QLabel):
         super().mouseDoubleClickEvent(event)
 
 
-class IconButton(QToolButton):
-    """圖示按鈕：一般／hover／停用三種狀態各自有對應的線條顏色；
-    checkable 時「開啟中」改用 active 顏色。"""
+class _ThemedIcon:
+    """按鈕上的圖示：跟按鈕的字同色（主要按鈕是主色上的字、strong 是主色、risk 是提醒色），停用時變淡。
+    滑過、開啟中只換底色，圖示不換色。"""
 
-    def __init__(self, icon_name: str, tooltip: str, *, size: int = 20, parent=None):
-        super().__init__(parent)
-        self._icon_name = icon_name
-        self._size = size
-        self._color = "#000000"
-        self._hover_color = "#000000"
-        self._disabled_color = "#000000"
-        self._active_color = None
-        self.setToolTip(tooltip)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setIconSize(QSize(size, size))
-        self.toggled.connect(lambda _checked: self._refresh_icon(hovering=self.underMouse()))
+    _ROLES = {"primary": "key_text", "strong": "key", "risk": "warn"}
+
+    _icon_gap = 0             # 圖示跟文字之間，除了 Qt 固定的 4px 再多留幾 px
+
+    def _init_icon(self, icon_name: str, size: int = ICON, gap: int = 0):
+        self._icon_name, self._icon_px, self._icon_gap = icon_name, size, gap
+        self.refresh_theme()
 
     def set_icon_name(self, icon_name: str):
         self._icon_name = icon_name
-        self._refresh_icon(hovering=self.underMouse())
+        self.refresh_theme()
 
-    def set_colors(self, color: str, hover_color: str, disabled_color: str, active_color: str | None = None):
-        self._color = color
-        self._hover_color = hover_color
-        self._disabled_color = disabled_color
-        self._active_color = active_color
-        self._refresh_icon(hovering=self.underMouse())
+    def icon_color(self) -> str:
+        role = self._ROLES.get(self.objectName(), "ink") if self.isEnabled() else "faint"
+        return getattr(active_tokens(), role)
 
-    def _refresh_icon(self, hovering: bool):
-        if not self.isEnabled():
-            color = self._disabled_color
-        elif self.isChecked() and self._active_color:
-            color = self._active_color
-        else:
-            color = self._hover_color if hovering else self._color
-        self.setIcon(icons.make_icon(self._icon_name, color, self._size))
+    def refresh_theme(self):
+        self.setIconSize(QSize(self._icon_px + self._icon_gap, self._icon_px))
+        self.setIcon(icons.make_icon(self._icon_name, self.icon_color(), self._icon_px, self._icon_gap))
 
-    def setEnabled(self, enabled: bool):
-        super().setEnabled(enabled)
-        self._refresh_icon(hovering=False)
-
-    def enterEvent(self, event):
-        self._refresh_icon(hovering=True)
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._refresh_icon(hovering=False)
-        super().leaveEvent(event)
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.EnabledChange:
+            self.refresh_theme()
+        super().changeEvent(event)
 
 
-class IconTextButton(QPushButton):
-    """圖示＋文字的按鈕（工具列的面板切換等），支援 checkable 的「開啟中」樣式。
+# 大家都認得的標準圖示可以沒有底；其他只有圖示的按鈕要有淡底，靜止時就看得出能按
+_BARE_ICONS = {"undo-2", "redo-2", "refresh-cw", "fold-vertical", "unfold-vertical", "arrow-up-to-line",
+               "arrow-down-to-line", "chevron-left", "chevron-right", "ellipsis", "locate", "x"}
+
+
+class IconButton(_ThemedIcon, QToolButton):
+    """只有圖示的按鈕（一定要給滑鼠提示），正方形。ctl：""＝32、"sm"＝28、"xs"＝24。"""
+
+    _SIDES = {"": CTL, "sm": CTL_SM, "xs": CTL_XS}
+
+    def __init__(self, icon_name: str, tooltip: str, *, ctl: str = "", parent=None):
+        super().__init__(parent)
+        self._init_icon(icon_name)
+        self.setFixedSize(self._SIDES[ctl], self._SIDES[ctl])     # 樣式表的最小寬高會再被加上原生的 3px
+        self.setProperty("filled", icon_name not in _BARE_ICONS)
+        self.setToolTip(tooltip)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+
+class IconTextButton(_ThemedIcon, QPushButton):
+    """圖示＋文字的按鈕（工具列的動作等），支援 checkable 的「開啟中」樣式。
 
     用 QPushButton 而不是 QToolButton：QToolButton 的「文字在圖示旁」模式
     會把圖示＋文字靠左排，按鈕比內容寬時右邊空一截；QPushButton 會把
     整組內容水平、垂直都置中。不接受鍵盤焦點：點工具列按鈕不該把焦點
     從本文搶走，也不會因為取得焦點而多出一圈焦點框。"""
 
-    def __init__(self, icon_name: str, text: str, *, checkable: bool = False,
-                 size: int = 18, parent=None):
+    def __init__(self, icon_name: str, text: str, *, checkable: bool = False, parent=None):
         super().__init__(text, parent)
         self.setObjectName("toolbarButton")
         # 視窗太窄時只顯示圖示（見 set_compact）。文字仍然記在 _label 裡，
         # text() 回傳的一律是完整文字，繁簡切換才有東西可以轉。
         self._label = text
         self._compact = False
-        self._icon_name = icon_name
-        self._size = size
-        self._color = "#000000"
-        self._hover_color = "#000000"
-        self._active_color = "#000000"
-        self._disabled_color = None
+        self._init_icon(icon_name, gap=S4 if text else 0)
         self.setCheckable(checkable)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setIconSize(QSize(size, size))
 
     def setText(self, text: str):
         self._label = text
@@ -957,89 +1110,44 @@ class IconTextButton(QPushButton):
         if compact == self._compact:
             return
         self._compact = compact
+        self._icon_gap = 0 if compact or not self._label else S4
+        self.refresh_theme()
         super().setText("" if compact else self._label)
 
-    def set_icon_name(self, icon_name: str):
-        self._icon_name = icon_name
-        self._refresh_icon()
 
-    def set_colors(self, color: str, hover_color: str, active_color: str, disabled_color: str | None = None):
-        """disabled_color：不能按的時候圖示跟文字一樣淡（不給就沿用一般顏色）。"""
-        self._color = color
-        self._hover_color = hover_color
-        self._active_color = active_color
-        self._disabled_color = disabled_color
-        self._refresh_icon()
+class CardButton(_ThemedIcon, QPushButton):
+    """卡片裡的一般按鈕（掃描非正文內容、辨識章節…）：圖示、文字靠左，上下好幾顆時圖示才對得齊。"""
 
-    def _refresh_icon(self):
-        if not self.isEnabled() and self._disabled_color:
-            color = self._disabled_color
-        elif self.isChecked():
-            color = self._active_color
-        else:
-            color = self._hover_color if self.underMouse() else self._color
-        self.setIcon(icons.make_icon(self._icon_name, color, self._size))
-
-    def setChecked(self, checked: bool):
-        super().setChecked(checked)
-        self._refresh_icon()
-
-    def changeEvent(self, event):
-        if event.type() == QEvent.Type.EnabledChange:
-            self._refresh_icon()
-        super().changeEvent(event)
-
-    def enterEvent(self, event):
-        self._refresh_icon()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._refresh_icon()
-        super().leaveEvent(event)
-
-
-class HoverIconButton(QPushButton):
-    """卡片裡的一般按鈕（掃描非正文內容、辨識章節…）：滑鼠移上去時圖示跟文字
-    一起變色（文字色由樣式表的 QPushButton:hover 負責），停用時圖示變淡。"""
-
-    def __init__(self, icon_name: str, text: str, *, size: int = 16, parent=None):
+    def __init__(self, icon_name: str, text: str, *, parent=None):
         super().__init__(text, parent)
-        self.setObjectName("cardButton")        # 圖示、文字靠左：上下好幾顆時圖示才對得齊
-        self._icon_name = icon_name
-        self._size = size
-        self._color = self._hover_color = self._disabled_color = "#000000"
-        self.setIconSize(QSize(size, size))
-
-    def set_colors(self, color: str, hover_color: str, disabled_color: str):
-        self._color = color
-        self._hover_color = hover_color
-        self._disabled_color = disabled_color
-        self._refresh_icon()
-
-    def _refresh_icon(self):
-        if not self.isEnabled():
-            color = self._disabled_color
-        else:
-            color = self._hover_color if self.underMouse() else self._color
-        self.setIcon(icons.make_icon(self._icon_name, color, self._size))
-
-    def enterEvent(self, event):
-        super().enterEvent(event)
-        self._refresh_icon()
-
-    def leaveEvent(self, event):
-        super().leaveEvent(event)
-        self._refresh_icon()
-
-    def changeEvent(self, event):
-        if event.type() == QEvent.Type.EnabledChange:
-            self._refresh_icon()
-        super().changeEvent(event)
+        self.setObjectName("cardButton")
+        self._init_icon(icon_name, gap=S4)
 
 
-class RailButton(QToolButton):
+class MenuButton(QPushButton):
+    """按了跳出選單的按鈕：文字靠左、箭頭固定在右邊。
+    箭頭自己畫：樣式表的 ::menu-indicator 一設，靠左的文字就會貼到按鈕最左邊。"""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setObjectName("menuButton")
+
+    def paintEvent(self, _event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.features &= ~QStyleOptionButton.ButtonFeature.HasMenu
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
+        tokens = active_tokens()
+        color = tokens.ink if self.isEnabled() else tokens.faint
+        arrow = QRect(self.width() - S8 - IMAGE_PX, (self.height() - IMAGE_PX) // 2, IMAGE_PX, IMAGE_PX)
+        icons.make_icon("chevron-down", color, IMAGE_PX).paint(painter, arrow)
+        painter.end()
+
+
+class RailButton(_ThemedIcon, QToolButton):
     """左側圖示列的一格：圖示在上、兩個字的名稱在下，名稱一直顯示（不靠滑鼠提示）。
-    開著的那一格用「開啟中」的顏色；不接受焦點，點了焦點留在本文。"""
+    不接受焦點，點了焦點留在本文。"""
 
     def __init__(self, icon_name: str, text: str, parent=None):
         super().__init__(parent)
@@ -1047,46 +1155,13 @@ class RailButton(QToolButton):
         self.setText(text)
         self.setCheckable(True)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.setIconSize(QSize(20, 20))
+        self._init_icon(icon_name, ICON_LG)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._icon_name = icon_name
-        self._color = self._hover_color = self._active_color = self._disabled_color = "#000000"
-
-    def set_colors(self, color: str, hover_color: str, active_color: str, disabled_color: str):
-        self._color, self._hover_color = color, hover_color
-        self._active_color, self._disabled_color = active_color, disabled_color
-        self._refresh_icon()
-
-    def _refresh_icon(self):
-        if not self.isEnabled():
-            color = self._disabled_color
-        elif self.isChecked():
-            color = self._active_color
-        else:
-            color = self._hover_color if self.underMouse() else self._color
-        self.setIcon(icons.make_icon(self._icon_name, color, 20))
-
-    def setChecked(self, checked: bool):
-        super().setChecked(checked)
-        self._refresh_icon()
 
     def nextCheckState(self):
         # 按下去開關哪張卡片由圖示列決定（一次只開一張），按鈕自己不切換
         pass
-
-    def enterEvent(self, event):
-        super().enterEvent(event)
-        self._refresh_icon()
-
-    def leaveEvent(self, event):
-        super().leaveEvent(event)
-        self._refresh_icon()
-
-    def changeEvent(self, event):
-        if event.type() == QEvent.Type.EnabledChange:
-            self._refresh_icon()
-        super().changeEvent(event)
 
 
 class SideRail(QFrame):
@@ -1099,8 +1174,8 @@ class SideRail(QFrame):
         super().__init__(parent)
         self.setObjectName("card")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(5, 6, 5, 6)
-        layout.setSpacing(4)
+        layout.setContentsMargins(S4, S4, S4, S4)
+        layout.setSpacing(S4)
         self.buttons: dict[str, RailButton] = {}
         for key, icon_name, text in items:
             button = RailButton(icon_name, text)
@@ -1113,10 +1188,6 @@ class SideRail(QFrame):
     def set_active(self, key: str | None):
         for name, button in self.buttons.items():
             button.setChecked(name == key)
-
-    def set_colors(self, tokens):
-        for button in self.buttons.values():
-            button.set_colors(tokens.icon, tokens.icon_hover, tokens.checked_text, tokens.text_faint)
 
 
 class Editor(QPlainTextEdit):
@@ -1140,12 +1211,10 @@ class Editor(QPlainTextEdit):
         self.setUndoRedoEnabled(False)
         self._wheel_accum = 0
         self._show_whitespace = False
-        self._whitespace_color = QColor("#A9B1BE")
-        self._trailing_color = QColor(180, 56, 60, 40)
         # 合併下行標題的預覽：接上章名的標題段落、暫時藏起來的行
         self._preview_blocks: list = []
         self._hidden_blocks: list = []
-        self._preview_color = QColor("#0F7B6C")
+        self._read_colors()
         self.cursorPositionChanged.connect(self._reveal_cursor_block)
 
     # --- 拖曳開檔 -------------------------------------------------------
@@ -1188,11 +1257,18 @@ class Editor(QPlainTextEdit):
         self._show_whitespace = enabled
         self.viewport().update()
 
-    def set_whitespace_colors(self, mark: str, trailing: QColor):
-        self._whitespace_color = QColor(mark)
-        self._trailing_color = QColor(trailing)
-        if self._show_whitespace:
-            self.viewport().update()
+    def _read_colors(self):
+        tokens = active_tokens()
+        self._whitespace_color = QColor(tokens.faint)
+        self._trailing_color = QColor(tokens.mark)
+        self._trailing_color.setAlpha(60 if tokens.is_dark else 38)
+        self._preview_color = QColor(tokens.pencil)
+
+    def refresh_theme(self):
+        self._read_colors()
+        if self._preview_blocks:
+            self._color_title_preview()
+        self.viewport().update()
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -1201,9 +1277,9 @@ class Editor(QPlainTextEdit):
 
     # --- 合併下行標題的預覽 ---------------------------------------------
 
-    def set_title_preview(self, appended: dict, hidden_rows, color: str):
+    def set_title_preview(self, appended: dict, hidden_rows):
         """「自動合併標題」開著時：本文一個字都不改，只在畫面上把章名接在標題後面
-        （非原文色），原本放章名的那幾行先藏起來。appended 是 行號 → 要接上去的章名。
+        （藍筆），原本放章名的那幾行先藏起來。appended 是 行號 → 要接上去的章名。
 
         章名放在那一段排版用的「預編輯區」（輸入法組字用的同一套）：會跟著換行、撐高那一段，
         窄視窗也看得到整個章名（原本畫在標題後面，太長就被視窗截掉）；字型沿用標題本身。
@@ -1219,7 +1295,6 @@ class Editor(QPlainTextEdit):
                 block.setVisible(True)
                 document.markContentsDirty(block.position(), block.length())
         self._preview_blocks, self._hidden_blocks = [], []
-        self._preview_color = QColor(color)
         for row, text in sorted(appended.items()):
             block = document.findBlockByNumber(row)
             if block.isValid():
@@ -1262,12 +1337,6 @@ class Editor(QPlainTextEdit):
         if not block.isVisible():
             block.setVisible(True)
             self.document().markContentsDirty(block.position(), block.length())
-            self.viewport().update()
-
-    def set_preview_color(self, color: str):
-        self._preview_color = QColor(color)
-        if self._preview_blocks:
-            self._color_title_preview()
             self.viewport().update()
 
     def _paint_whitespace(self, clip):
@@ -1383,40 +1452,87 @@ class Editor(QPlainTextEdit):
         super().keyPressEvent(event)
 
 
-class LanguageToggle(QWidget):
-    """介面文字「繁／简」切換：膠囊形底座上兩個選項，選中的那一邊墊一塊
-    白色圓角方塊（依 /icon/繁簡切換 設計稿）。按哪一邊就切到哪一邊，方塊
-    滑過去有一小段動畫。字用字型畫，不用設計稿的向量外框，高解析度螢幕
-    上筆畫才會跟其他介面文字一樣銳利。"""
+class Segmented(QWidget):
+    """切換：底槽＋浮起的一格，選項少、只能選一個、值得直接攤開時用。options：[(代號, 名稱)]。
 
-    toggled = Signal(bool)   # True＝簡體
+    整條是一個 Tab 站，左右鍵換；changed 只在使用者自己換的時候送出，程式設定用 set_value。"""
 
-    _LABELS = ("繁", "简")
+    changed = Signal(str)
+    _INSET = 2                       # 底槽到浮起那一格的距離
 
-    def __init__(self, parent=None):
+    def __init__(self, options, *, height: int = CTL_SM, pad: int = S8, parent=None):
         super().__init__(parent)
-        self._simplified = False
-        self._position = 0.0   # 0＝方塊在「繁」，1＝在「简」
-        self._colors = {}
-        self._hover_index = None   # 滑鼠在哪一邊（0／1），不在上面是 None
+        self._options = list(options)
+        self._value = self._options[0][0]
+        self._position = 0.0         # 浮起的那一格現在畫在第幾格（動畫途中是小數）
+        self._hover_index = None
+        self._height, self._pad = height, pad
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setFixedSize(80, 36)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self._animation = QVariantAnimation(self)
         self._animation.setDuration(160)
         self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._animation.valueChanged.connect(self._on_animation)
+        self._animation.valueChanged.connect(self._move_to)
+        self._fit()
 
-    def set_colors(self, track: str, knob: str, active_text: str, inactive_text: str, shadow: str,
-                   hover_text: str | None = None):
-        self._colors = {"track": QColor(track), "knob": QColor(knob), "active": QColor(active_text),
-                        "inactive": QColor(inactive_text), "shadow": QColor(shadow),
-                        "hover": QColor(hover_text or active_text)}
+    def label(self, name: str) -> str:
+        return i18n.T(name)
+
+    def value(self) -> str:
+        return self._value
+
+    def _index(self, key=None) -> int:
+        return [option for option, _name in self._options].index(self._value if key is None else key)
+
+    def set_value(self, key: str, *, animate: bool = False):
+        self._animation.stop()
+        self._value = key
+        target = float(self._index())
+        if animate and self.isVisible():
+            self._animation.setStartValue(self._position)
+            self._animation.setEndValue(target)
+            self._animation.start()
+        else:
+            self._move_to(target)
+
+    def _move_to(self, position):
+        self._position = float(position)
         self.update()
 
+    def _choose(self, index: int):
+        index = max(0, min(len(self._options) - 1, index))
+        key = self._options[index][0]
+        if key != self._value and self.isEnabled():
+            self.set_value(key, animate=True)
+            self.changed.emit(key)
+
+    # ---- 版面：每一格同寬，浮起的一格滑過去時大小不變
+    def _fit(self):
+        font = QFont(self.font())
+        font.setWeight(QFont.Weight.DemiBold)
+        metrics = QFontMetrics(font)
+        self._cell = max(metrics.horizontalAdvance(self.label(name)) for _key, name in self._options) + 2 * self._pad
+        self.setFixedSize(self._cell * len(self._options) + 2 * self._INSET, self._height)
+
+    def _cell_rect(self, position: float) -> QRectF:
+        return QRectF(self._INSET + self._cell * position, self._INSET, self._cell, self.height() - 2 * self._INSET)
+
+    def _index_at(self, pos) -> int:
+        return max(0, min(len(self._options) - 1, int((pos.x() - self._INSET) // self._cell)))
+
+    def changeEvent(self, event):
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit()
+        super().changeEvent(event)
+
+    def refresh_theme(self):
+        self._fit()
+        self.update()
+
+    # ---- 操作
     def mouseMoveEvent(self, event):
-        index = 1 if event.position().x() >= self.width() / 2 else 0
+        index = self._index_at(event.position())
         if index != self._hover_index:
             self._hover_index = index
             self.update()
@@ -1427,78 +1543,60 @@ class LanguageToggle(QWidget):
         self.update()
         super().leaveEvent(event)
 
-    def is_simplified(self) -> bool:
-        return self._simplified
-
-    def set_simplified(self, value: bool, *, animate: bool = False):
-        value = bool(value)
-        if value == self._simplified and not animate:
-            self._position = 1.0 if value else 0.0
-            self.update()
-            return
-        self._simplified = value
-        target = 1.0 if value else 0.0
-        if animate:
-            self._animation.stop()
-            self._animation.setStartValue(self._position)
-            self._animation.setEndValue(target)
-            self._animation.start()
-        else:
-            self._position = target
-            self.update()
-
-    def _on_animation(self, value):
-        self._position = float(value)
-        self.update()
-
     def mousePressEvent(self, event):
-        if event.button() != Qt.MouseButton.LeftButton or not self.isEnabled():
-            return
-        wanted = event.position().x() >= self.width() / 2
-        if wanted != self._simplified:
-            self.set_simplified(wanted, animate=True)
-            self.toggled.emit(wanted)
-        event.accept()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._choose(self._index_at(event.position()))
+            event.accept()
+
+    def keyPressEvent(self, event):
+        step = {Qt.Key.Key_Left: -1, Qt.Key.Key_Up: -1, Qt.Key.Key_Right: 1, Qt.Key.Key_Down: 1}.get(event.key())
+        if step is None:
+            super().keyPressEvent(event)
+        else:
+            self._choose(self._index() + step)
 
     def paintEvent(self, _event):
-        if not self._colors:
-            return
+        tokens = active_tokens()
+        enabled = self.isEnabled()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        width, height = self.width(), self.height()
-        scale = height / 52.0
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._colors["track"])
-        painter.drawRoundedRect(QRectF(0, 0, width, height), 14 * scale, 14 * scale)
-
-        inset_x, inset_y = 8 * scale, 7 * scale
-        segment = (width - 2 * inset_x) / 2
-        knob = QRectF(inset_x + segment * self._position, inset_y, segment, height - 2 * inset_y)
-        if self.isEnabled():
-            shadow = QColor(self._colors["shadow"])
-            painter.setBrush(shadow)
-            painter.drawRoundedRect(knob.translated(0, 1), 8 * scale, 8 * scale)
-            painter.setBrush(self._colors["knob"])
-            painter.drawRoundedRect(knob, 8 * scale, 8 * scale)
-
-        font = QFont(self.font())
-        font.setPixelSize(max(12, round(height * 0.39)))
-        font.setWeight(QFont.Weight.DemiBold)
-        font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
-        painter.setFont(font)
-        for index, label in enumerate(self._LABELS):
-            rect = QRectF(inset_x + segment * index, 0, segment, height)
-            nearness = 1.0 - abs(self._position - index)
-            color = QColor(self._colors["inactive"])
-            active = self._colors["active"]
-            color.setRedF(color.redF() + (active.redF() - color.redF()) * nearness)
-            color.setGreenF(color.greenF() + (active.greenF() - color.greenF()) * nearness)
-            color.setBlueF(color.blueF() + (active.blueF() - color.blueF()) * nearness)
-            if self._hover_index == index and self.isEnabled():
-                color = self._colors["hover"]      # 滑鼠移上去：跟其他按鈕一樣變成 hover 色
-            painter.setPen(color)
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+        painter.setBrush(qcolor(tokens.control if enabled else tokens.control_off))
+        painter.drawRoundedRect(QRectF(self.rect()), R_SM, R_SM)
+        if self._hover_index not in (None, self._index()) and enabled:
+            painter.setBrush(qcolor(tokens.control))
+            painter.drawRoundedRect(self._cell_rect(self._hover_index), R_IN, R_IN)
+        half = LINE / 2
+        painter.setPen(QPen(QColor(tokens.edge if enabled else tokens.line), LINE))
+        painter.setBrush(QColor(tokens.at) if enabled else Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(self._cell_rect(self._position).adjusted(half, half, -half, -half), R_IN, R_IN)
+        painter.setPen(QColor(tokens.ink if enabled else tokens.faint))
+        for index, (key, name) in enumerate(self._options):
+            font = QFont(self.font())
+            font.setWeight(QFont.Weight.DemiBold if key == self._value else QFont.Weight.Normal)
+            painter.setFont(font)
+            painter.drawText(self._cell_rect(index), Qt.AlignmentFlag.AlignCenter, self.label(name))
         painter.end()
+
+
+class LanguageToggle(Segmented):
+    """介面文字「繁／简」切換。兩個字本身就是選項，不跟著介面轉換。"""
+
+    toggled = Signal(bool)   # True＝簡體
+
+    def __init__(self, parent=None):
+        super().__init__([("t", "繁"), ("s", "简")], height=CTL, pad=S12, parent=parent)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)          # 跟工具列其他按鈕一樣，不把焦點從本文搶走
+        self.changed.connect(lambda key: self.toggled.emit(key == "s"))
+
+    def label(self, name: str) -> str:
+        return name
+
+    def is_simplified(self) -> bool:
+        return self.value() == "s"
+
+    def set_simplified(self, value: bool, *, animate: bool = False):
+        self.set_value("s" if value else "t", animate=animate)
 
 
 DIFF_LIMIT = 400        # 前後相同的部分去掉後，中間超過這麼多字就不細比
@@ -1581,16 +1679,14 @@ class ContextPreview(QTextEdit):
         return neighbours(range(start - 1, -1, -1))[::-1], neighbours(range(end + 1, len(lines)))
 
     def _formats(self, color: str = ""):
-        """color 可以是主題色的名字（"accent"、"ad_mark_text"…）：換主題時 refresh_theme 才換得到新主題的顏色。"""
+        """color 是 token 的名字（"mark"、"ink"…）：換主題時 refresh_theme 才換得到新主題的顏色。"""
         tokens = active_tokens()
-        if color and not color.startswith("#"):
-            color = getattr(tokens, color)
         plain, marked, faint = QTextCharFormat(), QTextCharFormat(), QTextCharFormat()
-        plain.setForeground(QColor(tokens.text))
-        marked.setForeground(QColor(color or tokens.text))
-        faint.setForeground(QColor(tokens.text_muted))
+        plain.setForeground(QColor(tokens.ink))
+        marked.setForeground(QColor(getattr(tokens, color or "ink")))
+        faint.setForeground(QColor(tokens.sub))
         target = QTextBlockFormat()
-        target.setBackground(QColor(tokens.jump_bg))
+        target.setBackground(QColor(tokens.hit))
         return plain, marked, faint, target
 
     def _begin(self):
@@ -1775,9 +1871,7 @@ def snippet_menu(parent, line_edit: QLineEdit, groups) -> QMenu:
 
 def snippet_button(parent, line_edit, groups, tooltip: str) -> IconButton:
     """The small "+" next to an input: a menu of building blocks inserted at the caret."""
-    button = IconButton("plus", tooltip, size=16)
-    tokens = active_tokens()          # windows re-colour their own icon buttons when the theme changes
-    button.set_colors(tokens.icon, tokens.icon_hover, tokens.text_faint)
+    button = IconButton("plus", tooltip)
     menu = snippet_menu(parent, line_edit, groups)
     # popup, not exec: nothing waits on the menu (it stays open while snippets are picked)
     button.clicked.connect(lambda: menu.popup(button.mapToGlobal(button.rect().bottomLeft())))
@@ -1804,8 +1898,8 @@ class DropOverlay(QWidget):
         self.setAcceptDrops(True)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(28, 28, 28, 28)
-        layout.setSpacing(20)
+        layout.setContentsMargins(S24, S24, S24, S24)
+        layout.setSpacing(S16)
         self._zones = {}
         for key, title, text in zones:
             zone = QFrame()
@@ -1881,7 +1975,7 @@ class StayOpenMenu(QMenu):
         super().mouseReleaseEvent(event)
 
 
-class ChoiceMenuButton(QPushButton):
+class ChoiceMenuButton(MenuButton):
     """一組多選（偵測類型、檢查項目）收成一顆下拉按鈕：按鈕寫「全部 8 項」「6／8 項」，
     點開是一排可以連續勾的選項，最上面「全部」一次全選或全不選（不攤開一整片勾選框，表格多出高度）。
     items：[(代號, 名稱, 說明)]；說明放在選項的滑鼠提示（選單裡的文字只放名稱）。"""
@@ -1889,8 +1983,7 @@ class ChoiceMenuButton(QPushButton):
     changed = Signal()
 
     def __init__(self, items, checked=None, parent=None):
-        super().__init__(parent)
-        self.setObjectName("menuButton")
+        super().__init__(parent=parent)
         self._menu = StayOpenMenu(self)
         self._menu.setToolTipsVisible(True)
         self._all = self._menu.addAction(i18n.T("全部"))
@@ -1942,27 +2035,27 @@ class NoticeBar(QFrame):
         super().__init__(parent)
         self.setObjectName("tocHint")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 8 if closable else 12, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(S12, S8, S8 if closable else S12, S8)
+        layout.setSpacing(S8)
         self._top = QHBoxLayout()
-        self._top.setSpacing(6)
+        self._top.setSpacing(S8)
         self.label = QLabel("")
         self.label.setWordWrap(True)
         self._top.addWidget(self.label, 1)
         self._button_host = QWidget()
         self._buttons = QHBoxLayout(self._button_host)
         self._buttons.setContentsMargins(0, 0, 0, 0)
-        self._buttons.setSpacing(6)
+        self._buttons.setSpacing(S8)
         self._top.addWidget(self._button_host, 0, Qt.AlignmentFlag.AlignVCenter)
         self._inline = True
         self.close_button = None
         if closable:
-            self.close_button = IconButton("x", "這本書不再提示", size=14)
+            self.close_button = IconButton("x", "這本書不再提示", ctl="sm")
             self.close_button.clicked.connect(self._dismiss)
             self._top.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(self._top)
         self._below = QHBoxLayout()
-        self._below.setSpacing(6)
+        self._below.setSpacing(S8)
         self._below.addStretch(1)
         layout.addLayout(self._below)
         self._relayout_timer = QTimer(self)
@@ -1973,6 +2066,7 @@ class NoticeBar(QFrame):
 
     def add_button(self, text: str) -> QPushButton:
         button = QPushButton(text)
+        button.setProperty("ctl", "sm")
         self._buttons.addWidget(button)
         self._relayout_timer.start()
         return button
@@ -1984,7 +2078,7 @@ class NoticeBar(QFrame):
             room -= self.close_button.sizeHint().width()
         room -= self._button_host.sizeHint().width()
         # 那句話折成幾行也沒關係，只要不比按鈕高（放同一行不會多佔高度）
-        return bool(self.label.text()) and room >= 80 and             self.label.heightForWidth(room) <= self._button_host.sizeHint().height() + 4
+        return bool(self.label.text()) and room >= 80 and self.label.heightForWidth(room) <= self._button_host.sizeHint().height() + 4
 
     def _relayout(self):
         inline = self._fits_inline()
@@ -2007,10 +2101,6 @@ class NoticeBar(QFrame):
         self.hide()
         self.dismissed.emit()
 
-    def set_colors(self, tokens):
-        if self.close_button is not None:
-            self.close_button.set_colors(tokens.icon, tokens.icon_hover, tokens.text_faint)
-
 
 class ScrollEndButtons(QFrame):
     """捲動區右下角浮著的「到最前面／到最後面」兩顆小按鈕：內容長到需要捲動時才出現，
@@ -2019,7 +2109,7 @@ class ScrollEndButtons(QFrame):
     top_clicked = Signal()
     bottom_clicked = Signal()
 
-    MARGIN = 10
+    MARGIN = S12
 
     def __init__(self, area: QAbstractScrollArea):
         # 掛在捲動區本身、不是 viewport 上：清單捲動時 viewport 會把自己的子元件一起捲走
@@ -2027,10 +2117,10 @@ class ScrollEndButtons(QFrame):
         self.setObjectName("scrollEnds")
         self._area = area
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(3, 4, 3, 4)
-        layout.setSpacing(2)
-        self.top_button = IconButton("chevron-up", "到最前面", size=16)
-        self.bottom_button = IconButton("chevron-down", "到最後面", size=16)
+        layout.setContentsMargins(S4, S4, S4, S4)
+        layout.setSpacing(0)
+        self.top_button = IconButton("arrow-up-to-line", "到最前面", ctl="sm")
+        self.bottom_button = IconButton("arrow-down-to-line", "到最後面", ctl="sm")
         self.top_button.clicked.connect(self.top_clicked.emit)
         self.bottom_button.clicked.connect(self.bottom_clicked.emit)
         layout.addWidget(self.top_button)
@@ -2038,9 +2128,6 @@ class ScrollEndButtons(QFrame):
         area.viewport().installEventFilter(self)
         area.verticalScrollBar().rangeChanged.connect(lambda *_args: self._update())
         self._update()
-
-    def buttons(self) -> tuple:
-        return self.top_button, self.bottom_button
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.Resize:

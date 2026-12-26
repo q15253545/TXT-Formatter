@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 
 from . import i18n
 from .sortable_table import HeaderCheckBox, PreviewTable, make_item, setup_columns
+from .theme import S12
 from .widgets import ContextPreview, dialog_frame, size_dialog
 
 
@@ -26,7 +27,7 @@ class ChapterOrderDialog(QDialog):
         self._checked = set(range(len(moves)))
 
         root, footer = dialog_frame(self, intro="放錯位置的章；勾選要搬的，整章搬到章號該在的位置。")
-        root.setSpacing(12)
+        root.setSpacing(S12)
 
         self.status_label = QLabel("")
         self.status_label.setObjectName("fileLabel")
@@ -90,7 +91,7 @@ class ChapterOrderDialog(QDialog):
             self.preview.hide()
             return
         move = self._moves[rows[0].row()]
-        self.preview.show_rows(self._raw_lines, move["start"], move["end"] - 1, "text")
+        self.preview.show_rows(self._raw_lines, move["start"], move["end"] - 1, "ink")
 
     def _set_all_checked(self, checked: bool):
         self._checked = set(range(len(self._moves))) if checked else set()

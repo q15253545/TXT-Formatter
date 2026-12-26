@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from core import safe_regex
 from core.user_rules import RISKY_REGEX as _RISKY_REGEX
 from . import i18n
+from .theme import ROW, S4, S8, S12, S16, active_tokens
 from .widgets import Divider, IconButton, make_card_header, snippet_button
 
 # 預覽在命中的字前面只留一小段前文：留太多會把命中的字擠出可視範圍。
@@ -110,14 +111,9 @@ class _ShiftEnter(QObject):
 class _ResultDelegate(QStyledItemDelegate):
     """自己畫結果列：一行、超出寬度就截斷，命中的字加底色。"""
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.match_color = QColor("#FFE9A8")
-        self.text_color = QColor("#243044")
-
     def sizeHint(self, option, index):
         metrics = QFontMetrics(option.font)
-        return QSize(0, metrics.height() + 12)
+        return QSize(0, max(ROW, metrics.height() + S8))
 
     def paint(self, painter, option, index):
         """命中的字一定要看得到：前文從左邊截斷、最多佔三分之一寬，剩下的
@@ -128,7 +124,7 @@ class _ResultDelegate(QStyledItemDelegate):
             style.drawPrimitive(QStyle.PrimitiveElement.PE_PanelItemViewItem, option, painter, option.widget)
         before, matched, after = index.data(_PREVIEW_ROLE) or ("", index.data() or "", "")
         metrics = QFontMetrics(option.font)
-        rect = option.rect.adjusted(8, 0, -8, 0)
+        rect = option.rect.adjusted(S8, 0, -S8, 0)
         painter.setFont(option.font)
 
         before_width = min(metrics.horizontalAdvance(before), int(rect.width() * 0.34))
@@ -139,9 +135,9 @@ class _ResultDelegate(QStyledItemDelegate):
 
         match_width = min(metrics.horizontalAdvance(matched), max(0, rect.width() - offset))
         if match_width > 0:
-            painter.fillRect(rect.left() + offset, rect.top() + 3, match_width, rect.height() - 6,
-                             self.match_color)
-        painter.setPen(self.text_color)
+            painter.fillRect(rect.left() + offset, rect.top() + S4, match_width, rect.height() - S8,
+                             QColor(active_tokens().find))
+        painter.setPen(QColor(active_tokens().ink))
         flags = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         if before_text:
             painter.drawText(rect, flags, before_text)
@@ -188,15 +184,15 @@ class FindBar(QWidget):
         outer.setSpacing(0)
 
         header, header_layout = make_card_header("尋找／取代")
-        self.regex_button = IconButton("regex", "正則表達式（開啟後按 Enter 或「搜尋」才執行）", size=16)
+        self.regex_button = IconButton("regex", "正則表達式（開啟後按 Enter 或「搜尋」才執行）")
         self.regex_button.setCheckable(True)
         self.regex_button.toggled.connect(self._on_regex_toggled)
         header_layout.addWidget(self.regex_button)
         outer.addWidget(header)
 
         root = QVBoxLayout()
-        root.setContentsMargins(16, 12, 16, 12)
-        root.setSpacing(8)
+        root.setContentsMargins(S16, S12, S16, S12)
+        root.setSpacing(S8)
         outer.addLayout(root, 1)
 
         self.find_input = QLineEdit()
@@ -210,7 +206,7 @@ class FindBar(QWidget):
         root.addLayout(self._input_row(self.find_input, self.find_snippet_button))
 
         nav_row = QHBoxLayout()
-        nav_row.setSpacing(6)
+        nav_row.setSpacing(S8)
         self.match_label = QLabel("0/0")
         self.match_label.setObjectName("fileLabel")
         i18n.skip(self.match_label)
@@ -221,9 +217,9 @@ class FindBar(QWidget):
         self.search_button.clicked.connect(self._run_search)
         self.search_button.setVisible(False)
         nav_row.addWidget(self.search_button)
-        self.prev_button = IconButton("chevron-left", "上一個（Shift+Enter）", size=16)
+        self.prev_button = IconButton("chevron-left", "上一個（Shift+Enter）")
         self.prev_button.clicked.connect(self.find_previous)
-        self.next_button = IconButton("chevron-right", "下一個（Enter）", size=16)
+        self.next_button = IconButton("chevron-right", "下一個（Enter）")
         self.next_button.clicked.connect(self.find_next)
         nav_row.addWidget(self.prev_button)
         nav_row.addWidget(self.next_button)
@@ -238,7 +234,7 @@ class FindBar(QWidget):
         root.addLayout(self._input_row(self.replace_input, self.replace_snippet_button))
 
         replace_row = QHBoxLayout()
-        replace_row.setSpacing(8)
+        replace_row.setSpacing(S8)
         self.replace_button = QPushButton("取代")
         self.replace_button.clicked.connect(self._on_replace_clicked)
         self.replace_all_button = QPushButton("全部取代")
@@ -266,9 +262,6 @@ class FindBar(QWidget):
         self.hint_label.hide()
         root.addWidget(self.hint_label)
 
-        self._icon_buttons = [self.prev_button, self.next_button,
-                              self.find_snippet_button, self.replace_snippet_button]
-        self._tokens = None
         self._get_text = lambda: ""
         self._on_select = lambda start, end: None
         self._on_replace_one = lambda start, end, new_text: None
@@ -289,7 +282,7 @@ class FindBar(QWidget):
     @staticmethod
     def _input_row(line_edit: QLineEdit, button) -> QHBoxLayout:
         row = QHBoxLayout()
-        row.setSpacing(6)
+        row.setSpacing(S8)
         row.addWidget(line_edit, 1)
         row.addWidget(button)
         return row
@@ -312,15 +305,6 @@ class FindBar(QWidget):
             self._on_message = on_message
         if get_cursor is not None:
             self._get_cursor = get_cursor
-
-    def set_theme(self, tokens):
-        self._tokens = tokens
-        for button in self._icon_buttons:
-            button.set_colors(tokens.icon, tokens.icon_hover, tokens.text_faint)
-        self.regex_button.set_colors(tokens.icon, tokens.icon_hover, tokens.text_faint, tokens.checked_text)
-        self._delegate.match_color = QColor(tokens.find_match_bg)
-        self._delegate.text_color = QColor(tokens.text)
-        self.results_list.viewport().update()
 
     def focus_input(self):
         self.find_input.setFocus()

@@ -17,10 +17,12 @@
 from collections import Counter
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QFontMetrics
-from PySide6.QtWidgets import QCheckBox, QHeaderView, QMenu, QPushButton, QTableWidget, QTableWidgetItem
+from PySide6.QtGui import QFont, QFontMetrics, QPainter
+from PySide6.QtWidgets import QCheckBox, QHeaderView, QMenu, QTableWidget, QTableWidgetItem
 
 from . import i18n
+from .theme import CELL_INSET, ROW, S8, active_tokens
+from .widgets import MenuButton, qcolor
 
 INDEX_ROLE = int(Qt.ItemDataRole.UserRole) + 100
 SORT_ROLE = int(Qt.ItemDataRole.UserRole) + 101
@@ -87,7 +89,7 @@ class HeaderCheckBox(QCheckBox):
     set_all(bool)：全勾或全部取消，由呼叫端改自己的勾選並重畫表格（之後呼叫 refresh）。
     勾選欄的標題文字往右讓出方框的位置（標題列的點擊排序照常）。"""
 
-    GAP = 6
+    GAP = S8
 
     def __init__(self, table: QTableWidget, counts, set_all, column: int = 0):
         header = table.horizontalHeader()
@@ -141,17 +143,15 @@ class HeaderCheckBox(QCheckBox):
     def _place(self):
         header = self._table.horizontalHeader()
         size = self.sizeHint()
-        # 跟表格裡的勾選方框對齊：方框畫在格子左邊、留跟標題文字一樣的內距
-        x = header.sectionViewportPosition(self._column) + 8
+        x = header.sectionViewportPosition(self._column) + S8 + CELL_INSET        # 跟表格裡的勾選方框對齊
         self.setGeometry(x, (header.height() - size.height()) // 2, size.width(), size.height())
         self.setVisible(not header.isSectionHidden(self._column) and header.height() > 0)
 
 
-def confidence_menu_button(check_levels) -> QPushButton:
+def confidence_menu_button(check_levels) -> MenuButton:
     """「依信心勾選 ▾」：只勾高信心／勾高、中信心／全部勾選（取代三顆「勾選某信心」按鈕）。
     check_levels(set)：把勾選換成那幾種信心的全部候選（原本的勾選不保留）。"""
-    button = QPushButton("依信心勾選")
-    button.setObjectName("menuButton")
+    button = MenuButton("依信心勾選")
     menu = QMenu(button)
     for label, levels in (("只勾高信心", {"高"}), ("勾高、中信心", {"高", "中"}), ("全部勾選", {"高", "中", "低"})):
         menu.addAction(i18n.T(label), lambda levels=levels: check_levels(set(levels)))
@@ -161,7 +161,7 @@ def confidence_menu_button(check_levels) -> QPushButton:
 
 class PreviewTable(QTableWidget):
     """結果表格：點一列時只捲上下、不捲左右。預覽欄很寬時，Qt 預設會把整格捲進畫面，
-    橫向捲軸跟著跳到右邊；使用者自己拉的橫向位置要留著。"""
+    橫向捲軸跟著跳到右邊；使用者自己拉的橫向位置要留著。滑鼠移上去整列加淡底。"""
 
     batchChecked = Signal()       # set_rows_checked 改完一批
     batch_checking = False
@@ -172,6 +172,31 @@ class PreviewTable(QTableWidget):
         super().__init__(*args)
         # 預設 Tab 只在格子之間繞，永遠到不了下面的按鈕；結果表格都是整列選取，上下鍵就夠了
         self.setTabKeyNavigation(False)
+        self._hover_row = -1
+        self.setMouseTracking(True)
+
+    def _set_hover_row(self, row: int):
+        if row != self._hover_row:
+            self._hover_row = row
+            self.viewport().update()
+
+    def mouseMoveEvent(self, event):
+        self._set_hover_row(self.rowAt(event.position().toPoint().y()))
+        super().mouseMoveEvent(event)
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.Leave:
+            self._set_hover_row(-1)
+        return super().viewportEvent(event)
+
+    def paintEvent(self, event):
+        # 樣式表只知道滑鼠底下那一格，整列的底色先在這裡鋪好，格子本身沒有底色
+        if 0 <= self._hover_row < self.rowCount():
+            painter = QPainter(self.viewport())
+            painter.fillRect(0, self.rowViewportPosition(self._hover_row), self.viewport().width(),
+                             self.rowHeight(self._hover_row), qcolor(active_tokens().control))
+            painter.end()
+        super().paintEvent(event)
 
     @staticmethod
     def _has_checkbox(item) -> bool:
@@ -299,15 +324,19 @@ class _InitialColumnWidths(QObject):
 
 
 def setup_columns(table: QTableWidget, widths: dict):
-    """每一欄都可以拖拉調整寬度、畫出格線；最後一欄（通常是內容預覽）至少撐滿表格，
-    內容比表格寬時照內容寬度，下面出現橫向捲軸。
+    """每一欄都可以拖拉調整寬度（標題列的直線就是拖的地方，格子裡不畫格線）；最後一欄（通常是內容預覽）
+    至少撐滿表格，內容比表格寬時照內容寬度，下面出現橫向捲軸。
 
     widths 是各欄的初始寬度（最後一欄不用給）。"""
     header = table.horizontalHeader()
     header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
     header.setStretchLastSection(False)
     header.setMinimumSectionSize(MIN_COLUMN_WIDTH)
-    table.setShowGrid(True)
+    header.setFixedHeight(ROW)
+    header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    table.verticalHeader().setDefaultSectionSize(ROW)
+    table.verticalHeader().setMinimumSectionSize(ROW)
+    table.setShowGrid(False)
     table.setWordWrap(False)
     table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     table.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
@@ -319,7 +348,7 @@ class _FitLastColumn(QObject):
     """最後一欄的寬度＝max(表格剩下的寬度, 內容最長那一格的寬度)。
     表格內容、表格大小、其他欄寬變了都重算（合併成一次，填表時不會每格算一遍）。"""
 
-    _PADDING = 28          # 儲存格左右 padding＋一點餘裕（改動的字是粗體，會寬一些）
+    _PADDING = 2 * S8 + S8      # 儲存格左右 padding＋一點餘裕（改動的字是粗體，會寬一些）
 
     def __init__(self, table):
         super().__init__(table)
@@ -377,12 +406,6 @@ class _FitLastColumn(QObject):
         fill = table.viewport().width() - others
         wanted = self._user_width if self._user_width is not None else self._content_width
         width = max(fill, wanted, MIN_COLUMN_WIDTH)
-        # 欄比表格寬時，欄位名稱靠左（置中會跑到要捲動才看得到的地方）
-        header_item = table.horizontalHeaderItem(column)
-        if header_item is not None:
-            header_item.setTextAlignment(
-                (Qt.AlignmentFlag.AlignLeft if width > fill + 1 else Qt.AlignmentFlag.AlignHCenter)
-                | Qt.AlignmentFlag.AlignVCenter)
         if table.columnWidth(column) != width:
             table.horizontalHeader().blockSignals(True)
             table.setColumnWidth(column, width)

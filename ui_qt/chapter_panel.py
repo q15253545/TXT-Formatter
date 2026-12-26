@@ -9,7 +9,8 @@ from PySide6.QtWidgets import (
 )
 
 from . import i18n
-from .widgets import Divider, FlowLayout, HoverIconButton, IconButton, PanelScroll, ToggleSwitch, make_card_header
+from .theme import S4, S8, S12, S16, active_tokens
+from .widgets import Divider, FlowLayout, CardButton, IconButton, PanelScroll, ToggleSwitch, make_card_header
 
 MISSING_CHECK_MODES = ["僅檢查中間缺口", "每卷從第1章起算", "同作品跨卷接續"]
 
@@ -45,11 +46,11 @@ class ChapterPanel(QWidget):
         scroll = PanelScroll()
         outer.addWidget(scroll, 1)
         root = QVBoxLayout(scroll.content)
-        root.setContentsMargins(16, 12, 16, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(S16, S12, S16, S12)
+        root.setSpacing(S8)
 
         for icon_name, text, signal_name in _ACTIONS:
-            button = HoverIconButton(icon_name, text)
+            button = CardButton(icon_name, text)
             signal = getattr(self, signal_name)
             button.clicked.connect(signal.emit)
             self._action_buttons[signal_name] = button
@@ -83,7 +84,7 @@ class ChapterPanel(QWidget):
         self.missing_mode_combo = QComboBox()
         self.missing_mode_combo.addItems(MISSING_CHECK_MODES)
         self.missing_mode_combo.currentIndexChanged.connect(lambda _index: self.missing_mode_changed.emit())
-        self.check_missing_button = HoverIconButton("list-checks", "檢查章節")
+        self.check_missing_button = CardButton("list-checks", "檢查章節")
         self.check_missing_button.clicked.connect(self.check_missing_requested.emit)
         root.addWidget(self.check_missing_button)
 
@@ -93,7 +94,6 @@ class ChapterPanel(QWidget):
         self._root_layout = root
         self._tail_stretch_index = root.count() - 1
         self._report = None
-        self._tokens = None
 
     def _on_merge_titles_toggled(self, on: bool):
         self.merge_titles_toggled.emit(on)
@@ -120,21 +120,21 @@ class ChapterPanel(QWidget):
         self.report_pane = QFrame()
         self.report_pane.setObjectName("reportPane")
         pane_layout = QVBoxLayout(self.report_pane)
-        pane_layout.setContentsMargins(12, 8, 12, 10)
-        pane_layout.setSpacing(4)
+        pane_layout.setContentsMargins(S12, S8, S12, S8)
+        pane_layout.setSpacing(S4)
 
         title_row = QHBoxLayout()
-        title_row.setSpacing(4)
+        title_row.setSpacing(S4)
         title = QLabel("檢查結果")
         title.setObjectName("reportTitle")
         title_row.addWidget(title)
         title_row.addStretch(1)
-        self.report_close_button = IconButton("x", "關閉檢查結果（不再自動重算）", size=14)
+        self.report_close_button = IconButton("x", "關閉檢查結果（不再自動重算）", ctl="sm")
         self.report_close_button.clicked.connect(self._close_report)
         title_row.addWidget(self.report_close_button)
         pane_layout.addLayout(title_row)
         pane_layout.addWidget(self.missing_mode_combo)
-        pane_layout.addSpacing(4)
+        pane_layout.addSpacing(S4)
 
         scroll = QScrollArea()
         scroll.setObjectName("panelScroll")
@@ -154,8 +154,8 @@ class ChapterPanel(QWidget):
 
         # 連結只用來跳到那一章；會打開視窗處理的是按鈕，固定在結果下面，結果再長也看得到
         actions = QWidget()
-        action_layout = FlowLayout(actions, h_spacing=6, v_spacing=6)
-        action_layout.setContentsMargins(0, 6, 0, 0)
+        action_layout = FlowLayout(actions, h_spacing=S8, v_spacing=S8)
+        action_layout.setContentsMargins(0, S8, 0, 0)
         self.report_buttons: dict[str, QPushButton] = {}
         for key, text in (("duplicates", "重複章節"), ("words", "章節字數"), ("reorder", "依章號重排")):
             button = QPushButton(text)
@@ -188,9 +188,7 @@ class ChapterPanel(QWidget):
         self._set_report_visible(False)
         self._report = None
 
-    def set_report_theme(self, tokens):
-        self._tokens = tokens
-        self.report_close_button.set_colors(tokens.icon, tokens.icon_hover, tokens.text_faint)
+    def refresh_theme(self):
         if self._report is not None:
             self._render_report()
 
@@ -202,14 +200,10 @@ class ChapterPanel(QWidget):
         """由上到下分段：總結 → 各卷的缺口／重複／順序錯亂（可點，跳到附近章節）→ 字數異常 → 備註；處理的按鈕在下面。"""
         T = i18n.T
         report = self._report
-        tokens = self._tokens
-        warn = tokens.warn_text if tokens else "#B4383C"
-        ok = tokens.ok_text if tokens else "#1F7A4C"
-        muted = tokens.text_muted if tokens else "#647084"
-        # 互動色，不是重點色：重點色是給按鈕當底色的，深色主題拿來寫字太暗。
-        # 加底線：簡約白、純黑的互動色跟內文幾乎同色，只靠顏色看不出能點
-        link_color = tokens.icon_hover if tokens else "#2F5CC4"
-        link = f'<a href="{{}}" style="color:{link_color};text-decoration:underline">{{}}</a>'
+        tokens = active_tokens()
+        warn, ok, muted = tokens.warn, tokens.ok, tokens.sub
+        # 主色跟內文的深淺差不多，加底線才看得出能點
+        link = f'<a href="{{}}" style="color:{tokens.key};text-decoration:underline">{{}}</a>'
         parts = []
         total, mode = report["total"], T(report["mode"])
         words = report.get("words", [])
@@ -269,9 +263,9 @@ class ChapterPanel(QWidget):
                         body += ((("<br>" if body else "") + f'<span style="font-weight:600">{title}</span>'
                                   f'<span style="color:{muted}">　{note}</span><br>')
                                  + "<br>".join(f"· {item}" for item in items))
-                parts.append(f'<p style="margin-top:8px;margin-bottom:0"><b>{label}</b><br>{body}</p>')
+                parts.append(f'<p style="margin-top:{S8}px;margin-bottom:0"><b>{label}</b><br>{body}</p>')
             if clean_groups and clean_groups < len(report["groups"]):
-                parts.append(f'<p style="margin-top:8px;margin-bottom:0;color:{muted}">'
+                parts.append(f'<p style="margin-top:{S8}px;margin-bottom:0;color:{muted}">'
                              f'{T(f"其餘 {clean_groups} 組章節編號連續。")}</p>')
         if words:
             # 沒有正文、比中位數短很多（只剩作者的話、正文被截掉）、長很多（兩章之間少了標題）：最多列五章
@@ -281,18 +275,12 @@ class ChapterPanel(QWidget):
                 items.append(link.format(f"line|{entry['row']}", html.escape(entry["title"])) + f"（{note}）")
             if len(words) > 5:
                 items.append(f'<span style="color:{muted}">{T(f"還有 {len(words) - 5} 章")}</span>')
-            parts.append(f'<p style="margin-top:8px;margin-bottom:0"><b>{T("字數異常")}</b><br>'
+            parts.append(f'<p style="margin-top:{S8}px;margin-bottom:0"><b>{T("字數異常")}</b><br>'
                          + "<br>".join(f"· {item}" for item in items) + "</p>")
         notes = [T("番外與小數章不列入缺章檢查。")]
-        parts.append(f'<p style="margin-top:8px;color:{muted}">' + "<br>".join(notes) + "</p>")
+        parts.append(f'<p style="margin-top:{S8}px;color:{muted}">' + "<br>".join(notes) + "</p>")
         self.report_label.setText("".join(parts))
         # 重複章節一直留著：內容重複但章號不同、不相鄰的章只在那個視窗裡找，這裡不會列出
         kinds = {entry["kind"] for group in report["groups"] for entry in group["entries"]}
         i18n.set_text(self.report_buttons["duplicates"], "處理重複章節" if "dup" in kinds else "重複章節")
         self.report_buttons["reorder"].setVisible("misplaced" in kinds)
-
-    def set_icon_colors(self, color: str, hover: str = "", disabled: str = ""):
-        for _icon_name, _text, signal_name in _ACTIONS:
-            self._action_buttons[signal_name].set_colors(color, hover or color, disabled or color)
-        self.check_missing_button.set_colors(color, hover or color, disabled or color)
-

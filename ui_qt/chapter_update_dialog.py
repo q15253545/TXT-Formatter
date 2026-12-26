@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 from core.chapter_update import LONGER, MISSING, NEW, SAME
 from . import i18n
 from .sortable_table import HeaderCheckBox, PreviewTable, data_index, enable_sorting, make_item, resort, setup_columns
-from .theme import active_tokens
+from .theme import S12, active_tokens
 from .widgets import ContextPreview, ToggleSwitch, dialog_frame, size_dialog
 
 # 使用者按了哪一個
@@ -63,7 +63,7 @@ class ChapterUpdateDialog(QDialog):
 
         root, footer = dialog_frame(
             self, intro="比對新下載的檔案和本文，把本文缺少的章節和新章節加進來。")
-        root.setSpacing(12)
+        root.setSpacing(S12)
 
         file_row = QHBoxLayout()
         self.file_label = QLabel(file_name)
@@ -144,7 +144,7 @@ class ChapterUpdateDialog(QDialog):
         return item["status"] != SAME
 
     def _refresh(self):
-        faint = QColor(active_tokens().text_faint)
+        faint = QColor(active_tokens().faint)
         self.table.blockSignals(True)
         self.table.setRowCount(len(self._plan))
         for row, item in enumerate(self._plan):
@@ -202,7 +202,7 @@ class ChapterUpdateDialog(QDialog):
             return
         index = data_index(self.table, rows[0].row())
         row = self._new_rows[index]
-        self.preview.show_rows(self._new_lines, row, row, "accent")
+        self.preview.show_rows(self._new_lines, row, row, "ink")
 
     def _set_all_checked(self, checked: bool):
         self._checked = {item["index"] for item in self._plan if self._actionable(item)} if checked else set()

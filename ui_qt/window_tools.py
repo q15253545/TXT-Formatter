@@ -625,7 +625,7 @@ class ToolWindowsMixin:
             return
         document = self.editor.document()
         title_rows = set(self.chapter_raw_map.values())
-        for key, color in (("note", self.tokens.note_mark_text), ("ad", self.tokens.ad_mark_text)):
+        for key, color in (("note", self.tokens.warn), ("ad", self.tokens.mark)):
             fmt = QTextCharFormat()
             fmt.setForeground(QColor(color))
             for row in sorted(self._mark_rows[key] - title_rows):
@@ -663,7 +663,7 @@ class ToolWindowsMixin:
             selection = QTextEdit.ExtraSelection()
             selection.cursor = QTextCursor(block)
             char_format = selection.format
-            char_format.setBackground(QColor(tokens.jump_bg))
+            char_format.setBackground(QColor(tokens.hit))
             char_format.setProperty(QTextFormat.Property.FullWidthSelection, True)
             selection.format = char_format
             selections.append(selection)

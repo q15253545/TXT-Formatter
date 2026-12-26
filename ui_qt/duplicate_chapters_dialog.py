@@ -14,6 +14,7 @@ from core.duplicate_chapters import RELATION_LABELS, apply_keep_choices, find_du
 from . import dialogs, i18n
 from .widgets import ContextPreview, dialog_frame, size_dialog
 from .sortable_table import HeaderCheckBox, PreviewTable, carry_over, make_item, setup_columns
+from .theme import S12
 
 
 class DuplicateChaptersDialog(QDialog):
@@ -31,7 +32,7 @@ class DuplicateChaptersDialog(QDialog):
         self._entries: list[tuple[int, int]] = []    # 表格第幾列 → (第幾組, 組裡第幾章)
 
         root, footer = dialog_frame(self, intro="章號相同或內容重複的章節，勾選要保留的，其餘刪除。")
-        root.setSpacing(12)
+        root.setSpacing(S12)
 
         self.status_label = QLabel("")
         self.status_label.setObjectName("fileLabel")
@@ -138,7 +139,7 @@ class DuplicateChaptersDialog(QDialog):
         group_index, member = self._entries[rows[0].row()]
         group = self._groups[group_index]
         start, end = group["rows"][member], group["ends"][member] - 1
-        self.preview.show_rows(self._raw_lines, start, end, "text")
+        self.preview.show_rows(self._raw_lines, start, end, "ink")
         self.groupHighlighted.emit(start, end)
 
     def _set_all_checked(self, checked: bool):

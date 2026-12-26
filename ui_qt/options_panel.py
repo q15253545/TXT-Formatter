@@ -13,6 +13,7 @@ from core.format_options import KEEP_ORIGINAL, FormatOptions
 from core.paragraph_split import SPLIT_CHOICES, SPLIT_HIGH, SPLIT_MEDIUM, SPLIT_OFF
 from core.text_format import QUOTE_KEEP, QUOTE_STYLES
 from . import i18n
+from .theme import S8, S12, S16
 from .widgets import Divider, PanelScroll, ToggleSwitch, make_card_header
 
 _CHECKBOX_FIELDS = [
@@ -113,12 +114,12 @@ class OptionsPanel(QWidget):
         root.addWidget(scroll, 1)
 
         body = QVBoxLayout(scroll.content)
-        body.setContentsMargins(16, 12, 16, 12)
-        body.setSpacing(12)
+        body.setContentsMargins(S16, S12, S16, S12)
+        body.setSpacing(S12)
 
         grid = QGridLayout()
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(8)
+        grid.setHorizontalSpacing(S16)
+        grid.setVerticalSpacing(S8)
         for index, (field, label) in enumerate(_CHECKBOX_FIELDS):
             # 設定類選項用開關：文字在左、開關靠右
             checkbox = ToggleSwitch(label)
@@ -169,13 +170,13 @@ class OptionsPanel(QWidget):
         self.usage_label = QLabel("用於一鍵排版和目錄右鍵的「套用格式」，變更會自動儲存。")
         self.usage_label.setObjectName("fileLabel")
         self.usage_label.setWordWrap(True)
-        self.usage_label.setContentsMargins(16, 10, 16, 12)
+        self.usage_label.setContentsMargins(S16, S8, S16, S12)
         root.addWidget(self.usage_label)
 
     def _combo_grid(self, body: QVBoxLayout) -> QGridLayout:
         combos = QGridLayout()
-        combos.setHorizontalSpacing(10)
-        combos.setVerticalSpacing(8)
+        combos.setHorizontalSpacing(S8)
+        combos.setVerticalSpacing(S8)
         combos.setColumnStretch(1, 1)
         body.addLayout(combos)
         self._combo_grids = getattr(self, "_combo_grids", []) + [combos]

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
 from core.insert_suggestions import INSERTABLE_KINDS, NUMERIC_KINDS, build_inserted_title
 from .widgets import dialog_frame, keep_on_screen
 from . import dialogs, i18n
+from .theme import S8, S12
 
 
 class InsertTitleDialog(QDialog):
@@ -20,13 +21,13 @@ class InsertTitleDialog(QDialog):
         self._suggestions = suggestions
         self.result_text = ""
 
-        root, footer = dialog_frame(self, (24, 20, 24, 14), enter_submits=True,
+        root, footer = dialog_frame(self, enter_submits=True,
                                     intro="在游標所在的位置插入章節標題，編號照前後章推算。")
-        root.setSpacing(14)
+        root.setSpacing(S12)
 
         grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(10)
+        grid.setHorizontalSpacing(S12)
+        grid.setVerticalSpacing(S8)
 
         grid.addWidget(QLabel("新增種類"), 0, 0)
         self.kind_combo = QComboBox()

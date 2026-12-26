@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import i18n
+from .theme import S4, S8, S12, S16
 from .widgets import Divider, IconButton, IconTextButton, MiddleElidedLabel, VDivider
 
 STRUCTURE_CHOICES = ["自動判斷", "單本小說", "多作品合集"]
@@ -35,8 +36,8 @@ class MetadataBar(QWidget):
 
         summary = QWidget()
         summary_layout = QHBoxLayout(summary)
-        summary_layout.setContentsMargins(20, 10, 20, 10)
-        summary_layout.setSpacing(10)
+        summary_layout.setContentsMargins(S16, S8, S16, S8)
+        summary_layout.setSpacing(S8)
 
         # 檔名要能反白複製（常常要拿去搜尋或改名）；大小另外放一個標籤，
         # 複製到的才會是乾淨的檔名。
@@ -58,10 +59,10 @@ class MetadataBar(QWidget):
         self.status_badge.hide()
         summary_layout.addWidget(self.status_badge)
         # 說明（章節標記、本文字色、自動補齊卷、設定檔位置）
-        self.help_button = IconButton("circle-help", "說明", size=16)
+        self.help_button = IconButton("circle-help", "說明", ctl="sm")
         summary_layout.addWidget(self.help_button)
         # 關閉目前的檔案、回到剛啟動的樣子：講的是「這個檔案」，放在檔名旁邊，不跟上一步、下一步擠在工具列
-        self.close_file_button = IconTextButton("x", "關閉檔案", size=14)
+        self.close_file_button = IconTextButton("x", "關閉檔案")
         self.close_file_button.setObjectName("barToggle")
         self.close_file_button.hide()
         summary_layout.addWidget(self.close_file_button)
@@ -75,14 +76,14 @@ class MetadataBar(QWidget):
 
         self.details = QWidget()
         details_layout = QVBoxLayout(self.details)
-        details_layout.setContentsMargins(20, 0, 20, 14)
+        details_layout.setContentsMargins(S16, 0, S16, S12)
         details_layout.setSpacing(0)
         details_layout.addWidget(Divider())
 
         grid = QGridLayout()
-        grid.setContentsMargins(0, 12, 0, 0)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(10)
+        grid.setContentsMargins(0, S12, 0, 0)
+        grid.setHorizontalSpacing(S8)
+        grid.setVerticalSpacing(S8)
         details_layout.addLayout(grid)
         # 視窗矮的時候由下面的卡片讓出高度，欄位不能被壓扁
         self.details.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -178,7 +179,7 @@ class MetadataBar(QWidget):
 
     def _add_field(self, grid: QGridLayout, row: int, col: int, label_text: str, widget):
         box = QVBoxLayout()
-        box.setSpacing(4)
+        box.setSpacing(S4)
         label = QLabel(label_text)
         label.setObjectName("fileLabel")
         box.addWidget(label)

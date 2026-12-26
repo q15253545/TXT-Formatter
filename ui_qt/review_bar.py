@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
 
 from . import i18n
+from .theme import S8, S16
 from .widgets import IconButton, IconTextButton, StayOpenMenu
 
 REVIEW_TYPES = (("ad", "廣告與網頁字元"), ("note", "作者感言與作品資訊"), ("repeat", "重複段落"))
@@ -30,8 +31,8 @@ class ReviewBar(QFrame):
         self.setObjectName("reviewBar")
         self._active = False
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(18, 6, 10, 6)
-        layout.setSpacing(8)
+        layout.setContentsMargins(S16, S8, S8, S8)
+        layout.setSpacing(S8)
         title = QLabel("逐筆檢查")
         title.setObjectName("reviewTitle")
         layout.addWidget(title)
@@ -42,7 +43,7 @@ class ReviewBar(QFrame):
         self.info_label.setObjectName("fileLabel")
         layout.addWidget(self.info_label, 1)
 
-        self.filter_button = IconTextButton("chevron-down", "篩選", size=14)
+        self.filter_button = IconTextButton("chevron-down", "篩選")
         self.filter_button.setObjectName("barToggle")
         menu = StayOpenMenu(self.filter_button)
         self._type_actions = {}
@@ -68,16 +69,17 @@ class ReviewBar(QFrame):
             lambda: menu.exec(self.filter_button.mapToGlobal(self.filter_button.rect().bottomLeft())))
         layout.addWidget(self.filter_button)
 
-        self.previous_button = IconButton("chevron-left", "上一筆（Shift+F8）", size=16)
+        self.previous_button = IconButton("chevron-left", "上一筆（Shift+F8）", ctl="sm")
         self.previous_button.clicked.connect(self.previous_requested.emit)
-        self.next_button = IconButton("chevron-right", "下一筆（F8）", size=16)
+        self.next_button = IconButton("chevron-right", "下一筆（F8）", ctl="sm")
         self.next_button.clicked.connect(self.next_requested.emit)
         layout.addWidget(self.previous_button)
         layout.addWidget(self.next_button)
         self.delete_button = QPushButton("刪除這筆")
+        self.delete_button.setProperty("ctl", "sm")
         self.delete_button.clicked.connect(self.delete_requested.emit)
         layout.addWidget(self.delete_button)
-        self.close_button = IconButton("x", "結束逐筆檢查（Esc）", size=14)
+        self.close_button = IconButton("x", "結束逐筆檢查（Esc）", ctl="sm")
         self.close_button.clicked.connect(self.close_requested.emit)
         layout.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.hide()
@@ -117,8 +119,3 @@ class ReviewBar(QFrame):
         self.position_label.setText(f"{current + 1 if current >= 0 else 0} / {total}")
         i18n.set_text(self.info_label, info)
         self.delete_button.setEnabled(current >= 0)
-
-    def set_colors(self, tokens):
-        for button in (self.previous_button, self.next_button, self.close_button):
-            button.set_colors(tokens.icon, tokens.icon_hover, tokens.text_faint)
-        self.filter_button.set_colors(tokens.icon, tokens.icon_hover, tokens.checked_text, tokens.text_faint)

@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QTableWidget
 
 from . import i18n
 from .sortable_table import PreviewTable, data_index, enable_sorting, make_item, resort, setup_columns
+from .theme import S12
 from .widgets import CompactToggle, dialog_frame, size_dialog
 
 
@@ -17,7 +18,7 @@ class WordCountDialog(QDialog):
         self.setWindowTitle("章節字數")
         size_dialog(self, 760, 600)
         root, footer = dialog_frame(self, intro="全書與每一章的字數，標出沒有正文、偏短、偏長的章。")
-        root.setSpacing(12)
+        root.setSpacing(S12)
 
         self.summary_label = QLabel("")
         self.summary_label.setObjectName("appTitle")
@@ -29,6 +30,7 @@ class WordCountDialog(QDialog):
 
         self.table = PreviewTable(0, 4)
         self.table.setHorizontalHeaderLabels(["字數", "備註", "卷", "章節"])
+        self.table.horizontalHeaderItem(0).setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)

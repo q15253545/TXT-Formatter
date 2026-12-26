@@ -82,11 +82,14 @@ from .old_files_dialog import OldFilesDialog
 from .options_panel import OptionsPanel, describe_options
 from .review_bar import ReviewBar
 from .text_positions import PositionMap
-from .theme import DEFAULT_THEME, THEMES, active_tokens, build_stylesheet, set_active_tokens, theme_tokens
+from .theme import (
+    BAR, BODY_FONTS, CTL, DEFAULT_THEME, IMAGE_PX, LINE, S4, S8, S12, S16, STYLESHEET_IMAGES, THEMES, TITLE_SCALE,
+    build_stylesheet, font_css, set_active_tokens, theme_tokens,
+)
 from .widgets import (
     AppWidgetPolisher, Card, ClickableLabel, DropOverlay, Editor, IconButton, IconTextButton, LanguageToggle,
-    ElidedLabel, GripSplitter, NoticeBar, ScrollEndButtons, SideRail, ThemeButton, TocSeparatorDelegate, TocTree, VDivider,
-    dropped_paths, make_card_header, retheme_window,
+    ElidedLabel, NoticeBar, ScrollEndButtons, SideRail, ThemeButton, TocDelegate, TocTree, VDivider,
+    dropped_paths, make_card_header, refresh_theme,
 )
 from . import __version__
 from .window_common import (
@@ -201,9 +204,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
 
         # 主題：選過的記在 ui_state.json；第一次開啟用簡約藍，不跟系統設定走。
         self.theme_name = DEFAULT_THEME
-        self._icon_buttons: list[IconButton] = []
-        self._panel_toggle_buttons: list[IconTextButton] = []
-        self._primary_buttons: list[IconTextButton] = []
         self._editor_zoom = 100
         # 標題加粗／隱藏標記只改字元格式，Qt 一樣會發 textChanged；這段期間
         # 不能當成「使用者在打字」，否則「上一步」按鈕會亮起來。
@@ -318,8 +318,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.metadata_bar = MetadataBar()
         self.metadata_bar.structure_changed.connect(self._on_structure_changed)
         self.metadata_bar.encoding_changed.connect(self._on_encoding_changed)
-        self._panel_toggle_buttons.append(self.metadata_bar.toggle_button)
-        self._panel_toggle_buttons.append(self.metadata_bar.close_file_button)
         self.metadata_bar.close_file_button.clicked.connect(self.clear_all)
         root.addWidget(self.metadata_bar)
 
@@ -328,7 +326,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         splitter.setChildrenCollapsible(False)
         # 卡片之間留一小段距離就好：太寬會把畫面切得零碎，完全貼齊又分不出
         # 是三張不同的卡片。
-        splitter.setHandleWidth(10)
+        splitter.setHandleWidth(S8)
 
         # 左側常駐一張卡片，裡面疊放幾個功能面板，一次只顯示一個，由最左邊的
         # 圖示列開關；預設全部收起，不需要的設定不用一直佔畫面。
@@ -399,17 +397,16 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._show_toc_context_menu)
         i18n.skip(self.tree)   # 目錄是書的內容，不跟著介面切換繁簡
-        self.tree.setItemDelegate(TocSeparatorDelegate(self.tree))
+        self.tree.setItemDelegate(TocDelegate(self.tree))
+        self.tree.setUniformRowHeights(True)     # 每一列一樣高：大目錄不用逐列量
 
         tree_header, tree_header_layout = make_card_header("目錄")
-        button = IconButton("refresh-cw", "重新掃描目錄（F5）", size=16)
+        button = IconButton("refresh-cw", "重新掃描目錄（F5）")
         button.clicked.connect(self.rescan_toc)
-        self._icon_buttons.append(button)
         tree_header_layout.addWidget(button)
         # 全部展開、全部摺疊是互斥的兩件事，一顆按鈕照目前的狀態做另一件（圖示、提示跟著換）
-        self.toc_fold_button = IconButton("unfold-vertical", "全部展開", size=16)
+        self.toc_fold_button = IconButton("unfold-vertical", "全部展開")
         self.toc_fold_button.clicked.connect(self._toggle_toc_folding)
-        self._icon_buttons.append(self.toc_fold_button)
         tree_header_layout.addWidget(self.toc_fold_button)
         # 重建目錄時每個卷展開都會送一次訊號：併成一次再重算按鈕
         self._toc_fold_timer = QTimer(self)
@@ -419,16 +416,16 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.tree.itemExpanded.connect(lambda item: self._on_toc_folded(item, True))
         self.tree.itemCollapsed.connect(lambda item: self._on_toc_folded(item, False))
         self.tree.currentItemChanged.connect(self._reveal_folded_part)
-        # 目錄只顯示章號：開關型圖示，開著時用互動色
-        self.toc_compact_button = IconButton("hash", "只顯示章號", size=16)
+        # 目錄只顯示章號：開關型圖示，開著時底色加深
+        self.toc_compact_button = IconButton("hash", "只顯示章號")
         self.toc_compact_button.setCheckable(True)
         self.toc_compact_button.clicked.connect(self._on_toc_compact_clicked)
         tree_header_layout.addWidget(self.toc_compact_button)
         tree_layout.addWidget(tree_header)
 
         tree_body = QVBoxLayout()
-        tree_body.setContentsMargins(4, 8, 4, 8)
-        tree_body.setSpacing(6)            # 提示列之間、提示列跟目錄之間留一點距離
+        tree_body.setContentsMargins(S4, S8, S4, S8)
+        tree_body.setSpacing(S8)            # 提示列之間、提示列跟目錄之間留一點距離
         # 目錄上方的提示列（widgets.NoticeBar），由上到下：
         # 預覽中——章節管理的預覽開關開著：套用到本文、取消預覽都在這裡，跟預覽的目錄在一起；
         self.preview_bar = NoticeBar()
@@ -465,11 +462,11 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.toc_ends = ScrollEndButtons(self.tree)
         self.toc_ends.top_clicked.connect(lambda: self._jump_to_document_end(False))
         self.toc_ends.bottom_clicked.connect(lambda: self._jump_to_document_end(True))
-        self._icon_buttons.extend(self.toc_ends.buttons())
         tree_layout.addLayout(tree_body, 1)
         splitter.addWidget(self.tree_card)
 
         self.editor_card = Card()
+        self.editor_card.setProperty("face", "paper")
         editor_layout = QVBoxLayout(self.editor_card)
         editor_layout.setContentsMargins(0, 0, 0, 0)
         editor_layout.setSpacing(0)
@@ -485,7 +482,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.breadcrumb_label.setCursor(Qt.CursorShape.PointingHandCursor)
         self.breadcrumb_label.clicked.connect(self._reveal_current_chapter)
         editor_header_layout.addWidget(self.breadcrumb_label, 1)
-        editor_header_layout.addSpacing(6)
+        editor_header_layout.addSpacing(S8)
         editor_layout.addWidget(editor_header)
         # 逐筆檢查列：開始逐筆檢查時出現在本文正上方，要看的內容就在旁邊（不用回左邊的卡片）
         self.review_bar = ReviewBar()
@@ -502,9 +499,9 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.marker_button.toggled.connect(self._on_markers_toggled)
         self.marker_help_button = self.metadata_bar.help_button
         self.marker_help_button.clicked.connect(self._show_marker_help)
-        self._icon_buttons.append(self.marker_help_button)
 
         self.editor = Editor()
+        self.editor.setObjectName("bodyText")
         self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.editor.setPlaceholderText("開啟或把 TXT 檔案拖曳到這裡，也可以直接貼上文字（Ctrl+O）")
         self.editor.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -522,13 +519,14 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         editor_footer = QWidget()
         editor_footer.setObjectName("cardFooter")
         footer_layout = QHBoxLayout(editor_footer)
-        footer_layout.setContentsMargins(18, 8, 18, 8)
+        editor_footer.setFixedHeight(BAR)
+        footer_layout.setContentsMargins(S16, 0, S8, 0)
         self.cursor_position_label = QLabel("第 1 行 · 第 1 欄")
         self.cursor_position_label.setObjectName("footerLabel")
         # 每次移動游標都會重寫；切換繁簡時由 _update_cursor_position_label 自己重畫。
         i18n.skip(self.cursor_position_label)
         footer_layout.addWidget(self.cursor_position_label)
-        footer_layout.addSpacing(14)
+        footer_layout.addSpacing(S12)
         # 選取文字時顯示幾個字（檢查廣告長度、抓一段的字數）；沒選取就不顯示
         self.selection_label = QLabel("")
         self.selection_label.setObjectName("footerLabel")
@@ -541,13 +539,13 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.encoding_footer_label.setObjectName("footerLabel")
         self.encoding_footer_label.hide()
         footer_layout.addWidget(self.encoding_footer_label)
-        footer_layout.addSpacing(10)
+        footer_layout.addSpacing(S8)
         self.footer_divider = VDivider()
-        self.footer_divider.setFixedHeight(14)
+        self.footer_divider.setFixedHeight(S16)
         self.footer_divider.hide()
         footer_layout.addWidget(self.footer_divider)
-        footer_layout.addSpacing(10)
-        self.zoom_out_button = IconButton("minus", "縮小（Ctrl＋滾輪）", size=14)
+        footer_layout.addSpacing(S8)
+        self.zoom_out_button = IconButton("minus", "縮小（Ctrl＋滾輪）", ctl="sm")
         self.zoom_out_button.clicked.connect(lambda: self._on_editor_zoom(-1))
         footer_layout.addWidget(self.zoom_out_button)
         self.zoom_label = ClickableLabel("100%")
@@ -555,15 +553,14 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         # 點得下去的百分比要說明點了會怎樣（使用者要求；其他純顯示的小標籤照舊不放提示）
         self.zoom_label.setToolTip("點一下回到 100%")
         self.zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.zoom_label.setMinimumWidth(self.zoom_label.fontMetrics().horizontalAdvance("300%") + 12)
+        self.zoom_label.setMinimumWidth(self.zoom_label.fontMetrics().horizontalAdvance("300%") + S12)
         self.zoom_label.setCursor(Qt.CursorShape.PointingHandCursor)
         self.zoom_label.clicked.connect(lambda: self._on_editor_zoom(0))
         self.zoom_label.double_clicked.connect(lambda: self._on_editor_zoom(0))
         footer_layout.addWidget(self.zoom_label)
-        self.zoom_in_button = IconButton("plus", "放大（Ctrl＋滾輪）", size=14)
+        self.zoom_in_button = IconButton("plus", "放大（Ctrl＋滾輪）", ctl="sm")
         self.zoom_in_button.clicked.connect(lambda: self._on_editor_zoom(1))
         footer_layout.addWidget(self.zoom_in_button)
-        self._icon_buttons.extend((self.zoom_out_button, self.zoom_in_button))
         editor_layout.addWidget(editor_footer)
         splitter.addWidget(self.editor_card)
         # 卡片內容變寬（本文底部的編碼文字在開檔後才填上、換主題換字型…）就重算視窗最小寬度：
@@ -580,7 +577,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
 
         splitter_wrap = QWidget()
         splitter_wrap_layout = QHBoxLayout(splitter_wrap)
-        splitter_wrap_layout.setContentsMargins(14, 8, 14, 14)
+        splitter_wrap_layout.setContentsMargins(S12, S8, S12, S12)
         splitter_wrap_layout.setSpacing(SIDE_RAIL_GAP)
         # 最左邊的圖示列：一格一張功能卡片，貼在卡片旁邊（名稱一直顯示，不靠滑鼠提示）
         self.side_rail = SideRail([
@@ -635,16 +632,16 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     def _build_header(self) -> QWidget:
         header = QWidget()
         header.setObjectName("headerBar")
-        header.setFixedHeight(64)
+        header.setFixedHeight(CTL + 2 * S12)
         layout = QHBoxLayout(header)
-        layout.setContentsMargins(20, 0, 20, 0)
+        layout.setContentsMargins(S16, 0, S16, 0)
         # 所有按鈕之間用同一個間距，不再分組各自加空白；左右兩群之間只靠
         # 中間的伸縮空間隔開。
-        layout.setSpacing(8)
+        layout.setSpacing(S8)
 
         # 開啟檔案旁邊的箭頭：開啟檔案、接續更新章節（跟匯出 TXT 的箭頭同一種，兩顆像同一顆分兩半）
         open_group = QHBoxLayout()
-        open_group.setSpacing(2)
+        open_group.setSpacing(LINE)
         self.open_button = self._add_text_button(
             open_group, "folder-open", "開啟檔案", "", self.open_file, "Ctrl+O")
         self.open_button.setProperty("split", "left")
@@ -664,13 +661,13 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         # 工具列只放動作；開關功能卡片在最左邊的圖示列（貼在卡片旁邊）
         layout.addStretch(1)
 
-        # 只有圖示的按鈕放滑鼠提示（名稱＋快捷鍵）；有文字的按鈕不放，文字已經說了（UI_RULES.md）
+        # 只有圖示的按鈕放滑鼠提示（名稱＋快捷鍵）；有文字的按鈕不放，文字已經說了
         self.undo_button = self._add_header_button(layout, "undo-2", "上一步（Ctrl+Z）", self._undo, None)
         self.redo_button = self._add_header_button(layout, "redo-2", "下一步（Ctrl+Y）", self._redo, None)
         # 編輯動作（上一步、下一步）跟外觀設定（主題、繁簡）之間一條直線
-        layout.addSpacing(4)
+        layout.addSpacing(S4)
         layout.addWidget(VDivider())
-        layout.addSpacing(4)
+        layout.addSpacing(S4)
         self.theme_button = ThemeButton(THEMES.values(), "主題")
         self.theme_button.themeSelected.connect(self.set_theme)
         layout.addWidget(self.theme_button)
@@ -682,7 +679,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         layout.addWidget(self.language_toggle)
         # 匯出 TXT 旁邊的箭頭打開匯出設定；兩顆靠在一起，像同一顆按鈕分成兩半
         save_group = QHBoxLayout()
-        save_group.setSpacing(2)
+        save_group.setSpacing(LINE)
         self.save_button = self._add_text_button(
             save_group, "download", "匯出 TXT", "", self.save_file_as, "Ctrl+S")
         self.save_button.setProperty("split", "left")
@@ -703,7 +700,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             if slot is not None:
                 action.triggered.connect(slot)
             self.addAction(action)
-        self._icon_buttons.append(button)
         layout.addWidget(button)
         return button
 
@@ -713,9 +709,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         button.setToolTip(tooltip)
         if primary:
             button.setObjectName("primary")
-            self._primary_buttons.append(button)
-        else:
-            self._panel_toggle_buttons.append(button)
         if slot is not None:
             button.clicked.connect(slot)
         if shortcut is not None:
@@ -758,42 +751,15 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
 
     def _apply_theme(self):
         tokens = self.tokens
-        old_tokens = active_tokens()
         set_active_tokens(tokens)
         icons.clear_icon_cache()
-        chevron_closed = icons.icon_file_path("chevron-right", tokens.icon, 12)
-        chevron_open = icons.icon_file_path("chevron-down", tokens.icon, 12)
-        check_mark = icons.icon_file_path("check", tokens.accent_text, 13)
-        chevron_up = icons.icon_file_path("chevron-up", tokens.icon, 12)
-        minus_mark = icons.icon_file_path("minus", tokens.accent_text, 13)
-        QApplication.instance().setStyleSheet(
-            build_stylesheet(tokens, chevron_closed, chevron_open, check_mark, chevron_up, minus_mark))
-        for button in self._icon_buttons:
-            button.set_colors(tokens.icon, tokens.icon_hover, tokens.text_faint)
-        # 滑鼠移上去時圖示跟文字（樣式表）一起變成 icon_hover；不能按的時候
-        # 圖示跟文字一樣淡。
-        for button in self._panel_toggle_buttons:
-            button.set_colors(tokens.icon, tokens.icon_hover, tokens.checked_text, tokens.text_faint)
-        # 主要按鈕是常駐彩色底，圖示固定用按鈕文字色，不跟著 hover 變色。
-        for button in self._primary_buttons:
-            button.set_colors(tokens.primary_text, tokens.primary_text, tokens.primary_text, tokens.text_faint)
-        self.chapter_panel.set_icon_colors(tokens.icon, tokens.icon_hover, tokens.text_faint)
-        self.toc_compact_button.set_colors(tokens.icon, tokens.icon_hover, tokens.text_faint, tokens.checked_text)
-        self.chapter_panel.set_report_theme(tokens)
-        self.content_panel.set_colors(tokens)
-        self.review_bar.set_colors(tokens)
-        self.find_bar.set_theme(tokens)
-        self.side_rail.set_colors(tokens)
-        for bar in (self.file_notice, self.preview_bar, self.toc_hint, self.order_hint):
-            bar.set_colors(tokens)
-        GripSplitter.set_theme_colors(tokens.border, tokens.icon_hover)
+        images = {name: icons.icon_file_path(icon, getattr(tokens, color), IMAGE_PX)
+                  for name, (icon, color) in STYLESHEET_IMAGES.items()}
+        QApplication.instance().setStyleSheet(build_stylesheet(tokens, images))
+        # 自己取色的元件（圖示、自繪、預覽）：主視窗和開著的工具視窗（非模式，換主題時可能開著）
+        for window in (self, *getattr(self, "_tool_dialogs", {}).values()):
+            refresh_theme(window)
         self._apply_editor_style()
-        trailing = QColor(tokens.warn_text)
-        trailing.setAlpha(60 if tokens.is_dark else 38)
-        self.editor.set_whitespace_colors(tokens.text_faint, trailing)
-        self.editor.set_preview_color(tokens.marker_text)
-        self.language_toggle.set_colors(tokens.toggle_track, tokens.toggle_knob, tokens.toggle_text,
-                                        tokens.toggle_text_inactive, tokens.toggle_shadow, tokens.icon_hover)
         self.theme_button.set_current(self.theme_name)
         # 目錄裡自己上色的項目（推定卷、已剪下）要照新主題重算。
         self._style_virtual_volumes()
@@ -802,24 +768,6 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         # 目錄不是最新的話，下次重建目錄時就會畫，這裡不必為此重建。
         if hasattr(self, "_toc_text_version") and self._toc_text_version == self._text_version:
             self._apply_title_formats()
-        # 開著的工具視窗（非模式，換主題時可能開著）
-        for dialog in getattr(self, "_tool_dialogs", {}).values():
-            retheme_window(dialog, old_tokens, tokens)
-        # 繁簡切換鈕跟旁邊的圖示按鈕一樣高（要等樣式表套上 padding 後才量得
-        # 準），寬度沿用設計稿的比例（118×52）。
-        # 工具列上所有控制項同一個高度（UI_RULES.md）：純圖示按鈕的 sizeHint 比有文字的
-        # 按鈕高，「匯出 TXT」夾在圖示按鈕和繁簡切換旁邊就顯得矮一截。
-        header_buttons = ([self.open_button, self.open_menu_button, self.one_click_button,
-                           self.save_button, self.filename_button,
-                           self.undo_button, self.redo_button, self.theme_button])
-        for button in header_buttons:
-            button.setMinimumHeight(0)
-            button.setMaximumHeight(16777215)
-            button.ensurePolished()
-        button_height = max(button.sizeHint().height() for button in header_buttons)
-        for button in header_buttons:
-            button.setFixedHeight(button_height)
-        self.language_toggle.setFixedSize(round(button_height * 118 / 52), button_height)
         self._sync_side_panel_widths()
         # 只有尋找列開著時才重搜（反白顏色要跟著主題換）；關著時重搜會把
         # 已經清掉的搜尋反白又畫回本文上。
@@ -1601,18 +1549,21 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         self.selection_label.show()
 
     def _apply_editor_style(self):
-        """本文的字級與文字選取色。
+        """本文的字型、字級與文字選取色。
 
         字級是整份樣式表的 * 規則給的，對元件呼叫 setFont／zoomIn 會被樣式表
         蓋掉；只有元件自己的樣式表比全域的優先，所以用這個方式改。
 
-        文字反白一律是搜尋「目前這一筆」的橘色：搜尋、從對話框跳到某一行、
+        文字反白一律是搜尋「目前這一筆」的顏色：搜尋、從對話框跳到某一行、
         平常用滑鼠選字，看起來都是同一種反白。"""
         tokens = self.tokens
-        rules = [f"font-size: {round(EDITOR_BASE_FONT_PX * self._editor_zoom / 100)}px;",
-                 f"selection-background-color: {tokens.find_current_bg};",
-                 f"selection-color: {tokens.text};"]
-        self.editor.setStyleSheet(" ".join(rules))
+        # 限定在本文自己身上：沒有選擇器的規則會傳給右鍵選單、捲軸這些子元件
+        self.editor.setStyleSheet(
+            "QPlainTextEdit#bodyText {"
+            f"font-family: {font_css(BODY_FONTS)}; "
+            f"font-size: {round(EDITOR_BASE_FONT_PX * self._editor_zoom / 100)}px; "
+            f"selection-background-color: {tokens.find_now}; selection-color: {tokens.ink};"
+            "}")
 
     def _positions(self) -> PositionMap:
         """目前正文的「Python 位置 ↔ Qt 位置」換算表（依文字版本快取）。"""
@@ -2499,7 +2450,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
 
     def _style_virtual_volumes(self):
         """推定卷用斜體＋「非原文色」（跟顯示中的章節標記同色）：本文裡沒有這個卷標題，
-        是推算出來的（UI_RULES.md）。"""
+        是推算出來的（藍筆＝程式加上去的，見 DESIGN.md）。"""
         tokens = self.tokens
         tooltip = i18n.T("推算出來的卷：本文沒有這個卷標題。\n"
                          "確認沒問題後，在目錄上方的預覽列按「套用到本文」寫進本文。")
@@ -2507,7 +2458,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             font = item.font(0)
             font.setItalic(True)
             item.setFont(0, font)
-            item.setForeground(0, QColor(tokens.marker_text))
+            item.setForeground(0, QColor(tokens.pencil))
             item.setToolTip(0, tooltip)
         merged_tip = i18n.T("接上了下一行的章名（預覽）：本文還沒改。\n"
                             "確認沒問題後，在目錄上方的預覽列按「套用到本文」寫進本文。")
@@ -2515,18 +2466,18 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             font = item.font(0)
             font.setItalic(True)
             item.setFont(0, font)
-            item.setForeground(0, QColor(tokens.marker_text))
+            item.setForeground(0, QColor(tokens.pencil))
             item.setToolTip(0, i18n.T("後面重複的標題（預覽）會併進這一章；按「套用到本文」才刪掉那一行。"))
         for item in self.merged_title_items:
             font = item.font(0)
             font.setItalic(True)
             item.setFont(0, font)
-            item.setForeground(0, QColor(tokens.marker_text))
+            item.setForeground(0, QColor(tokens.pencil))
             item.setToolTip(0, merged_tip)
-        # 部／卷／章三層：底下沒有章的「第N部」畫成分隔列，直接收章的部畫成一樣的帶子（換主題時也走這裡重畫）
+        # 部／卷／章三層：底下沒有章的「第N部」是分隔列，直接收章的部字也一樣（換主題時也走這裡重畫）
         for item in self.part_separator_items | self.part_volume_items:
-            item.setForeground(0, QColor(tokens.text_muted))
-            item.setData(0, TocSeparatorDelegate.ROLE, True)
+            item.setForeground(0, QColor(tokens.sub))
+            item.setData(0, TocDelegate.ROLE, True)
         for item in self.part_separator_items:
             item.setToolTip(0, i18n.T("點左邊的箭頭摺起或展開這一部的卷"))
 
@@ -2536,7 +2487,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         for row, (subtitle_row, subtitle) in self.merged_titles.items():
             appended[row] = subtitle
             hidden.update(range(row + 1, subtitle_row + 1))
-        self.editor.set_title_preview(appended, hidden, self.tokens.marker_text)
+        self.editor.set_title_preview(appended, hidden)
 
     def _refresh_title_formats(self):
         """重畫標題粗體與標記樣式；正文行數變過就先重建目錄（重建時會順便重畫）。
@@ -2562,15 +2513,14 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         """
         document = self.editor.document()
         title_format = QTextCharFormat()
-        title_format.setFontWeight(QFont.Weight.Bold)
-        # 章名不另外配色（所有主題統一）：跟主要文字同色，純黑主題稍微亮一點。
-        title_format.setForeground(QColor(self.tokens.title_text))
+        title_format.setFontWeight(QFont.Weight.DemiBold)
+        title_format.setForeground(QColor(self.tokens.ink))
         # 樣式表用 px 指定字級，這時 pointSizeF() 是 -1；要照字型實際用的單位放大。
         base_font = self.editor.font()
         if base_font.pixelSize() > 0:
-            title_format.setProperty(QTextFormat.Property.FontPixelSize, round(base_font.pixelSize() * 1.25))
+            title_format.setProperty(QTextFormat.Property.FontPixelSize, round(base_font.pixelSize() * TITLE_SCALE))
         else:
-            title_format.setFontPointSize(base_font.pointSizeF() * 1.25)
+            title_format.setFontPointSize(base_font.pointSizeF() * TITLE_SCALE)
 
         plain_format = QTextCharFormat()
         cursor = QTextCursor(document)
@@ -2608,7 +2558,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             return
         strike = QTextCharFormat()
         strike.setFontStrikeOut(True)
-        strike.setForeground(QColor(self.tokens.marker_text))
+        strike.setForeground(QColor(self.tokens.pencil))
         document = self.editor.document()
         for row in self.absorbed_titles:
             block = document.findBlockByNumber(row)
@@ -2677,8 +2627,7 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
         hidden = QTextCharFormat()
         if self._show_title_markers:
             tokens = self.tokens
-            hidden.setForeground(QColor(tokens.marker_text))
-            hidden.setBackground(QColor(tokens.marker_bg))
+            hidden.setForeground(QColor(tokens.pencil))
         else:
             hidden.setForeground(QColor(0, 0, 0, 0))
             hidden.setProperty(QTextFormat.Property.FontPixelSize, 1)
@@ -3489,8 +3438,8 @@ class MainWindow(WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
             selection.cursor = cursor
             char_format = selection.format
             char_format.setBackground(QColor(
-                tokens.find_current_bg if index == current_index else tokens.find_match_bg))
-            char_format.setForeground(QColor(tokens.text))
+                tokens.find_now if index == current_index else tokens.find))
+            char_format.setForeground(QColor(tokens.ink))
             selection.format = char_format
             selections.append(selection)
         self.editor.setExtraSelections(selections)

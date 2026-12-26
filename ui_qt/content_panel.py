@@ -8,7 +8,8 @@
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from .widgets import Divider, HoverIconButton, PanelScroll, ToggleSwitch, make_card_header
+from .theme import S8, S12, S16
+from .widgets import Divider, CardButton, PanelScroll, ToggleSwitch, make_card_header
 
 _ACTIONS = [
     ("scan-search", "掃描非正文內容", "ad_scan_requested"),
@@ -26,7 +27,7 @@ class ContentPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._buttons: dict[str, HoverIconButton] = {}
+        self._buttons: dict[str, CardButton] = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -39,10 +40,10 @@ class ContentPanel(QWidget):
         outer.addWidget(scroll, 1)
 
         body = QVBoxLayout(scroll.content)
-        body.setContentsMargins(16, 12, 16, 12)
-        body.setSpacing(10)
+        body.setContentsMargins(S16, S12, S16, S12)
+        body.setSpacing(S8)
         for icon_name, text, signal_name in _ACTIONS:
-            button = HoverIconButton(icon_name, text)
+            button = CardButton(icon_name, text)
             button.clicked.connect(getattr(self, signal_name).emit)
             self._buttons[signal_name] = button
             body.addWidget(button)
@@ -53,12 +54,8 @@ class ContentPanel(QWidget):
         body.addWidget(self.show_whitespace_toggle)
         body.addStretch(1)
 
-    def button(self, signal_name: str) -> HoverIconButton:
+    def button(self, signal_name: str) -> CardButton:
         return self._buttons[signal_name]
-
-    def set_colors(self, tokens):
-        for button in self._buttons.values():
-            button.set_colors(tokens.icon, tokens.icon_hover, tokens.text_faint)
 
     def set_actions_enabled(self, enabled: bool):
         for button in self._buttons.values():

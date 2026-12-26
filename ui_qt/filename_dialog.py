@@ -12,7 +12,7 @@ from core.filename_meta import (
 )
 from core.script_convert import SCRIPT_CHOICES, convert_script
 from . import i18n
-from .theme import active_tokens
+from .theme import S4, S8, S16
 from .widgets import ConditionNote, Divider, ToggleSwitch, dialog_frame, flow_container, keep_on_screen
 
 
@@ -44,9 +44,9 @@ class FilenameDialog(QDialog):
         self.result_ongoing = self.result_completed = self.result_script = self.result_strip_markers = None
         self.result_ask_old_files = self.result_format = self.result_split = None
 
-        root, footer = dialog_frame(self, (24, 20, 24, 14), enter_submits=True,
+        root, footer = dialog_frame(self, enter_submits=True,
                                     intro="檔名照書籍資料組成，連載中、已完結各一種格式。")
-        root.setSpacing(6)
+        root.setSpacing(S8)
 
         using_completed = status == "已完結"
         self.ongoing_input, self.ongoing_preview = self._add_template(
@@ -56,7 +56,7 @@ class FilenameDialog(QDialog):
         self._target = self.completed_input if using_completed else self.ongoing_input
 
         # 變數是一排小標籤，插到最後一個有游標的格式；變數名稱放在滑鼠提示
-        chip_box, chip_flow = flow_container(h_spacing=6, v_spacing=6)
+        chip_box, chip_flow = flow_container(h_spacing=S8, v_spacing=S8)
         for name, label in FILENAME_VARIABLES:
             chip = QPushButton(label)
             chip.setObjectName("tagChip")
@@ -70,22 +70,22 @@ class FilenameDialog(QDialog):
         chip_flow.addWidget(optional)
         root.addWidget(chip_box)
         # 最小寬度照小標籤算：換字型、換縮放時也排得成一列
-        chip_width = sum(chip_flow.itemAt(i).widget().sizeHint().width() + 6 for i in range(chip_flow.count()))
-        self.setMinimumWidth(max(660, chip_width + 48))
+        chip_width = sum(chip_flow.itemAt(i).widget().sizeHint().width() + S8 for i in range(chip_flow.count()))
+        self.setMinimumWidth(max(660, chip_width + 2 * S16))
 
         # 章節標記（[::] 這類）只在匯出時有差：跟檔名放在一起
-        root.addSpacing(6)
+        root.addSpacing(S8)
         root.addWidget(Divider())
-        root.addSpacing(6)
+        root.addSpacing(S8)
         format_row = QHBoxLayout()
-        format_row.setSpacing(10)
+        format_row.setSpacing(S8)
         format_row.addWidget(QLabel("匯出格式"))
         self.format_combo = QComboBox()
         self.format_combo.addItems(EXPORT_FORMATS)
         self.format_combo.setCurrentText(export_format if export_format in EXPORT_FORMATS else "TXT")
         self.format_combo.currentIndexChanged.connect(self._update_previews)
         format_row.addWidget(self.format_combo)
-        format_row.addSpacing(16)
+        format_row.addSpacing(S16)
         format_row.addWidget(QLabel("匯出方式"))
         # 每章一個檔：放進一個資料夾（core/file_split.py），只有 TXT 能選
         self.mode_combo = QComboBox()
@@ -97,9 +97,8 @@ class FilenameDialog(QDialog):
         root.addLayout(format_row)
         # EPUB 固定整本一個檔（章節是書裡的目錄）：匯出方式變灰時寫出原因
         self.mode_note = ConditionNote("EPUB 一律整本一個檔，章節會做成書裡的目錄")
-        self.mode_note.set_colors(active_tokens())
         root.addWidget(self.mode_note)
-        root.addSpacing(4)
+        root.addSpacing(S4)
         self.strip_markers_toggle = ToggleSwitch("匯出時移除章節標記", fill=False)
         self.strip_markers_toggle.setChecked(strip_markers)
         root.addWidget(self.strip_markers_toggle)
@@ -109,7 +108,7 @@ class FilenameDialog(QDialog):
         root.addWidget(self.ask_old_files_toggle)
 
         bottom = QHBoxLayout()
-        bottom.setSpacing(10)
+        bottom.setSpacing(S8)
         bottom.addWidget(QLabel("檔名繁簡"))
         self.script_combo = QComboBox()
         self.script_combo.addItems(SCRIPT_CHOICES)
@@ -152,14 +151,14 @@ class FilenameDialog(QDialog):
 
     def _add_template(self, root, label_text: str, value: str, in_use: bool):
         header = QHBoxLayout()
-        header.setSpacing(8)
+        header.setSpacing(S8)
         header.addWidget(QLabel(label_text))
         if in_use:
             badge = QLabel("本書適用")
             badge.setObjectName("badge")
             header.addWidget(badge)
         header.addStretch(1)
-        root.addSpacing(8)
+        root.addSpacing(S8)
         root.addLayout(header)
         edit = _TemplateInput(value)
         edit.focused.connect(lambda: setattr(self, "_target", edit))
@@ -171,7 +170,7 @@ class FilenameDialog(QDialog):
         preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         i18n.skip(preview)            # 預覽是書的內容，不跟著介面轉簡體
         root.addWidget(preview)
-        root.addSpacing(6)
+        root.addSpacing(S8)
         return edit, preview
 
     def _insert(self, text: str):

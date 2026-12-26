@@ -62,8 +62,7 @@ _ICON_BODIES = {
     "unfold-vertical": '<path d="M12 22v-6"/><path d="M12 8V2"/><path d="M4 12H2"/><path d="M10 12H8"/><path d="M16 12h-2"/><path d="M22 12h-2"/><path d="m15 19-3 3-3-3"/><path d="m15 5-3-3-3 3"/>',
     "wand-sparkles": '<path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/>',
     "x": '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
-    # 以下幾個不在圖示包裡（正則開關、深淺色切換、尋找列的上／下一筆、目錄收合箭頭），
-    # 用的是 Lucide 同名圖示的路徑，筆畫風格一致。
+    # 以下不在圖示包裡，用的是 Lucide 同名圖示的路徑，筆畫風格一致。
     # Lucide「regex」：星號加上一個圓角方塊，用在尋找面板的正則開關。
     "regex": '<path d="M17 3v10"/><path d="m12.67 5.5 8.66 5"/><path d="m12.67 10.5 8.66-5"/>'
              '<path d="M9 17a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2z"/>',
@@ -71,9 +70,19 @@ _ICON_BODIES = {
     "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
     "chevron-left": '<path d="m15 18-6-6 6-6"/>',
     "chevron-right": '<path d="m9 18 6-6-6-6"/>',
+    "locate": '<path d="M2 12h3"/><path d="M19 12h3"/><path d="M12 2v3"/><path d="M12 19v3"/><circle cx="12" cy="12" r="7"/>',
+    "arrow-up-to-line": '<path d="M5 3h14"/><path d="m18 13-6-6-6 6"/><path d="M12 7v14"/>',
+    "arrow-down-to-line": '<path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>',
+    "ellipsis": '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
+    "triangle-alert": '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>'
+                      '<path d="M12 9v4"/><path d="M12 17h.01"/>',
+    "loader-circle": '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+    "list": '<path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/>',
+    # 目錄裡缺章的插入號：校對符號，不是 Lucide 的圖示，自己畫的
+    "insert-mark": '<path d="m4 20 8-15 8 15"/>',
 }
 
-_cache: dict[tuple[str, str, int, float], QIcon] = {}
+_cache: dict[tuple, QIcon] = {}
 _forced_scale: float | None = None
 
 
@@ -101,11 +110,11 @@ def _device_scale() -> float:
     return max(ratios + [1.0])
 
 
-def _render_pixmap(name: str, color: str, size: int, scale: float) -> QPixmap:
+def _render_pixmap(name: str, color: str, size: int, scale: float, gap: int = 0) -> QPixmap:
     svg = _SVG_WRAPPER.format(color=color, width=_STROKE, body=_ICON_BODIES[name])
     renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
     pixels = max(1, round(size * scale))
-    pixmap = QPixmap(QSize(pixels, pixels))
+    pixmap = QPixmap(QSize(pixels + round(gap * scale), pixels))
     pixmap.setDevicePixelRatio(scale)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
@@ -115,22 +124,23 @@ def _render_pixmap(name: str, color: str, size: int, scale: float) -> QPixmap:
     return pixmap
 
 
-def make_icon(name: str, color: str, size: int = 20) -> QIcon:
+def make_icon(name: str, color: str, size: int = 20, gap: int = 0) -> QIcon:
+    """gap：圖示右邊多留幾 px 透明——按鈕上圖示跟文字的距離 Qt 固定是 4px，要更開只能加在圖裡。"""
     scale = _device_scale()
-    key = (name, color, size, scale)
+    key = (name, color, size, scale, gap)          # 第 4 格一律是顯示比例
     cached = _cache.get(key)
     if cached is not None:
         return cached
-    icon = QIcon(_render_pixmap(name, color, size, scale))
+    icon = QIcon(_render_pixmap(name, color, size, scale, gap))
     _cache[key] = icon
     return icon
 
 
 def make_swatch_icon(left: str, right: str, size: int = 16) -> QIcon:
-    """主題選單用的雙色圓點：左半是底色、右半是主要按鈕色，外面一圈淡灰框
+    """主題選單用的雙色圓點：左半是桌面色、右半是主色，外面一圈淡灰框
     （深色、淺色底上都看得到）。"""
     scale = _device_scale()
-    key = ("swatch", f"{left}/{right}", size, scale)   # 跟 make_icon 一樣：第 4 格是顯示比例
+    key = ("swatch", f"{left}/{right}", size, scale)
     cached = _cache.get(key)
     if cached is not None:
         return cached
@@ -175,12 +185,12 @@ def make_app_icon(size: int = 64) -> QIcon:
 
 
 def icon_file_path(name: str, color: str, size: int = 14) -> str:
-    """把圖示存成暫存 PNG，回傳路徑——QSS 的 ::branch image 只能吃檔案路徑，
+    """把圖示存成暫存 PNG，回傳路徑——樣式表的 image 只能吃檔案路徑，
     沒辦法像 QIcon 一樣直接吃記憶體裡的 pixmap。內容還是從同一份內嵌 SVG
     畫出來的，只是多一步落地存檔，不是外部圖片素材。
 
     另外存一份 @2x：Qt 讀圖時會依螢幕倍率自動改用 name@2x.png，高解析度
-    螢幕上的收合箭頭才不會是放大後的模糊版本。"""
+    螢幕上的箭頭、打勾才不會是放大後的模糊版本。"""
     _TEMP_DIR.mkdir(parents=True, exist_ok=True)
     stem = f"{name}_{color.lstrip('#')}_{size}"
     path = _TEMP_DIR / f"{stem}.png"

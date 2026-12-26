@@ -11,7 +11,7 @@ from core.script_convert import SCRIPT_CHOICES
 from core.persistence import load_window_state
 
 from . import i18n, icons
-from .theme import THEMES
+from .theme import CTL, S4, S8, S16, THEMES
 from .window_common import (
     COMPACT_ARROW_WIDTH, COMPACT_TOOLBAR_WIDTH, DEFAULT_WINDOW_SIZE, EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, FULL_TOOLBAR_WIDTH,
 )
@@ -117,8 +117,8 @@ class WindowStateMixin:
         self._toolbar_compact = compact
         # 只顯示圖示時間距、左右留白、兩個箭頭都收一點：要能塞進 800 寬的視窗
         layout = self.open_button.parentWidget().layout()
-        layout.setSpacing(3 if compact else 8)
-        margin = 8 if compact else 20
+        layout.setSpacing(S4 if compact else S8)
+        margin = S8 if compact else S16
         layout.setContentsMargins(margin, 0, margin, 0)
         # 只剩圖示時用滑鼠提示補上原本的文字（有文字時不放，文字已經說了）
         shortcuts = {self.open_button: "Ctrl+O", self.save_button: "Ctrl+S"}
@@ -126,24 +126,15 @@ class WindowStateMixin:
             button.set_compact(compact)
             shortcut = shortcuts.get(button)
             button.setToolTip(button.text() + (f"（{shortcut}）" if shortcut else "") if compact else "")
-        # 只有圖示的按鈕做成正方形、兩個箭頭再窄一點：最窄的視窗（MIN_WINDOW_WIDTH）也要放得下，
+        # 只剩圖示的按鈕做成正方形、兩個箭頭再窄一點：最窄的視窗（MIN_WINDOW_WIDTH）也要放得下，
         # 不然版面會把按鈕擠在一起、繁簡切換被蓋住
-        side = self.open_button.height()
-        for button in self._toolbar_icon_buttons():
-            if compact:
-                button.setFixedWidth(side)
-            else:
-                button.setMinimumWidth(0)
-                button.setMaximumWidth(16777215)
+        for button, narrow in ((self.open_button, CTL), (self.one_click_button, CTL), (self.save_button, CTL),
+                               (self.open_menu_button, COMPACT_ARROW_WIDTH), (self.filename_button, COMPACT_ARROW_WIDTH)):
             button.setProperty("compact", compact)
             button.style().unpolish(button)
             button.style().polish(button)
-        for arrow in (self.open_menu_button, self.filename_button):
-            if compact:
-                arrow.setFixedWidth(COMPACT_ARROW_WIDTH)
-            else:
-                arrow.setMinimumWidth(0)
-                arrow.setMaximumWidth(16777215)
+            button.setMinimumWidth(narrow if compact else 0)
+            button.setMaximumWidth(narrow if compact else 16777215)
 
     def _toolbar_icon_buttons(self) -> tuple:
         """工具列上只顯示圖示時是單一圖示的按鈕（不含兩個箭頭、繁簡切換）。"""

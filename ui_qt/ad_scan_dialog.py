@@ -34,6 +34,7 @@ from .sortable_table import (
     HeaderCheckBox, PreviewTable, confidence_menu_button,
     CONFIDENCE_ORDER, carry_over, data_index, enable_sorting, limit_rows, make_item, resort, setup_columns,
 )
+from .theme import S8, S12, S16
 
 
 # 只有需要解釋的類型才寫提示；其餘看名字就懂。
@@ -92,10 +93,10 @@ class _CandidatePane(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(S8)
         # 依信心勾選跟找到幾個放同一列；全選／全部取消是表格左上角的總勾選框
         select_row = QHBoxLayout()
-        select_row.setSpacing(12)
+        select_row.setSpacing(S12)
         select_row.addWidget(confidence_menu_button(self.check_confidence))
         self.status_label = QLabel("尚未掃描")
         self.status_label.setObjectName("fileLabel")
@@ -217,8 +218,8 @@ class _CandidatePane(QWidget):
             self.preview.hide()
             return candidate
         # 跟本文字色一樣：作者感言、作品資訊一種顏色，其餘（廣告、重複段落…）廣告的顏色
-        color = ("note_mark_text" if set(candidate["types"]) <= set(NOTE_CATEGORIES)
-                 else "ad_mark_text")
+        color = ("warn" if set(candidate["types"]) <= set(NOTE_CATEGORIES)
+                 else "mark")
         spans = {}
         fix = candidate.get("fix")
         if fix is not None and candidate["start"] == candidate["end"] and candidate["start"] < len(lines):
@@ -267,7 +268,7 @@ class AdScanDialog(QDialog):
         self.result_summary = (0, 0)          # （刪掉幾行, 換回網頁字元碼的行數）
 
         root, footer = dialog_frame(self, intro="找出廣告、作者感言、重複段落這類不屬於正文的內容，勾選後刪除。")
-        root.setSpacing(12)
+        root.setSpacing(S12)
 
         # 「只掃描選取的章節」是範圍，三個分頁共用，放在最上面（預設關著，見 ScopeToggle）。
         self.scope_check = ScopeToggle("掃描", selected_count if self._selected_ranges else 0)
@@ -314,8 +315,8 @@ class AdScanDialog(QDialog):
         """廣告與網頁字元、作者感言與作品資訊：偵測類型收成一顆下拉（跟依信心勾選同一列）＋候選表格。"""
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 8, 0, 0)
-        layout.setSpacing(12)
+        layout.setContentsMargins(0, S8, 0, 0)
+        layout.setSpacing(S12)
         pane = _CandidatePane("類型", lambda: self._raw_lines)
         pane.highlighted.connect(self.candidateHighlighted.emit)
         pane.checksChanged.connect(self._update_action_enabled)
@@ -354,15 +355,15 @@ class AdScanDialog(QDialog):
         min_length, min_count = repeat_settings or (REPEAT_MIN_LENGTH, REPEAT_MIN_COUNT)
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 8, 0, 0)
-        layout.setSpacing(12)
+        layout.setContentsMargins(0, S8, 0, 0)
+        layout.setSpacing(S12)
 
         # 兩個設定同一種樣子：標籤、拉桿、可以直接輸入也有上下箭頭的數字框（單位寫在框裡）。
         controls = QHBoxLayout()
-        controls.setSpacing(10)
+        controls.setSpacing(S8)
         self.repeat_length_slider, _length_input = slider_with_spin(
             controls, "最短長度", REPEAT_LENGTH_RANGE, min_length, " 字")
-        controls.addSpacing(16)
+        controls.addSpacing(S16)
         self.repeat_count_slider, _count_input = slider_with_spin(
             controls, "至少重複", REPEAT_COUNT_RANGE, min_count, " 次")
         layout.addLayout(controls)

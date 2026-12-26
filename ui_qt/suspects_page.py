@@ -20,6 +20,7 @@ from .sortable_table import (
     CONFIDENCE_ORDER, HeaderCheckBox, PreviewTable, confidence_menu_button, data_index, enable_sorting, limit_rows,
     make_item, resort, setup_columns,
 )
+from .theme import S4, S8, S12
 from .widgets import ContextPreview
 
 
@@ -39,11 +40,11 @@ class SuspectsPage(QWidget):
         self._format_counts: dict[str, int] = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(4, 12, 4, 4)
-        root.setSpacing(10)
+        root.setContentsMargins(S4, S12, S4, S4)
+        root.setSpacing(S8)
 
         filter_row = QHBoxLayout()
-        filter_row.setSpacing(8)
+        filter_row.setSpacing(S8)
         filter_row.addWidget(QLabel("格式"))
         self.format_combo = QComboBox()
         self._populate_format_combo()
@@ -76,7 +77,7 @@ class SuspectsPage(QWidget):
         root.addWidget(self.preview.stacked_under(self.table), 1)
 
         action_row = QHBoxLayout()
-        action_row.setSpacing(8)
+        action_row.setSpacing(S8)
         # 存的是上方「格式」選的那一種（不是勾選的行），按鈕上直接寫出格式名稱；
         # 選「全部格式」時沒有對象，整顆藏起來。
         self.save_format_button = QPushButton("")
@@ -249,7 +250,7 @@ class SuspectsPage(QWidget):
             self.preview.hide()
             return
         candidate = self.candidates[data_index(self.table, rows[0].row())]
-        self.preview.show_rows(self._lines, candidate["index"], candidate["index"], "accent")
+        self.preview.show_rows(self._lines, candidate["index"], candidate["index"], "ink")
         self.candidateHighlighted.emit(candidate["index"], candidate["index"])
 
     def _check_confidence(self, levels: set):

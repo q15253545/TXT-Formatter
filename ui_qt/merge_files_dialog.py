@@ -12,6 +12,7 @@ from core.file_merge import first_line, starts_with_heading
 from core.word_count import char_count
 from . import i18n
 from .sortable_table import PreviewTable, make_item, setup_columns
+from .theme import S8, S12
 from .widgets import ContextPreview, ToggleSwitch, dialog_frame, size_dialog
 
 
@@ -27,10 +28,10 @@ class MergeFilesDialog(QDialog):
         self.result_parts = self.result_title_from_name = None
 
         root, footer = dialog_frame(self, intro="照檔名裡的數字排好順序，合併成一份新的本文。")
-        root.setSpacing(12)
+        root.setSpacing(S12)
 
         order_row = QHBoxLayout()
-        order_row.setSpacing(8)
+        order_row.setSpacing(S8)
         self.up_button = QPushButton("上移")
         self.down_button = QPushButton("下移")
         self.up_button.clicked.connect(lambda: self._move(-1))
@@ -124,7 +125,7 @@ class MergeFilesDialog(QDialog):
             self.preview.hide()
             return
         lines = self._parts[index][1].split("\n")[:ContextPreview.MAX_BODY]
-        self.preview.show_rows(lines, 0, len(lines) - 1, "text")
+        self.preview.show_rows(lines, 0, len(lines) - 1, "ink")
 
     def _accept(self):
         self.result_parts = list(self._parts)

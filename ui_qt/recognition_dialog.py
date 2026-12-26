@@ -32,10 +32,10 @@ from core.user_rules import (
 from . import dialogs, i18n
 from .sortable_table import PreviewTable, make_item, setup_columns
 from .suspects_page import SuspectsPage
-from .theme import active_tokens
+from .theme import LINE, S4, S8, S12, S16, S24
 from .widgets import (
-    ContextPreview, GripSplitter, IconTextButton, ToggleSwitch, dialog_frame, flow_container, pinned_section, size_dialog,
-    slider_with_spin,
+    ContextPreview, GripSplitter, IconTextButton, MenuButton, ToggleSwitch, dialog_frame, flow_container, pinned_section,
+    size_dialog, slider_with_spin,
 )
 
 _COLUMN_NAMES = {"frame": "外框", "prefix": "前綴", "number": "數字", "unit": "單位", "sep": "分隔", "title": "章名"}
@@ -133,13 +133,13 @@ class _LevelPage(QWidget):
         self._last: dict = {}             # 每一欄最後點的選項：範例照這個顯示
         self._updating = False
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 12, 0, 0)
+        layout.setContentsMargins(0, S12, 0, 0)
         layout.setSpacing(0)
         # Combo list | blocks: a draggable divider, both sides keep a minimum width (the dialog's minimum
         # width follows, see RecognitionDialog._fit_minimum_width), so a narrow window never squashes the blocks.
         # 分隔線就是拖的地方（GripSplitter），跟積木／本文的行、表格／前後文的分隔同一種
         self.splitter = GripSplitter(Qt.Orientation.Horizontal)
-        self.splitter.setHandleWidth(29)
+        self.splitter.setHandleWidth(S24)
         layout.addWidget(self.splitter)
 
         left_host = QFrame()
@@ -147,9 +147,8 @@ class _LevelPage(QWidget):
         left_host.setMinimumWidth(LEFT_MIN_WIDTH)
         left = QVBoxLayout(left_host)
         left.setContentsMargins(0, 0, 0, 0)
-        left.setSpacing(8)
-        self.add_button = QPushButton("＋ 新增組合")
-        self.add_button.setObjectName("menuButton")
+        left.setSpacing(S8)
+        self.add_button = MenuButton("＋ 新增組合")
         menu = QMenu(self.add_button)
         menu.addAction(i18n.T("空白組合"), self._add_blank)
         menu.addAction(i18n.T("自己寫規則（正則）…"), self._add_written)
@@ -179,9 +178,9 @@ class _LevelPage(QWidget):
         right_host = QWidget()
         right = QVBoxLayout(right_host)
         right.setContentsMargins(0, 0, 0, 0)
-        right.setSpacing(10)
+        right.setSpacing(S8)
         name_row = QHBoxLayout()
-        name_row.setSpacing(8)
+        name_row.setSpacing(S8)
         name_label = QLabel("名稱")
         name_label.setObjectName("fileLabel")
         name_row.addWidget(name_label)
@@ -206,7 +205,7 @@ class _LevelPage(QWidget):
         top = QWidget()
         top_layout = QVBoxLayout(top)
         top_layout.setContentsMargins(0, 0, 0, 0)
-        top_layout.setSpacing(10)
+        top_layout.setSpacing(S8)
         # 選到自己寫的規則時，積木換成正則編輯區（名稱列、下面的結果列共用）
         self.editor_stack = QStackedWidget()
         self.editor_stack.addWidget(blocks_scroll)
@@ -216,7 +215,7 @@ class _LevelPage(QWidget):
         bar = QFrame()
         bar.setObjectName("resultBar")
         bar_layout = QHBoxLayout(bar)
-        bar_layout.setContentsMargins(12, 8, 12, 8)
+        bar_layout.setContentsMargins(S12, S8, S12, S8)
         self.result_label = QLabel("")
         self.result_label.setObjectName("resultLine")
         i18n.skip(self.result_label)
@@ -225,16 +224,14 @@ class _LevelPage(QWidget):
         self.count_label.setObjectName("fileLabel")
         bar_layout.addWidget(self.count_label)
         # 展開、收起一段內容：跟檔名列的「書籍資料」同一種（文字＋上下箭頭）
-        self.lines_button = IconTextButton("chevron-down", "看本文的行", checkable=True, size=14)
+        self.lines_button = IconTextButton("chevron-down", "看本文的行", checkable=True)
         self.lines_button.setObjectName("barToggle")
-        tokens = active_tokens()
-        self.lines_button.set_colors(tokens.icon, tokens.icon_hover, tokens.checked_text, tokens.text_faint)
         self.lines_button.toggled.connect(self._toggle_lines)
         bar_layout.addWidget(self.lines_button)
         lower = QWidget()
         lower_layout = QVBoxLayout(lower)
         lower_layout.setContentsMargins(0, 0, 0, 0)
-        lower_layout.setSpacing(10)
+        lower_layout.setSpacing(S8)
         lower_layout.addWidget(bar)
         self._lines_host = lower
         self.lines_table = PreviewTable(0, 2)
@@ -275,9 +272,9 @@ class _LevelPage(QWidget):
         """自己寫的規則：從範例產生、正則、常用片段（點了插入到游標位置）、片段說明與錯誤提示。"""
         host = QWidget()
         grid = QGridLayout(host)
-        grid.setContentsMargins(0, 4, 0, 0)
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(10)
+        grid.setContentsMargins(0, S4, 0, 0)
+        grid.setHorizontalSpacing(S8)
+        grid.setVerticalSpacing(S8)
         labels = []
         for row, text in enumerate(("從範例產生", "規則", "插入")):
             label = QLabel(text)
@@ -285,7 +282,7 @@ class _LevelPage(QWidget):
             labels.append(label)
             grid.addWidget(label, row, 0)
         sample_row = QHBoxLayout()
-        sample_row.setSpacing(8)
+        sample_row.setSpacing(S8)
         self.written_sample = QLineEdit()
         self.written_sample.setPlaceholderText(i18n.T("貼上一行章節標題，例如：Chapter 12 過河"))
         self.written_sample.returnPressed.connect(self._written_from_sample)
@@ -299,7 +296,7 @@ class _LevelPage(QWidget):
         self.pattern_input.textEdited.connect(self._on_pattern_edited)
         grid.addWidget(self.pattern_input, 1, 1)
         chips = QHBoxLayout()
-        chips.setSpacing(6)
+        chips.setSpacing(S8)
         for name, text, hint in _SNIPPETS:
             chip = QPushButton(name)
             chip.setObjectName("blockChip")
@@ -320,7 +317,7 @@ class _LevelPage(QWidget):
         host = QWidget()
         grid = QGridLayout(host)
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(6)
+        grid.setHorizontalSpacing(S8)
         grid.setVerticalSpacing(0)
         self.chips: dict = {}
         self.examples: dict = {}
@@ -331,8 +328,8 @@ class _LevelPage(QWidget):
                 grid.addWidget(band, 0, index)
             cell_host = QWidget()
             cell = QVBoxLayout(cell_host)
-            cell.setContentsMargins(6, 8, 6, 8)
-            cell.setSpacing(6)
+            cell.setContentsMargins(S8, S8, S8, S8)
+            cell.setSpacing(S8)
             head = QLabel(_COLUMN_NAMES[column])
             head.setObjectName("blockHead")
             head.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -397,12 +394,12 @@ class _LevelPage(QWidget):
     def _list_row(self, rule, index: int) -> QWidget:
         row = QWidget()
         layout = QHBoxLayout(row)
-        layout.setContentsMargins(8, 6, 6, 6)
-        layout.setSpacing(6)
+        layout.setContentsMargins(S8, S8, S8, S8)
+        layout.setSpacing(S8)
         text = QVBoxLayout()
-        text.setSpacing(1)
+        text.setSpacing(LINE)
         top = QHBoxLayout()
-        top.setSpacing(6)
+        top.setSpacing(S8)
         name = QLabel(_BUILTIN_NAMES[self.level] if rule is None else rule["name"])
         if rule is not None:
             i18n.skip(name)
@@ -715,7 +712,7 @@ class _LevelPage(QWidget):
         self.lines_box.setVisible(shown)
         self.lines_button.set_icon_name("chevron-up" if shown else "chevron-down")
         # 收起來時下面只剩結果列：高度固定、分隔線藏起來（沒有東西可以調），跟積木之間留原本的間距
-        self._lines_host.layout().setContentsMargins(0, 0 if shown else 10, 0, 0)
+        self._lines_host.layout().setContentsMargins(0, 0 if shown else S8, 0, 0)
         self._lines_host.setMaximumHeight(16777215 if shown else self._lines_host.sizeHint().height())
         self.blocks_splitter.handle(1).setEnabled(shown)
         if shown:
@@ -740,7 +737,7 @@ class _LevelPage(QWidget):
             self.lines_preview.hide()
             return
         row = self.lines_table.item(items[0].row(), 0).data(Qt.ItemDataRole.UserRole)
-        self.lines_preview.show_rows(self._dialog._lines, row, row, "accent")
+        self.lines_preview.show_rows(self._dialog._lines, row, row, "ink")
         self._dialog.candidateHighlighted.emit(row, row)
 
 
@@ -788,7 +785,7 @@ class RecognitionDialog(QDialog):
         self._analyze(get_document_lines(), known_rows)
 
         root, footer = dialog_frame(self, intro="設定哪些寫法算章、卷；可疑章節分頁可以把漏掉的行加進目錄。")
-        root.setSpacing(12)
+        root.setSpacing(S12)
         self.tabs = QTabWidget()
         self.pages = {level: _LevelPage(self, level) for level in (2, 1)}
         self.tabs.addTab(_scrolling(self.pages[2]), "章")
@@ -812,24 +809,25 @@ class RecognitionDialog(QDialog):
         shared = pinned_section(self)
 
         length_row = QHBoxLayout()
-        length_row.setSpacing(10)
+        length_row.setSpacing(S8)
         _length_slider, self.title_length_spin = slider_with_spin(
             length_row, "標題最長", (10, 200), self._max_title_length, " 字")
         self.title_length_spin.valueChanged.connect(self._on_check_changed)
         shared.addLayout(length_row)
 
         tail_row = QHBoxLayout()
-        tail_row.setSpacing(8)
+        tail_row.setSpacing(S8)
         tail_label = QLabel("章名結尾可以是")
         tail_label.setObjectName("fileLabel")
         tail_row.addWidget(tail_label)
-        self._tail_box, self._tail_flow = flow_container(h_spacing=6, v_spacing=6)
+        self._tail_box, self._tail_flow = flow_container(h_spacing=S8, v_spacing=S8)
         tail_row.addWidget(self._tail_box, 1)
         shared.addLayout(tail_row)
         self._tail_toggles: dict = {}
         self.tail_input = QLineEdit()
         self.tail_input.setPlaceholderText(i18n.T("＋ 標點"))
         self.tail_input.setMaxLength(8)
+        self.tail_input.setProperty("ctl", "sm")          # 跟同一列的標點選項同高
         self.tail_input.setFixedWidth(120)
         self.tail_input.returnPressed.connect(self._add_tail_chars)
         self.tail_message = QLabel("")
@@ -919,17 +917,17 @@ class RecognitionDialog(QDialog):
         """兩欄：左邊內建的特殊標題、右邊自己新增的（一長串內建的排在自訂上面，自訂常常要捲到很下面才看得到）。"""
         page = QWidget()
         columns = QHBoxLayout(page)
-        columns.setContentsMargins(4, 16, 4, 0)
-        columns.setSpacing(24)
+        columns.setContentsMargins(S4, S16, S4, 0)
+        columns.setSpacing(S24)
         builtin = QVBoxLayout()
-        builtin.setSpacing(10)
+        builtin.setSpacing(S8)
         builtin_heading = QLabel("內建")
         builtin_heading.setObjectName("appTitle")
         builtin.addWidget(builtin_heading)
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(8)
+        grid.setHorizontalSpacing(S12)
+        grid.setVerticalSpacing(S8)
         builtin.addLayout(grid)
         builtin.addStretch(1)
         columns.addLayout(builtin)
@@ -965,14 +963,14 @@ class RecognitionDialog(QDialog):
 
         # 自己新增的特殊標題（「續章」「附錄」…）：照原文顯示，不改寫成第N章
         custom = QVBoxLayout()
-        custom.setSpacing(10)
+        custom.setSpacing(S8)
         heading = QLabel("自訂")
         heading.setObjectName("appTitle")
         custom.addWidget(heading)
         self._special_grid = QGridLayout()
         self._special_grid.setContentsMargins(0, 0, 0, 0)
-        self._special_grid.setHorizontalSpacing(14)
-        self._special_grid.setVerticalSpacing(8)
+        self._special_grid.setHorizontalSpacing(S12)
+        self._special_grid.setVerticalSpacing(S8)
         self._special_grid.setColumnStretch(6, 1)
         custom.addLayout(self._special_grid)
         custom.addStretch(1)
@@ -980,8 +978,10 @@ class RecognitionDialog(QDialog):
         self.special_input = QLineEdit()
         self.special_input.setPlaceholderText(i18n.T("標題開頭的字，例如：續章"))
         self.special_input.setMaxLength(SPECIAL_WORD_MAX)
+        self.special_input.setProperty("ctl", "sm")       # 跟同一列的選項同高
         self.special_input.returnPressed.connect(self._add_custom_special)
         self.special_add_button = QPushButton("新增")
+        self.special_add_button.setProperty("ctl", "sm")
         self.special_add_button.clicked.connect(self._add_custom_special)
         self.special_message = QLabel("")
         self.special_message.setObjectName("fileLabel")
@@ -989,12 +989,11 @@ class RecognitionDialog(QDialog):
         self.special_input_row = QWidget()
         input_layout = QHBoxLayout(self.special_input_row)
         input_layout.setContentsMargins(0, 0, 0, 0)
-        input_layout.setSpacing(8)
+        input_layout.setSpacing(S8)
         self.special_input.setFixedWidth(220)
         input_layout.addWidget(self.special_input)
         input_layout.addWidget(self.special_add_button)
         input_layout.addStretch(1)
-        self.special_add_button.setFixedHeight(self.special_input.sizeHint().height())
         custom.insertWidget(2, self.special_message)       # 輸入框下面（標題、清單＋輸入列之後）
         self._rebuild_custom_specials()
         self._sync_special_levels()
@@ -1168,10 +1167,6 @@ class RecognitionDialog(QDialog):
                 chip.customContextMenuRequested.connect(lambda _pos, char=symbol: self._tail_menu(char))
             self._tail_toggles[symbol] = chip
             flow.addWidget(chip)
-        # 同一列的按鈕跟輸入框一樣高（UI_RULES：同一列的控制項同高）
-        height = self.tail_input.sizeHint().height()
-        for chip in self._tail_toggles.values():
-            chip.setFixedHeight(height)
         flow.addWidget(self.tail_input)
         flow.addWidget(self.tail_message)
 

@@ -19,7 +19,7 @@ def main():
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
-    # Windows 原生佈景會自己補畫選取裝飾（例如目錄 ::branch 的藍底），樣式表蓋不掉；
+    # Windows 原生佈景會自己補畫選取裝飾（例如目錄縮排那一格的藍底），樣式表蓋不掉；
     # Fusion 完全照樣式表畫。
     app.setStyle("Fusion")
     # 高解析度螢幕上 Qt 預設不做字型微調（hinting），中文筆畫落在半個像素上會糊；
