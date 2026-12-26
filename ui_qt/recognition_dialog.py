@@ -1,5 +1,6 @@
-"""「辨識章節」對話框（章節管理的第一顆按鈕）：設定哪些寫法算章、卷——用積木組合，或自己寫正則；
-特殊標題的層級；所有自動辨識共用的標題長度與章名結尾；「可疑章節」分頁列出像標題、還沒進目錄的行。
+"""「辨識章節」對話框（章節問題清單右上角）：設定哪些寫法算章、卷——用積木組合，或自己寫正則；
+特殊標題的層級；所有自動辨識共用的標題長度與章名結尾。
+像標題、還沒進目錄的行列在章節問題的「可能漏掉」；那裡的「以後都辨識這種寫法…」會打開這裡（learn）。
 
 章、卷各一頁：左邊是清單（最上面是內建的「第N章」「第N卷」，只能改單位、不能刪；接著是積木組合、
 自己寫的規則），右邊選到積木組合時是六欄積木（外框、前綴、數字、單位、分隔、章名），選到自己寫的規則時
@@ -11,7 +12,7 @@ import re
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTableWidget, QTabWidget, QVBoxLayout,
+    QMenu, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTableWidget, QTabWidget, QVBoxLayout,
     QWidget,
 )
 
@@ -31,7 +32,6 @@ from core.user_rules import (
 )
 from . import dialogs, i18n
 from .sortable_table import PreviewTable, make_item, setup_columns
-from .suspects_page import SuspectsPage
 from .theme import LINE, S4, S8, S12, S16, S24
 from .widgets import (
     ContextPreview, GripSplitter, IconTextButton, MenuButton, ToggleSwitch, dialog_frame, fit_combo, flow_container, pinned_section,
@@ -56,7 +56,7 @@ _LINES_SHOWN = 300
 STRUCTURE_CHOICES = ["自動判斷", "單本小說", "多作品合集"]
 LEFT_MIN_WIDTH = 200       # combo list: the "+ 新增組合" button and a combo name still fit
 LEFT_DEFAULT_WIDTH = 250
-_SUSPECTS_TAB = 3
+_SPECIAL_TAB = 2
 # 自己寫規則的常用片段（跟尋找取代的「＋」同一組寫法）：(名稱, 插入的正則, 說明)。
 # 直接擺成一排小按鈕，點了插入到游標位置；說明是給不懂正則的人看的白話，不解釋語法。
 _SNIPPETS = (
@@ -242,7 +242,7 @@ class _LevelPage(QWidget):
         self.lines_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         setup_columns(self.lines_table, {0: 80})
         self.lines_table.itemSelectionChanged.connect(self._on_line_selected)
-        # 選到一列：下面顯示那一行加上前後文（跟非正文內容、可疑章節一樣）
+        # 選到一列：下面顯示那一行加上前後文
         self.lines_preview = ContextPreview()
         self.lines_box = self.lines_preview.stacked_under(self.lines_table)
         self.lines_box.setMinimumHeight(160)
@@ -391,6 +391,12 @@ class _LevelPage(QWidget):
     def _rebuild_selecting(self, rule):
         """清單順序是內建＋積木組合＋自己寫的規則：新組合不在最後一列，要照物件找它在哪。"""
         self.rebuild_list(next(i for i, entry in enumerate(self.entries()) if entry is rule))
+
+    def select_rule(self, rule, message: str):
+        """選到這一條，message 寫在「貼一行標題」下面。"""
+        self._rebuild_selecting(rule)
+        i18n.set_text(self.sample_message, message)
+        self.sample_message.show()
 
     def _list_row(self, rule, index: int) -> QWidget:
         row = QWidget()
@@ -745,8 +751,7 @@ class _LevelPage(QWidget):
 class RecognitionDialog(QDialog):
     """按「保存並重掃」之後結果在 result_rules（整份自訂規則清單：自己寫的正則在前、組合在後）、
     result_disabled_words、result_special_levels、result_max_title_length、result_title_tail、
-    result_title_tail_custom、result_structure（只用在這本書，不記住）；在「可疑章節」勾了行一起加入時，result_lines 是加上 [::] 之後的整份本文、
-    result_volume_rows 是其中要當成卷的行（沒有就是 None／空集合）。"""
+    result_title_tail_custom、result_structure（只用在這本書，不記住）。"""
 
     candidateHighlighted = Signal(int, int)
 
@@ -783,11 +788,9 @@ class RecognitionDialog(QDialog):
         self.result_structure = None
         self._max_title_length = int(max_title_length)
         self._rule_lines = None
-        self.result_lines = None
-        self.result_volume_rows: set = set()
         self._analyze(get_document_lines(), known_rows)
 
-        root, footer = dialog_frame(self, intro="設定哪些寫法算章、卷；可疑章節分頁可以把漏掉的行加進目錄。")
+        root, footer = dialog_frame(self, intro="設定哪些寫法算章、卷。")
         root.setSpacing(S12)
         self.tabs = QTabWidget()
         self.pages = {level: _LevelPage(self, level) for level in (2, 1)}
@@ -800,13 +803,6 @@ class RecognitionDialog(QDialog):
                     lambda _pos, _index, source=source, target=target, name=name:
                     _copy_splitter(getattr(source, name), getattr(target, name)))
         self.tabs.addTab(_scrolling(self._build_special_page()), "特殊標題")
-        self.suspects = SuspectsPage(self._lines, self._known_rows, self._max_title_length,
-                                     self._save_suspect_format, self._add_suspect_lines)
-        self.suspects.candidateHighlighted.connect(self.candidateHighlighted.emit)
-        self.suspects.countChanged.connect(
-            lambda count: self.tabs.setTabText(_SUSPECTS_TAB, i18n.T(f"可疑章節（{count}）")))
-        # 跟其他分頁一樣放進捲動區：不然這一頁（表格＋前後文）會把整個視窗的最小高度撐高，矮螢幕放不下
-        self.tabs.addTab(_scrolling(self.suspects), i18n.T("可疑章節"))   # 掃過之後標題寫出幾行（countChanged）
         root.addWidget(self.tabs, 1)
         # 下面兩列是整個視窗共用的設定（每一頁都看得到）：跟按鈕列一樣固定在底部、用滿版的分隔線隔開
         shared = pinned_section(self)
@@ -907,9 +903,8 @@ class RecognitionDialog(QDialog):
         return self._rule_lines
 
     def reload(self, lines, known_rows=None):
-        """對話框開著時本文被改過：換成新的一份重算收錄數與可疑章節。"""
+        """對話框開著時本文被改過：換成新的一份重算收錄數。"""
         self._analyze(lines, known_rows)
-        self.suspects.reload(lines, known_rows)
         for page in self.pages.values():
             page.show_current()
         self._update_special_counts()
@@ -1237,14 +1232,10 @@ class RecognitionDialog(QDialog):
         return [special_word_rule(rule["special"], rule["level"], rule.get("enabled", True))
                 for rule in self.custom_specials] + rules
 
-    def show_candidates(self, fmt=None):
-        """切到「可疑章節」分頁，只看某一種格式（None＝全部）。"""
-        self.suspects.show_format(fmt)
-        self.tabs.setCurrentIndex(_SUSPECTS_TAB)
-
-    def _save_suspect_format(self, fmt: str, candidate) -> str:
-        """可疑章節的「把這種格式存成規則」：常用寫法加成組合（已經有一樣的就打開它），
-        其他寫法加成自己寫的規則。按「保存並重掃」才生效。回傳寫在狀態文字的一句話。"""
+    def learn(self, candidate: dict):
+        """「以後都辨識這種寫法…」：常用寫法加成組合（已經有一樣的就打開它），其他寫法加成自己寫的規則，
+        切到那一條讓使用者看。按「保存並重掃」才生效。candidate：scan_chapter_candidates 的一筆。"""
+        fmt = candidate["format"]
         if fmt.startswith("preset:"):
             preset_id = fmt.split(":", 1)[1]
             if preset_id in _TOGGLE_PRESETS:
@@ -1252,8 +1243,11 @@ class RecognitionDialog(QDialog):
                     self._toggle_presets[preset_id] = preset_rule(preset_id)
                 self._toggle_presets[preset_id]["enabled"] = True
                 self.special_toggles[preset_id].setChecked(True)
+                self.tabs.setCurrentIndex(_SPECIAL_TAB)
+                self.special_toggles[preset_id].setFocus()
                 name = dict(_SPECIAL_ROWS)[preset_id].split("（")[0]
-                return f"已打開特殊標題的「{name}」，按「保存並重掃」後生效"
+                i18n.set_text(self.special_message, f"已打開「{name}」，按「保存並重掃」後生效")
+                return
             level, blocks = template(preset_id)
             rule = block_rule(blocks, level)
             existing = next((item for item in self.combos[level] if item.get("pattern") == rule["pattern"]), None)
@@ -1262,21 +1256,22 @@ class RecognitionDialog(QDialog):
             else:
                 existing["enabled"] = True
                 rule = existing
-            self.pages[level].rebuild_list(self.pages[level].combo_list.currentRow())
-            return f"已加入組合「{rule['name']}」，按「保存並重掃」後生效"
+            self._show_learned(level, rule, f"已加入組合「{rule['name']}」，按「保存並重掃」後生效")
+            return
         rule = weak_candidate_to_user_rule(candidate)
         rule["name"] = candidate["label"]
-        if any(existing.get("pattern") == rule["pattern"] for existing in self._plain):
-            return "相同寫法的規則已經在清單裡了"
-        self._plain.append(rule)
-        page = self.pages[1 if rule.get("level") == 1 else 2]
-        page.rebuild_list(page.combo_list.currentRow())
-        return f"已加入自己寫的規則「{rule['name']}」，按「保存並重掃」後生效"
+        existing = next((item for item in self._plain if item.get("pattern") == rule["pattern"]), None)
+        if existing is None:
+            self._plain.append(rule)
+        else:
+            existing["enabled"] = True
+            rule = existing
+        self._show_learned(1 if rule.get("level") == 1 else 2, rule, f"已加入自己寫的規則「{rule['name']}」，按「保存並重掃」後生效")
 
-    def _add_suspect_lines(self):
-        """可疑章節的「加入已勾選項目」：勾的行加上 [::]，同時保存全部設定並關閉視窗。"""
-        self.result_lines, self.result_volume_rows = self.suspects.checked_lines_result()
-        self._commit(ask_about_checked=False)
+    def _show_learned(self, level: int, rule: dict, message: str):
+        page = self.pages[level]
+        page.select_rule(rule, message)
+        self.tabs.setCurrentIndex(0 if level == 2 else 1)
 
     def _check_written_rules(self) -> bool:
         """保存前檢查自己寫的規則：寫錯、空白的不能存（切到那一條、說明哪裡錯）；有巢狀量詞的問一次。"""
@@ -1295,29 +1290,12 @@ class RecognitionDialog(QDialog):
                 return False
         return True
 
-    def _commit(self, ask_about_checked: bool = True):
+    def _commit(self):
         if not self._check_written_rules():
-            self.result_lines, self.result_volume_rows = None, set()
             return
-        # 在可疑章節勾了行卻直接按「保存並重掃」：多半是想一起加入，先問清楚，不要默默丟掉，也不要默默改本文
-        if ask_about_checked and self.suspects.checked_count() and self.result_lines is None:
-            box = QMessageBox(QMessageBox.Icon.Question, i18n.T("一起加入目錄？"),
-                              i18n.T(f"你在「可疑章節」勾了 {self.suspects.checked_count()} 行，要一起加入目錄嗎？"),
-                              parent=self)
-            add_button = box.addButton(i18n.T("一起加入"), QMessageBox.ButtonRole.AcceptRole)
-            rules_only = box.addButton(i18n.T("只保存設定"), QMessageBox.ButtonRole.DestructiveRole)
-            box.addButton(i18n.T("返回"), QMessageBox.ButtonRole.RejectRole)
-            box.setDefaultButton(add_button)
-            box.exec()
-            clicked = box.clickedButton()
-            if clicked is add_button:
-                self.result_lines, self.result_volume_rows = self.suspects.checked_lines_result()
-            elif clicked is not rules_only:
-                return
         rules = save_user_chapter_rules([dict(rule) for rule in self._plain] + self.managed_rules())
         if rules is None:
             dialogs.error(self, "無法保存", "章節規則無法寫入設定檔。")
-            self.result_lines, self.result_volume_rows = None, set()
             return
         self.result_rules = rules
         self.result_disabled_words = frozenset(self.disabled)

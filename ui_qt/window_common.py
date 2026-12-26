@@ -61,7 +61,7 @@ MARKER_GUIDE = [
     ("[::T]", "手動設為特殊標題（序章、後記這類沒有編號的標題）"),
 ]
 
-# 章節管理的預覽開關：狀態文字的結尾
+# 章節問題「選項」的預覽開關：狀態文字的結尾
 _PREVIEW_NOTE = "（預覽：一鍵排版時一起寫進本文，也可以先在目錄上方按「套用到本文」）"
 
 
@@ -128,7 +128,9 @@ _BACKWARDS = {"equal": "equal", "replace": "replace", "delete": "insert", "inser
 def remember_line_rows(old: list, new: list, rows: list):
     """改本文的函式知道新的每一行原本是第幾行（rows，由小到大；一行拆成好幾行時重複）：先記下來，接著的
     _line_opcodes(old, new) 就不用比對。刪了上萬處的大檔，difflib 要七、八秒，而且相鄰兩行一樣時分不出刪的是哪一行。
-    反過來的（復原）一起記。"""
+    反過來的（復原）一起記。整段搬過位置的（rows 不是由小到大）當成一處刪掉、一處新增。"""
+    if any(after < before for before, after in zip(rows, rows[1:])):
+        rows = _staying_rows(rows)
     opcodes, row, position = [], 0, 0
     while position < len(new):
         origin = rows[position]
@@ -151,6 +153,44 @@ def remember_line_rows(old: list, new: list, rows: list):
         opcodes.append(("delete", row, len(old), len(new), len(new)))
     _keep_opcodes(_opcodes_key(new, old), [(_BACKWARDS[tag], c, d, a, b) for tag, a, b, c, d in opcodes])
     _keep_opcodes(_opcodes_key(old, new), opcodes)
+
+
+def _staying_rows(rows: list) -> list:
+    """搬動之後的 rows 裡，留在原地的照舊（由小到大），搬走的改成前一行的號碼＝新加的。留在原地的取行數最多的那一種看法。"""
+    runs, start = [], 0                    # 一段一段連著的：（從第幾個, 到第幾個）
+    for position in range(1, len(rows) + 1):
+        if position == len(rows) or not 0 <= rows[position] - rows[position - 1] <= 1:
+            runs.append((start, position))
+            start = position
+    order = {row: index for index, row in enumerate(sorted({rows[first] for first, _stop in runs}), 1)}
+    best = [(0, -1)] * (len(order) + 1)    # 樹狀陣列：開頭不超過第幾名的，最多留得住幾行、最後一段是哪一段
+    before = []
+    for index, (first, stop) in enumerate(runs):
+        rank, most = order[rows[first]] - 1, (0, -1)
+        while rank:
+            most = max(most, best[rank])
+            rank &= rank - 1
+        before.append(most[1])
+        total, rank = (most[0] + stop - first, index), order[rows[first]]
+        while rank < len(best):
+            best[rank] = max(best[rank], total)
+            rank += rank & -rank
+    staying, index, rank, most = set(), -1, len(order), (0, -1)
+    while rank:
+        most = max(most, best[rank])
+        rank &= rank - 1
+    index = most[1]
+    while index >= 0:
+        staying.add(index)
+        index = before[index]
+    result, last = [], -1
+    for index, (first, stop) in enumerate(runs):
+        if index in staying:
+            result += rows[first:stop]
+            last = rows[stop - 1]
+        else:
+            result += [last] * (stop - first)
+    return result
 
 
 def _diff_line_mapper(opcodes):

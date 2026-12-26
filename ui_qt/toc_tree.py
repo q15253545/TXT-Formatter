@@ -110,7 +110,10 @@ class TocTree(QTreeWidget):
         self._pressed = None
         self._hover = QPersistentModelIndex()
         self._pinned.show_for(None)
+        # Qt 一項一項刪，每刪掉一次目前項目就換到下一項、自動捲過去：上萬章的目錄光捲動就要好幾秒
+        self.setAutoScroll(False)
         super().clear()
+        self.setAutoScroll(True)
         self._pin_timer.start()
 
     def setCurrentItem(self, item, column: int = 0, command=None):

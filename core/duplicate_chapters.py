@@ -118,7 +118,7 @@ def _text_sentences(text: str) -> frozenset:
 
 def _split_sentences(text: str) -> set:
     """去掉所有空白（含換行），在句末標點切開，留下夠長的句子。
-    整本書每一章都要切一次（開重複章節視窗時），所以用字串方法、不用正則：24 MB 的書正則要 0.16 秒，這樣 0.05 秒。"""
+    整本書每一章都要切一次（每次檢查章節），所以用字串方法、不用正則：24 MB 的書正則要 0.16 秒，這樣 0.05 秒。"""
     text = "".join(text.split())
     for mark in _SENTENCE_ENDS[1:]:
         if mark in text:
@@ -200,7 +200,8 @@ SIMILAR_TITLE_LENGTH = 12
 
 def find_similar_groups(lines, title_rows, adjacent_groups=()) -> list:
     """不相鄰、內容重複的章（同一章換了標題又貼了一次）：每一對一組，格式跟 find_duplicate_groups 一樣，
-    另外 adjacent＝False、notes＝內容比對欄要顯示的字、default_keep 全部保留（比相鄰的保守）。
+    另外 adjacent＝False、notes＝跟第一章比的結果（寫給使用者看的字）、ratios＝幾成相同（沒有直接比過是 None）、
+    default_keep 全部保留（比相鄰的保守）。
 
     每個句子（10 字以上）記在哪幾章出現，只比對真的有共同句子的章，不用每一章對每一章比。
     已經在相鄰重複裡的兩章不重複列。正文不到 DUPLICATE_BODY_LIMIT 字的章不比。"""
@@ -259,49 +260,64 @@ def find_similar_groups(lines, title_rows, adjacent_groups=()) -> list:
     for members in sorted(sorted(cluster) for cluster in clusters.values()):
         head = chapters[members[0]]
         label = head["title"] if len(head["title"]) <= SIMILAR_TITLE_LENGTH else head["title"][:SIMILAR_TITLE_LENGTH] + "…"
-        notes = [""]
+        notes, shares = [""], [None]
         for position in members[1:]:
             ratio = ratios.get((members[0], position))
             notes.append(f"與{label} {round(ratio * 100)}% 相同" if ratio else f"與{label}內容重複")
+            shares.append(ratio)
         picked = [chapters[position] for position in members]
         groups.append({"rows": [chapter["row"] for chapter in picked], "titles": [chapter["title"] for chapter in picked],
                        "keep_title": head["title"], "same_title": False, "between": [],
                        "ends": [chapter["end"] for chapter in picked], "counts": [chapter["count"] for chapter in picked],
-                       "relations": [""] * len(picked), "notes": notes,
+                       "relations": [""] * len(picked), "notes": notes, "ratios": shares,
                        "adjacent": False, "default_keep": [True] * len(picked)})
     return groups
+
+
+def merges_titles(group) -> bool:
+    """這一組沒保留的只刪標題行、正文併在一起（有重貼標題的）；其他的整章刪除。
+    中間隔著別章的不能併：正文會接到別的章裡面。"""
+    return group.get("adjacent", True) and any(count < DUPLICATE_BODY_LIMIT for count in group["counts"])
 
 
 def apply_keep_choices(lines, choices) -> list:
     """choices：[(group, keep)]，keep 是跟 group["rows"] 對齊的 bool。一組全部保留或全部不保留：不動。
 
     組裡有重貼標題：沒保留的只刪標題行，正文全部併在一起
-    （標題在第一個標題的位置、文字用留下的那個）。沒有重貼標題（每章都有正文）：
+    （標題在第一個標題的位置、文字用留下的那個）。沒有重貼標題（每章都有正文）、或中間隔著別章：
     沒保留的章標題連正文整章刪除。"""
+    replace, delete, _dropped = keep_choice_edits(lines, choices)
     result = list(lines)
-    replace = {}
-    delete = set()
+    for row, text in replace.items():
+        result[row] = text
+    return [result[row] for row in rows_after_delete(result, delete)]
+
+
+def keep_choice_edits(lines, choices) -> tuple:
+    """回傳（{行號: 換成的標題}, 要刪掉的行號, 每一組沒保留的是哪幾章的標題行號）。"""
+    replace, delete, dropped_rows = {}, set(), []
     # 同一章可能同時在相鄰重複和內容重複兩組裡：有一組說要留就留，不然兩組各刪一邊，每一份都被刪掉
     wanted = {row for group, keep in choices if any(keep) and not all(keep)
               for row, kept in zip(group["rows"], keep) if kept}
     for group, keep in choices:
-        if all(keep) or not any(keep):
-            continue
         rows = group["rows"]
-        keep = [kept or row in wanted for row, kept in zip(rows, keep)]
-        if all(keep):
+        if any(keep):
+            keep = [kept or row in wanted for row, kept in zip(rows, keep)]
+        if all(keep) or not any(keep):
+            dropped_rows.append([])
             continue
-        if any(count < DUPLICATE_BODY_LIMIT for count in group["counts"]):
-            dropped = {row for row, kept in zip(rows, keep) if not kept}
+        dropped_rows.append([row for row, kept in zip(rows, keep) if not kept])
+        if merges_titles(group):
+            dropped = set(dropped_rows[-1])
             if rows[0] in dropped:
                 first_kept = next(row for row, kept in zip(rows, keep) if kept)
-                replace[rows[0]] = result[first_kept]
+                replace[rows[0]] = lines[first_kept]
                 dropped = (dropped - {rows[0]}) | {first_kept}
             # 使用者在其中一個標題上做的標記（[::] 手動加入目錄）跟著留下來的標題：
             # 刪掉的剛好是有標記的那個時，目錄不能因此少了這一章
-            markers = [_parse_title(result[row])[1] for row in rows]
+            markers = [_parse_title(lines[row])[1] for row in rows]
             marker = next((kind for kind in markers if kind in _MARKER_TEXT), "")
-            kept_text = replace.get(rows[0], result[rows[0]])
+            kept_text = replace.get(rows[0], lines[rows[0]])
             if marker and _parse_title(kept_text)[1] not in _MARKER_TEXT:
                 replace[rows[0]] = kept_text.rstrip() + _MARKER_TEXT[marker]
             delete.update(dropped)
@@ -309,10 +325,18 @@ def apply_keep_choices(lines, choices) -> list:
             for row, end, kept in zip(rows, group["ends"], keep):
                 if not kept:
                     delete.update(range(row, end))
-    for row, text in replace.items():
-        result[row] = text
-    for row in sorted(delete, reverse=True):
-        del result[row]
-        if 0 < row < len(result) and not result[row].strip() and not result[row - 1].strip():
-            del result[row]
-    return result
+    return replace, delete, dropped_rows
+
+
+def rows_after_delete(lines, delete: set) -> list:
+    """刪掉 delete 那幾行之後剩下哪幾行；刪除的地方前後都是空行時，多出來的那個空行一起拿掉。"""
+    if not delete:
+        return list(range(len(lines)))
+    kept = []                              # 由後往前收，最後一個就是「刪掉之後接上來的那一行」
+    for row in range(len(lines) - 1, -1, -1):
+        if row not in delete:
+            kept.append(row)
+        elif row and kept and not lines[kept[-1]].strip() and not lines[row - 1].strip():
+            kept.pop()
+    kept.reverse()
+    return kept

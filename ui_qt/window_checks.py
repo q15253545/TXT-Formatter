@@ -6,7 +6,7 @@ MainWindow 的一部分（mixin），只用 MainWindow 的屬性與方法。"""
 import bisect
 from functools import partial
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 
 from core.ad_scan import AD_ONLY_CATEGORIES, NOTE_CATEGORIES
 from core.quote_check import PROBLEM_LABELS
@@ -37,7 +37,8 @@ class ChecksMixin:
         if not self._document_open or not self._has_document():
             return None
         if kind == checks.CHAPTER:
-            return (self._text_version, self._toc_serial, self.chapter_panel.missing_mode(), self.max_title_length)
+            return (self._text_version, self._toc_serial, self.chapter_panel.missing_mode(), self.max_title_length,
+                    frozenset(self.chapter_panel.types))
         base = (self._text_version, self._outline_generation)
         if kind == checks.AD:
             return (*base, frozenset(self._saved_ad_categories()), frozenset(self._saved_note_categories()),
@@ -65,7 +66,7 @@ class ChecksMixin:
     def check_partial(self, kind: str) -> bool:
         """0 筆時能不能說「完成」：有類型關掉、目錄沒有編號的章可以檢查，都不算。"""
         if kind == checks.CHAPTER:
-            return not self._find_collection_missing_from_toc()
+            return not self._find_collection_missing_from_toc() or len(self.chapter_panel.types) < len(checks.CHAPTER_GROUPS)
         if kind == checks.AD:
             return (self._saved_ad_categories() | self._saved_note_categories()
                     != {key for key in (*AD_ONLY_CATEGORIES, *NOTE_CATEGORIES) if key != "repeat"})
@@ -85,7 +86,8 @@ class ChecksMixin:
                    for report in self._find_collection_missing_from_toc()]
         return partial(checks.find_chapter_problems, checks.ChapterInput(
             lines, title_rows, self._handled_title_rows(), reports, self._word_sections(), self._title_check(),
-            self._chapters_by_rule(), list(self.user_chapter_rules), self.max_title_length))
+            self._chapters_by_rule(), list(self.user_chapter_rules), self.max_title_length,
+            frozenset(self.chapter_panel.types)))
 
     def _chapters_by_rule(self) -> bool:
         return any(record.get("source") == "rule" for record in self.chapter_records.values())
@@ -157,13 +159,14 @@ class ChecksMixin:
         """在缺的位置各插一列「缺第 37 章」。只是提醒，不算目錄項目：不在 chapter_raw_map、toc_full_labels 裡。"""
         tree = self.tree
         tree.remove_gaps(self.gap_items)
-        self.gap_items = {}
+        self.gap_items, self.gap_rows = {}, {}
         if not self.chapter_records:
             return
         for report in self._find_collection_missing_from_toc():
             after = {}                 # 同一章後面接了幾列
+            place = checks.gap_finder(report)
             for start, end in report["missing_ranges"]:
-                anchor = checks.gap_anchor(report, start)
+                anchor = place(start)
                 node = report["nodes"][anchor or 0][2]
                 parent = node.parent()
                 position = parent.indexOfChild(node) if parent is not None else tree.indexOfTopLevelItem(node)
@@ -173,15 +176,26 @@ class ChecksMixin:
                 item = tree.add_gap(parent, position, i18n.T(checks.gap_text(start, end, report["unit"])))
                 item.setHidden(node.isHidden())
                 self.gap_items[item] = (start, end, report["unit"])
+                self.gap_rows[item] = checks.gap_row(report, anchor)[0]
 
     def _retranslate_gap_rows(self):
         for item, gap in self.gap_items.items():
             item.setText(0, i18n.T(checks.gap_text(*gap)))
 
-    def _open_gap(self, _item):
-        """點了缺章列：打開章節清單看原因。"""
+    def _open_gap(self, item):
+        """點了缺章列：打開章節清單、選到那一筆。清單還沒有的（剛開檔、剛換檢查方式）等算好再選。"""
+        gap = (*self.gap_items[item], self.gap_rows[item]) if item in self.gap_items else None
         self._open_panel("chapter")
-        self.check_missing_chapters()
+        self.chapter_panel.focus_target().setFocus(Qt.FocusReason.OtherFocusReason)
+        self._queued_gap = None
+        if gap is not None and not self.chapter_panel.choose_gap(*gap) and self.checks.result(checks.CHAPTER) is None:
+            self._queued_gap = gap, self._capture_view()
+
+    def _show_queued_gap(self):
+        """等的時候使用者已經看到別的地方去了：不把本文拉回來。"""
+        queued, self._queued_gap = self._queued_gap, None
+        if queued is not None and queued[1] == self._capture_view():
+            self.chapter_panel.choose_gap(*queued[0])
 
     # ------------------------------------------------------------------ 目錄的字數
 

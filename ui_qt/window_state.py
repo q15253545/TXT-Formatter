@@ -172,9 +172,7 @@ class WindowStateMixin:
             self.options_panel.restore_options_state(state["one_click_format"])
         else:
             self.options_panel.set_options(default_options())
-        mode = state.get("missing_mode")
-        if isinstance(mode, str) and self.chapter_panel.missing_mode_combo.findText(mode) >= 0:
-            i18n.set_combo_value(self.chapter_panel.missing_mode_combo, mode)
+        self.chapter_panel.set_missing_mode(state.get("missing_mode"))
         if isinstance(state.get("title_tail_custom"), str):
             self.title_tail_custom = state["title_tail_custom"]
         tail = state.get("title_tail_allowed")
@@ -209,6 +207,7 @@ class WindowStateMixin:
                 setattr(self, key, LEGACY_DEFAULT_TEMPLATES.get(state[key].strip(), state[key]))
         if state.get("filename_script") in SCRIPT_CHOICES:
             self.filename_script, self._filename_script_chosen = state["filename_script"], True
+        self._load_chapter_settings()
         self._load_ad_settings()
         self._load_punct_settings()
         lists = state.get("finding_lists")

@@ -95,7 +95,6 @@ class AdPanel(FindingPanel):
         self.settings_changed.emit()
 
     def fill_options(self, menu):
-        menu.addSeparator()
         menu_heading(menu, i18n.T("類型"))
         self.add_types(menu, [(key, _NAMES[key], _HINTS.get(key, "")) for key in TYPES], lambda: self.types, self._set_types)
 

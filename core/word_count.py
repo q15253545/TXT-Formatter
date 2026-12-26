@@ -20,7 +20,7 @@ def char_count(text: str) -> int:
 
 
 def _joined_count(lines) -> int:
-    """一段行的字數：接成一個字串再數空白（跟逐行 char_count 加總一樣）。檢查章節每次目錄重建都要算整本，
+    """一段行的字數：接成一個字串再數空白（跟逐行 char_count 加總一樣）。每次檢查章節都要算整本，
     逐行呼叫二十萬次要半秒，接起來數只要幾十毫秒。"""
     text = "".join(lines)
     return len(text) - sum(text.count(char) for char in _WHITESPACE_CHARS)

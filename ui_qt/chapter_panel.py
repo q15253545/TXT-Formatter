@@ -1,288 +1,631 @@
-"""「章節管理」清單（功能列「章節」）。
-只影響目錄顯示的動作（重掃、展開、摺疊、只顯示章號）在目錄標題列，章節標記顯示與否在本文上緣的「顯示」，不在這裡。"""
+"""「章節問題」清單：缺章、重複章節、放錯位置、字數異常，和三種「可能」（漏掉的標題、章號打錯、不是章節，一開始收合）。
 
-import html
+跟非正文、標點不同的地方：
+- 一筆可以動到好幾個地方：重複章節是一整組，選到時下面逐章選「保留／刪去」；缺章找到好幾行相似的，逐行選要不要加入。
+  都選好「不動」時沒有東西可以處理，勾選框停用。
+- 標記畫在章節標題上，理由寫在標題旁邊；本文的字不劃線的（移到別處、沒有正文…）只有旁註。
+- 會刪掉或搬動整章，所以內容不同的重複章一律先全部保留，使用者自己選了「刪去」才算勾選。"""
+
+from collections import Counter
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
-)
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget
 
-from . import i18n
-from .theme import S4, S8, S12, S16, active_tokens
-from .widgets import (
-    Divider, FlowLayout, CardButton, IconButton, PanelScroll, ToggleSwitch, make_column_foot, make_column_header,
-)
+from core.chapter_fixes import fix_chapters
+from core.chapter_parse import parse_lv2
+from core.duplicate_chapters import RELATION_LABELS, merges_titles
+from core.title_markers import strip_persistent_title_marker
 
-MISSING_CHECK_MODES = ["僅檢查中間缺口", "每卷從第1章起算", "同作品跨卷接續"]
+from . import checks, i18n
+from .finding_panel import FindingPanel
+from .proof_marks import Mark
+from .theme import CTL_SM, CTL_XS, ICON, S4, S8, S16
+from .widgets import ElidedLabel, MenuButton, Segmented, menu_heading
+from .window_common import short_toc_label
 
-# 針對某一行／某幾章的動作（新增章節、移出目錄、加入目錄…）在目錄與本文各自的右鍵選單，
-# 操作對象才清楚；這裡只留整體性的動作。
-_ACTIONS = [
-    ("file-search", "辨識章節", "recognition_requested"),
-]
+GAP, DUPLICATE, MISPLACED, WORDS, MISSED, TYPO, STRAY = (key for key, _name in checks.CHAPTER_GROUPS)
+TYPES = tuple(key for key, _name in checks.CHAPTER_GROUPS)
+_NAMES = dict(checks.CHAPTER_GROUPS)
+MISSING_CHECK_MODES = ("僅檢查中間缺口", "每卷從第1章起算", "同作品跨卷接續")
+_NO_RULE = "weak:odd_number"               # 章號不是數字的寫法（「第A章」）：做不成辨識規則
+_CONFIDENCE_CHOICES = (("只勾高信心", "高"), ("勾高、中信心", "高中"), ("全部勾選", "高中低"), ("全部取消", ""))
+_TITLE_CHARS = 60
+_MOST_ROWS, _MOST_IN_MENU = 300, 20        # 展開的內容、右鍵選單最多列幾行：缺了上千章、整段是另一種寫法時，逐行選沒有意義
 
 
-class ChapterPanel(QWidget):
-    recognition_requested = Signal()
-    check_missing_requested = Signal()
-    missing_mode_changed = Signal()
+class _RowLabel(ElidedLabel):
+    """展開的內容裡每一行前面的字：點了本文跳到那一章。"""
+
+    clicked = Signal()
+
+    def __init__(self, text: str, tip: str):
+        self._tip = tip
+        super().__init__(text)
+        self.setObjectName("choiceLabel")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        i18n.skip(self)
+
+    def _apply_elide(self):
+        super()._apply_elide()
+        self.setToolTip(self._tip)
+
+    def mousePressEvent(self, event):
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+
+
+class _Detail(QWidget):
+    """目前這一筆下面展開的內容：每一份一行（名稱＋二選一），最後是「以後都辨識這種寫法…」。
+
+    rows：[(文字, 滑鼠提示, 按了文字做什麼)]；options：二選一的（代號, 名稱），前面那個是 True。"""
+
+    chosen = Signal(int, bool)             # 第幾份選了哪一個
+
+    def __init__(self, rows, options, learn, more: int = 0):
+        """more：太多、沒有列出來的還有幾行（照預設處理）。"""
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, S8, S8)
+        layout.setSpacing(S4)
+        self.labels, self.switches = [], []
+        self._keys = [key for key, _name in options]
+        for index, (text, tip, go) in enumerate(rows):
+            line = QHBoxLayout()
+            line.setSpacing(S8)
+            label = _RowLabel(text, tip)
+            label.clicked.connect(go)
+            switch = Segmented(options, in_row=True)
+            switch.setAccessibleName(text)
+            switch.changed.connect(lambda key, index=index: self.chosen.emit(index, key == options[0][0]))
+            line.addWidget(label, 1)
+            line.addWidget(switch)
+            layout.addLayout(line)
+            self.labels.append(label)
+            self.switches.append(switch)
+        height = len(rows) * (CTL_SM + S4)
+        if more:
+            left = QLabel(f"還有 {more:,} 行")
+            left.setObjectName("fileLabel")
+            left.setFixedHeight(CTL_XS)
+            layout.addWidget(left)
+            height += CTL_XS + S4
+        self.learn_button = None
+        if learn is not None:
+            self.learn_button = QPushButton("以後都辨識這種寫法…")
+            self.learn_button.setProperty("ctl", "xs")
+            self.learn_button.setObjectName("rowAction")
+            self.learn_button.clicked.connect(learn)
+            layout.addWidget(self.learn_button, 0, Qt.AlignmentFlag.AlignLeft)
+            height += CTL_XS + S4
+        self.setFixedHeight(height - S4 + S8)
+
+    def show_choices(self, choices: list, blocked: str | None, reason: str = ""):
+        """blocked：只剩一份選前面那個時，那一份不能再改成這一個。"""
+        only = sum(choices) == 1
+        for switch, on in zip(self.switches, choices):
+            switch.set_value(self._keys[0] if on else self._keys[1], animate=switch.isVisible())
+            switch.set_blocked(blocked if only and on else None, reason)
+
+
+class ChapterPanel(FindingPanel):
+    KIND = checks.CHAPTER
+    TITLE = "章節問題"
+    UNIT = "處"
+    NOTHING = "章節沒有問題"
+    MAIN_DONE = "主要問題已處理完"
+    FOLDED = frozenset({MISSED, TYPO, STRAY})
+    SCOPED = False
+
+    recognition_requested = Signal()       # 辨識章節…
+    learn_requested = Signal(object)       # 以後都辨識這種寫法：core.collection.scan_chapter_candidates 的一筆
+    place_requested = Signal(int)          # 本文跳到這一行（現在的行號），這張清單選到的不變
     merge_titles_toggled = Signal(bool)
     infer_volumes_toggled = Signal(bool)
-    # 點檢查結果裡的某一筆：「群組索引|章號|gap 或 dup」
-    report_link_activated = Signal(str)
-    report_closed = Signal()
+    missing_mode_changed = Signal()
 
     def __init__(self, parent=None):
+        self.types = set(TYPES)
+        self.merge_titles = self.infer_volumes = False
+        self._mode = MISSING_CHECK_MODES[0]
+        self._format: str | None = None    # 「可能漏掉」只看哪一種寫法；不記住
+        self._choices: dict = {}           # 重複章節：每一章要不要留；缺章：找到的每一行要不要加入
+        self._chosen: set = set()          # 使用者自己選過的那幾筆
+        self._past: dict = {}              # （行號, 那一行的字）… → 選過的：處理掉又復原回來時照舊
+        self._kept_together: set = set()   # 使用者決定要一起留著的（標題）：之後不再先勾好要刪哪一個
         super().__init__(parent)
-        self._action_buttons: dict[str, QPushButton] = {}
+        self._condition = self._build_condition()
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
+    def header_buttons(self) -> list:
+        self.recognition_button = QPushButton("辨識章節…")
+        self.recognition_button.setProperty("ctl", "sm")
+        self.recognition_button.clicked.connect(self.recognition_requested.emit)
+        return [self.recognition_button]
 
-        header, _header_layout = make_column_header("章節管理")
-        outer.addWidget(header)
+    def _build_condition(self) -> QWidget:
+        """「可能漏掉」標題下面：只看一種寫法、依信心勾選。"""
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(S16 + ICON + S8, 0, S8, 0)
+        layout.setSpacing(S8)
+        self.format_combo = QComboBox()
+        self.format_combo.setProperty("ctl", "sm")
+        self.format_combo.setAccessibleName("格式")
+        i18n.skip(self.format_combo)           # 選項是算出來的，重寫時自己轉繁簡
+        self.format_combo.activated.connect(lambda index: self.show_format(self.format_combo.itemData(index)))
+        layout.addWidget(self.format_combo, 1)
+        self.confidence_button = MenuButton("依信心勾選")
+        self.confidence_button.setProperty("ctl", "sm")
+        menu = QMenu(self.confidence_button)
+        self._confidence_actions = {}
+        for name, levels in _CONFIDENCE_CHOICES:
+            if not levels:
+                menu.addSeparator()
+            action = self._confidence_actions[name] = menu.addAction(i18n.T(name))
+            action.triggered.connect(lambda _checked=False, levels=levels: self.tick_confidence(levels))
+        self.confidence_button.setMenu(menu)
+        layout.addWidget(self.confidence_button)
+        return row
 
-        scroll = self._scroll = PanelScroll()
-        outer.addWidget(scroll, 1)
-        self.foot, _foot_layout = make_column_foot()
-        outer.addWidget(self.foot)
-        root = QVBoxLayout(scroll.content)
-        root.setContentsMargins(S16, S12, S16, S12)
-        root.setSpacing(S8)
+    # ------------------------------------------------------------------ 設定（存在設定檔）
 
-        for icon_name, text, signal_name in _ACTIONS:
-            button = CardButton(icon_name, text)
-            signal = getattr(self, signal_name)
-            button.clicked.connect(signal.emit)
-            self._action_buttons[signal_name] = button
-            root.addWidget(button)
-
-        root.addWidget(Divider())
-
-        # 這一段的開關先是預覽（目錄、本文用非原文色標出來）：一鍵排版時一起寫進本文，
-        # 或在目錄上方的預覽列按「套用到本文」先寫；不想要就按「取消預覽」。
-        # 自動合併標題：只有章號的標題（「第1章」）把下一行的章名接上來；同一章的標題重複出現、
-        # 中間只有幾行作者的話時只留第一個；只有章號、沒有正文又緊接著另一章有章名的標題
-        # （網站的貼文編號）只留有章名的。都是整理標題行，一起開、一起套用。
-        self.merge_titles_toggle = ToggleSwitch("自動合併標題")
-        self.merge_titles_toggle.toggled.connect(self._on_merge_titles_toggled)
-        root.addWidget(self.merge_titles_toggle)
-        # 自動補齊卷號與卷名：本文沒寫卷標題時，從卷結尾行（第一卷終…）、章號重新從 1 起算、
-        # 每章前面帶的卷（「卷一 山路 第一章」）推出缺少的卷，只加在目錄上當預覽。
-        self.infer_volumes_toggle = ToggleSwitch("自動補齊卷號與卷名")
-        self.infer_volumes_toggle.toggled.connect(self._on_infer_volumes_toggled)
-        root.addWidget(self.infer_volumes_toggle)
-
-        root.addWidget(Divider())
-
-        # 檢查章節：缺章、重複、順序錯亂、字數異常一起列在結果區，處理的入口（重複章節、依章號重排、
-        # 章節字數）是結果區最下面的小按鈕。範圍只有看結果時才要選，放在結果區最上面。
-        self.missing_mode_combo = QComboBox()
-        self.missing_mode_combo.addItems(MISSING_CHECK_MODES)
-        self.missing_mode_combo.currentIndexChanged.connect(lambda _index: self.missing_mode_changed.emit())
-        self.check_missing_button = CardButton("list-checks", "檢查章節")
-        self.check_missing_button.clicked.connect(self.check_missing_requested.emit)
-        root.addWidget(self.check_missing_button)
-
-        root.addWidget(self._build_report_pane(), 1)
-        # 結果區隱藏時由這段空白把按鈕往上推；顯示時改讓結果區吃掉剩餘高度。
-        root.addStretch(1)
-        self._root_layout = root
-        self._tail_stretch_index = root.count() - 1
-        self._report = None
-
-    def focus_target(self) -> QWidget:
-        """打開清單、按 F6 時焦點放哪裡。"""
-        return self._scroll
-
-    def _on_merge_titles_toggled(self, on: bool):
-        self.merge_titles_toggled.emit(on)
-
-    def _on_infer_volumes_toggled(self, on: bool):
-        self.infer_volumes_toggled.emit(on)
+    def set_settings(self, types):
+        """程式帶入設定，不送出 settings_changed。"""
+        self.types = set(types) & set(TYPES)
 
     def set_merge_titles(self, on: bool):
-        """還原上次的設定（不送出訊號）。"""
-        self.merge_titles_toggle.blockSignals(True)
-        self.merge_titles_toggle.setChecked(on)
-        self.merge_titles_toggle.blockSignals(False)
+        self.merge_titles = bool(on)
 
     def set_infer_volumes(self, on: bool):
-        """還原上次的設定（不送出訊號）。"""
-        self.infer_volumes_toggle.blockSignals(True)
-        self.infer_volumes_toggle.setChecked(on)
-        self.infer_volumes_toggle.blockSignals(False)
-
-    def _build_report_pane(self) -> QWidget:
-        """檢查章節的結果：固定顯示在按鈕下方，不寫在狀態文字（會被下
-        一個操作的訊息蓋掉）。之後每次目錄重建都自動重算，一邊合併、修改
-        章節，一邊就能看到問題清單縮短，不用反覆按檢查。"""
-        self.report_pane = QFrame()
-        self.report_pane.setObjectName("reportPane")
-        pane_layout = QVBoxLayout(self.report_pane)
-        pane_layout.setContentsMargins(S12, S8, S12, S8)
-        pane_layout.setSpacing(S4)
-
-        title_row = QHBoxLayout()
-        title_row.setSpacing(S4)
-        title = QLabel("檢查結果")
-        title.setObjectName("reportTitle")
-        title_row.addWidget(title)
-        title_row.addStretch(1)
-        self.report_close_button = IconButton("x", "關閉檢查結果（不再自動重算）", ctl="sm")
-        self.report_close_button.clicked.connect(self._close_report)
-        title_row.addWidget(self.report_close_button)
-        pane_layout.addLayout(title_row)
-        pane_layout.addWidget(self.missing_mode_combo)
-        pane_layout.addSpacing(S4)
-
-        scroll = QScrollArea()
-        scroll.setObjectName("panelScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.report_label = QLabel()
-        self.report_label.setObjectName("reportBody")
-        self.report_label.setWordWrap(True)
-        self.report_label.setTextFormat(Qt.TextFormat.RichText)
-        self.report_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        self.report_label.linkActivated.connect(self.report_link_activated.emit)
-        # 內容含卷名（書的內容），自己組字串時再決定哪些要轉簡體。
-        i18n.skip(self.report_label)
-        scroll.setWidget(self.report_label)
-        pane_layout.addWidget(scroll, 1)
-
-        # 連結只用來跳到那一章；會打開視窗處理的是按鈕，固定在結果下面，結果再長也看得到
-        actions = QWidget()
-        action_layout = FlowLayout(actions, h_spacing=S8, v_spacing=S8)
-        action_layout.setContentsMargins(0, S8, 0, 0)
-        self.report_buttons: dict[str, QPushButton] = {}
-        for key, text in (("duplicates", "重複章節"), ("words", "章節字數"), ("reorder", "依章號重排")):
-            button = QPushButton(text)
-            button.setObjectName("tagChip")
-            button.clicked.connect(lambda _checked=False, key=key: self.report_link_activated.emit(key))
-            action_layout.addWidget(button)
-            self.report_buttons[key] = button
-        pane_layout.addWidget(actions)
-        self.report_pane.hide()
-        return self.report_pane
-
-    def _set_report_visible(self, visible: bool):
-        self.report_pane.setVisible(visible)
-        self._root_layout.setStretch(self._tail_stretch_index, 0 if visible else 1)
-
-    def _close_report(self):
-        self._set_report_visible(False)
-        self._report = None
-        self.report_closed.emit()
+        self.infer_volumes = bool(on)
 
     def missing_mode(self) -> str:
-        return i18n.combo_value(self.missing_mode_combo)
+        return self._mode
 
-    def show_missing_report(self, report: dict):
-        self._report = report
-        self._render_report()
-        self._set_report_visible(True)
+    def set_missing_mode(self, mode: str):
+        """還原上次的設定，不送出訊號；認不得的不理。"""
+        if mode in MISSING_CHECK_MODES:
+            self._mode = mode
 
-    def clear_report(self):
-        self._set_report_visible(False)
-        self._report = None
+    def _set_types(self, types: set):
+        self.types = set(types)
+        self._show_filters()
+        self.settings_changed.emit()
 
-    def refresh_theme(self):
-        if self._report is not None:
-            self._render_report()
+    def _flip(self, name: str, signal, on: bool):
+        setattr(self, name, on)
+        signal.emit(on)
+
+    def _choose_mode(self, mode: str):
+        if mode != self._mode:
+            self._mode = mode
+            self.missing_mode_changed.emit()
+
+    def fill_options(self, menu):
+        for name, text, signal in (("merge_titles", "自動合併標題", self.merge_titles_toggled),
+                                   ("infer_volumes", "自動補齊卷號與卷名", self.infer_volumes_toggled)):
+            action = menu.addAction(i18n.T(text))
+            action.setCheckable(True)
+            action.setChecked(getattr(self, name))
+            action.triggered.connect(lambda on, name=name, signal=signal: self._flip(name, signal, on))
+        menu.addSeparator()
+        menu_heading(menu, i18n.T("章號檢查"))
+        self.add_choices(menu, [(mode, mode) for mode in MISSING_CHECK_MODES], lambda: self._mode, self._choose_mode)
+        menu.addSeparator()
+        menu_heading(menu, i18n.T("類型"))
+        self.add_types(menu, [(key, _NAMES[key], "") for key in TYPES], lambda: self.types, self._set_types)
+
+    def filters(self) -> list:
+        off = [key for key in TYPES if key not in self.types]
+        shown = [(f"不含{_NAMES[key]}", lambda key=key: self._set_types(self.types | {key})) for key in off]
+        if len(off) > 3:
+            shown = [(f"不含 {len(off)} 種類型", self._all_types)]
+        if self._format is not None and self._result is not None:
+            shown.append((f"只看「{self._format_names().get(self._format, '')}」", lambda: self.show_format(None)))
+        return shown
+
+    def _all_types(self):
+        self._set_types(set(TYPES))
+
+    # ------------------------------------------------------------------ 可能漏掉：只看一種寫法、依信心勾選
+
+    def _missed(self) -> list:
+        return [item for item in self._whole if item.group == MISSED]
+
+    def _format_names(self) -> dict:
+        return {item.data["format"]: item.data["label"] for item in self._missed()}
+
+    def show_format(self, form: str | None):
+        """只看某一種寫法（core 的 format 代號），None＝全部；看不到的不會被處理。"""
+        self._format = form
+        if form is not None and MISSED in self._folded:
+            self._folded.discard(MISSED)
+            self._folded_by_user.discard(MISSED)
+        if self._result is not None:
+            self.show_result(self._result, self._scope)
+
+    def reveal_missed(self):
+        if any(group.key == MISSED for group in self.list.groups):
+            self.list.reveal_group(MISSED, True)
+
+    def _in_scope(self) -> list:
+        items = super()._in_scope()
+        if self._format is None:
+            return items
+        if not any(item.data["format"] == self._format for item in items if item.group == MISSED):
+            self._format = None                # 那種寫法處理完了
+            return items
+        return [item for item in items if item.group != MISSED or item.data["format"] == self._format]
+
+    def _fill_formats(self):
+        combo = self.format_combo
+        if combo.view().isVisible():           # 正拉開在選：不能在手底下換掉
+            return
+        counts, names = Counter(item.data["format"] for item in self._missed()), self._format_names()
+        wanted = [(i18n.T(f"全部格式（{sum(counts.values()):,}）"), None)]
+        wanted += [(i18n.T(f"{names[form]}（{count:,}）"), form) for form, count in counts.items()]
+        if wanted != [(combo.itemText(index), combo.itemData(index)) for index in range(combo.count())]:
+            combo.clear()
+            for text, form in wanted:
+                combo.addItem(text, form)
+        combo.setCurrentIndex(next((index for index, (_text, form) in enumerate(wanted) if form == self._format), 0))
+
+    def tick_confidence(self, levels: str):
+        """「可能漏掉」列出來的只勾這幾種信心的，其餘取消；被篩掉的不動。"""
+        items = [item for item in self._items if item.group == MISSED]
+        self.ticks.on.difference_update(items)
+        self.ticks.on.update(item for item in items if item.confidence in levels)
+        self._recount()
+
+    def choose_gap(self, start: int, end: int, unit: str, row: int) -> bool:
+        """選到「缺第 start～end 章」那一筆（row：缺口標在現在的哪一行）；清單上沒有（還沒算好、被篩掉）回傳 False。"""
+        item = next((item for item in self._items if item.group == GAP and self.row_now(item) == row
+                     and (item.data["start"], item.data["end"], item.data["unit"]) == (start, end, unit)), None)
+        if item is not None:
+            self.choose(item)
+        return item is not None
+
+    def group_extra(self, key: str) -> QWidget | None:
+        return self._condition if key == MISSED else None
+
+    # ------------------------------------------------------------------ 每一章要保留還是刪去、每一行要不要加入
+
+    def choices(self, item) -> list:
+        """重複章節：每一章要不要保留；缺章：本文裡相似的每一行要不要加入目錄。"""
+        found = self._choices.get(item)
+        if found is None:
+            if item.group == DUPLICATE:
+                together = tuple(item.data["titles"]) in self._kept_together
+                found = [True] * len(item.data["rows"]) if together else list(item.data["default_keep"])
+            else:                              # 同一章有好幾行相似的：先選第一行
+                seen: set = set()
+                found = [number not in seen and not seen.add(number) for number, _row, _reason in item.data["found"]]
+            self._choices[item] = found
+        return found
+
+    def choose_part(self, item, index: int, on: bool):
+        """使用者選了第 index 份：保留（True）／刪去，加入（True）／略過。選了要動的就勾起來，都不動就取消。"""
+        chosen = list(self.choices(item))
+        chosen[index] = on
+        if item.group == DUPLICATE and not any(chosen):
+            return                             # 至少保留一章
+        self._choices[item] = chosen
+        self._chosen.add(item)
+        if not self.can_tick(item):
+            self.ticks.on.discard(item)
+        elif on != (item.group == DUPLICATE):
+            self.ticks.on.add(item)
+        if item is self.list.current():
+            self._show_choices(item)
+        self._recount()
+
+    def dropped(self, item) -> list:
+        """重複章節沒有保留的是第幾章。"""
+        return [index for index, kept in enumerate(self.choices(item)) if not kept]
+
+    def show_result(self, result, scope=None):
+        remembered = self._carry_choices(result) if result is not self._result else {}
+        super().show_result(result, scope)
+        if remembered:
+            for item, ticked in remembered.items():
+                (self.ticks.on.add if ticked and self.can_tick(item) else self.ticks.on.discard)(item)
+            self._recount()
+
+    def _carry_choices(self, result) -> dict:
+        """重新檢查之後，使用者自己選過的照標題和位置對回去（內容比對的結果變了也一樣）。回傳 {新的一筆: 原本勾了沒有}。"""
+        moved = {}
+        for item in self._chosen:
+            choices = self._choices[item]
+            self._past[tuple(item.places.items())] = choices
+            place = tuple((self._result.moves.now(row), line) for row, line in item.places.items())
+            moved[place] = choices, item in self.ticks.on
+        self._choices, self._chosen, ticked = {}, set(), {}
+        if moved or self._past:
+            for item in result.found:
+                if item.group not in (DUPLICATE, GAP):
+                    continue
+                place = tuple(item.places.items())
+                choices, on = moved.get(place, (self._past.get(place), None))
+                if choices is not None and len(choices) == len(self.choices(item)):
+                    self._choices[item] = choices
+                    self._chosen.add(item)
+                    if on is not None:
+                        ticked[item] = on
+        return ticked
+
+    def clear(self):
+        self._choices, self._chosen, self._past, self._kept_together, self._format = {}, set(), {}, set(), None
+        super().clear()
+
+    # ------------------------------------------------------------------ 每一筆
+
+    def ticked_at_first(self, item) -> bool:
+        return item.group == MISPLACED or item.group == DUPLICATE and self.can_tick(item)
+
+    def can_tick(self, item) -> bool:
+        if item.group == DUPLICATE:
+            return not all(self.choices(item))
+        if item.group == GAP:
+            return item.auto and any(self.choices(item))
+        return item.auto
+
+    def has_box(self, item) -> bool:
+        return item.auto
+
+    def row_pieces(self, item) -> list:
+        if item.group in (MISSED, STRAY):
+            title, _marker = strip_persistent_title_marker(item.text.strip())
+            return [(" ".join(title.split())[:_TITLE_CHARS * 3], "")]
+        if item.group == WORDS and item.label == item.data["note"]:        # 沒有章號的（序章、後記）：寫標題
+            return [(f"「{item.data['title'][:_TITLE_CHARS]}」" + i18n.T(item.label), "")]
+        if item.group == DUPLICATE:            # 標題是書的字，不轉繁簡
+            return [(item.lead + i18n.T(item.label[len(item.lead):]), "")]
+        return [(i18n.T(item.label), "")]
+
+    def row_meta(self, item) -> str:
+        parts = [short_toc_label(item.where)] if item.where else []
+        if item.group == MISSED:
+            parts += [i18n.T(f"{item.confidence}信心"), i18n.T("加入後是卷") if item.data["level"] == 1 else "",
+                      i18n.T(item.label), self.chapter_at(self.row_near(item))]
+        elif item.group == GAP and item.auto:
+            _number, row, reason = item.data["found"][0]
+            parts += [i18n.T("本文有") + f"「{item.places[row].strip()[:30]}」", i18n.T(reason)]
+        else:
+            parts.append(i18n.T(item.note))
+        return "，".join(part for part in parts if part)
+
+    def row_tip(self, item) -> str:
+        if item.group == DUPLICATE:
+            return "\n".join(item.data["titles"])
+        if item.group == GAP:
+            return "\n".join(self._found_line(item, index)[1] for index in range(len(item.data["found"])))
+        return item.text.strip()
+
+    def wants_tip(self, item) -> bool:
+        return item.group in (DUPLICATE, GAP)
+
+    def row_action(self, item) -> str:
+        if not self.can_tick(item):
+            return ""
+        if item.group == DUPLICATE:
+            return "刪除重複的標題" if merges_titles(item.data) else f"刪除沒保留的 {len(self.dropped(item)):,} 章"
+        return f"移到{item.data['to']}" if item.group == MISPLACED else "加入目錄"
+
+    def run_label(self, items) -> str:
+        return f"處理 {len(items):,} 處"
+
+    # ------------------------------------------------------------------ 目前這一筆展開的內容、右鍵
+
+    def item_detail(self, item) -> QWidget | None:
+        rows, options = [], ()
+        if item.group == DUPLICATE:
+            options = (("keep", "保留"), ("drop", "刪去"))
+            rows = [(*self._copy_line(item, index), lambda row=row: self._go_to_row(row))
+                    for index, row in enumerate(item.data["rows"])]
+        elif item.group == GAP and len(item.data["found"]) > 1:
+            options = (("add", "加入"), ("skip", "略過"))
+            rows = [(*self._found_line(item, index), lambda row=row: self._go_to_row(row))
+                    for index, (_number, row, _reason) in enumerate(item.data["found"])]
+        learn = self._learnable(item)
+        if not rows and learn is None:
+            return None
+        detail = _Detail(rows[:_MOST_ROWS], options, None if learn is None else lambda: self.learn_requested.emit(learn),
+                         max(0, len(rows) - _MOST_ROWS))
+        detail.chosen.connect(lambda index, on: self._on_part_chosen(item, index, on))
+        self._show_choices(item, detail)
+        i18n.retranslate(detail)
+        return detail
+
+    def _show_choices(self, item, detail=None):
+        detail = detail if detail is not None else self.list.detail()
+        if isinstance(detail, _Detail) and detail.switches:
+            only = item.group == DUPLICATE
+            detail.show_choices(self.choices(item), "drop" if only else None, "至少保留一章")
+
+    def _on_part_chosen(self, item, index: int, on: bool):
+        self.choose_part(item, index, on)
+        rows = item.data["rows"] if item.group == DUPLICATE else [found[1] for found in item.data["found"]]
+        self._go_to_row(rows[index])
+
+    def _go_to_row(self, row: int):
+        if self._result is not None:
+            self.place_requested.emit(self._result.moves.near(row))
+
+    @staticmethod
+    def _copy_line(item, index: int) -> tuple:
+        """重複章節的一章：（字, 滑鼠提示）。標題不一樣的寫標題，一樣的寫第幾個。"""
+        group = item.data
+        title, count = group["titles"][index], i18n.T(f"{group['counts'][index]:,} 字")
+        name = checks.chapter_name(title)
+        if merges_titles(group):
+            parsed = parse_lv2(title)
+            shown = parsed and parsed[5].strip() or title
+        elif len(set(map(checks.chapter_name, group["titles"]))) > 1:
+            shown = f"{name}，{count}"
+        else:
+            shown = i18n.T(f"第 {index + 1} 個") + f"，{count}"
+        same = group.get("notes", [""] * len(group["rows"]))[index] or i18n.T(RELATION_LABELS.get(group["relations"][index], ""))
+        return shown, "\n".join(part for part in (f"{title}，{count}", same) if part)
+
+    @staticmethod
+    def _found_line(item, index: int) -> tuple:
+        number, row, reason = item.data["found"][index]
+        line = item.places[row].strip()
+        return (i18n.T(f"第 {number} {item.data['unit']}") + f"「{line[:_TITLE_CHARS]}」",
+                i18n.T(f"第 {row + 1:,} 行") + f"「{line[:_TITLE_CHARS * 2]}」\n" + i18n.T(reason))
+
+    def _learnable(self, item) -> dict | None:
+        """做得成辨識規則的寫法：scan_chapter_candidates 的那一筆。"""
+        if item.group == MISSED:
+            found = item.data
+        elif item.group == GAP and item.auto:
+            found = item.data["candidates"].get(self.note_row(item))
+        else:
+            return None
+        return found if found is not None and found["format"] != _NO_RULE else None
+
+    def _fill_item_menu(self, menu: QMenu, items: list):
+        super()._fill_item_menu(menu, items)
+        if len(items) != 1:
+            return
+        item, first = items[0], menu.actions()[0]
+        added = []
+        choices = self.choices(item) if item.group in (DUPLICATE, GAP) and item.auto else ()
+        if 1 < len(choices) <= _MOST_IN_MENU:
+            lines = [self._copy_line(item, index)[0] if item.group == DUPLICATE else self._found_line(item, index)[0]
+                     for index in range(len(choices))]
+            added.append(menu_heading(menu, i18n.T("保留" if item.group == DUPLICATE else "加入目錄")))
+            for index, (line, on) in enumerate(zip(lines, choices)):
+                action = menu.addAction(line)
+                action.setCheckable(True)
+                action.setChecked(on)
+                action.setEnabled(not (item.group == DUPLICATE and on and sum(choices) == 1))
+                action.triggered.connect(lambda on, index=index: self._on_part_chosen(item, index, on))
+                added.append(action)
+        learn = self._learnable(item)
+        if learn is not None:
+            action = menu.addAction("以後都辨識這種寫法…")
+            action.triggered.connect(lambda: self.learn_requested.emit(learn))
+            added.append(action)
+        if added:
+            place = next((action for action in menu.actions() if action.text().startswith("到本文這一行")), first)
+            for action in added:
+                menu.removeAction(action)
+                menu.insertAction(place, action)
+            menu.insertSeparator(place)
+
+    # ------------------------------------------------------------------ 本文上的標記：畫在標題上，理由寫在旁邊
+
+    def marked_rows(self, item):
+        return item.places
+
+    def note_row(self, item) -> int:
+        if item.group == DUPLICATE:
+            return item.data["rows"][next(iter(self.dropped(item)), 0)]
+        if item.group == GAP and item.auto:
+            return next((found[1] for found, on in zip(item.data["found"], self.choices(item)) if on), item.data["found"][0][1])
+        return item.row
+
+    def marks_on(self, row: int) -> list:
+        marks = super().marks_on(row)
+        # 同一行在「缺章」和「可能漏掉」都有：勾了一筆就會加入，另一筆的虛線不用再畫
+        if any(mark.style == Mark.WAVE for mark in marks):
+            marks = [mark for mark in marks if mark.style != Mark.MAYBE or mark.current]
+        return marks
+
+    def _mark(self, item, row: int) -> Mark | None:
+        ticked, current = item in self.ticks.on and self.can_tick(item), item is self.list.current()
+        style, on, text, button, stamp = self._mark_parts(item, row, ticked, current)
+        if style is None:
+            return None
+        return Mark(self, item, item.places[row], style, (), on, current, text, button, stamp)
+
+    def _mark_parts(self, item, row: int, ticked: bool, current: bool) -> tuple:
+        """（怎麼畫, 會不會處理或要使用者看, 旁註, 按鈕, 紅章）；不用標的第一個是 None。"""
+        add = (Mark.WAVE if ticked else Mark.MAYBE, ticked, "漏掉的標題")
+        if item.group == MISSED:
+            return *add, "加入", "漏"
+        if item.group == GAP:
+            found = item.data["found"]
+            index = next((index for index, line in enumerate(found) if line[1] == row), None)
+            if index is None:                  # 缺的地方後面那一章；找到的行補得滿整個缺口就不用寫
+                if len({number for number, _row, _reason in found}) > item.data["end"] - item.data["start"]:
+                    return None, False, "", "", ""
+                side = "前面" if item.data["before"] else "後面"
+                return Mark.NOTE, True, side + item.label, "", "查"
+            wanted = self.choices(item)[index]
+            if not wanted:
+                return Mark.MAYBE, False, "", "", ""
+            return *add, "加入" if row == self.note_row(item) else "", "漏"
+        if item.group == DUPLICATE:
+            index = item.data["rows"].index(row)
+            if self.choices(item)[index]:
+                return (Mark.NOTE if current else None), False, "重複，保留這章", "", "查"
+            merges = merges_titles(item.data)
+            button = "" if row != self.note_row(item) else "刪除" if merges else f"刪除 {len(self.dropped(item)):,} 章"
+            return Mark.CUT if ticked else Mark.MAYBE, ticked, "標題重複，刪去這一行" if merges else "重複，刪去這章", button, "刪"
+        if item.group == MISPLACED:
+            return Mark.NOTE, ticked, f"移到{item.data['to']}", "移動", "移"
+        if item.group == WORDS:
+            count = item.data["count"]
+            return Mark.NOTE, True, item.data["note"] + (f"，{count:,} 字" if count else ""), "", "查"
+        return Mark.WAVE if item.group == STRAY else Mark.NOTE, True, _NAMES[item.group], "", "查"
+
+    # ------------------------------------------------------------------ 說明行、空的狀態
+
+    def _numbered(self) -> bool:
+        return bool(self._result.extra.get("numbered"))
+
+    def message(self) -> tuple | None:
+        main = set(checks.MAIN_CHAPTER_GROUPS)
+        if not self._numbered():
+            return "circle-alert", "warn", "目錄沒有編號的章，未檢查缺章", "", lambda: None
+        if main <= self.types and not any(item.group in main for item in self._whole):
+            return self._with_next("check", "ok", self.MAIN_DONE)
+        return None
+
+    def empty_state(self) -> tuple:
+        if not self.types:
+            return "circle-alert", "warn", "沒有選擇類型", "選擇全部類型", self._all_types
+        if not self._numbered():
+            return (*self._with_next("", "ink", "沒有可以檢查的章節"), "番外、小數章不列入缺章檢查")
+        if self.types != set(TYPES):
+            return "check", "ok", "選取的類型沒有要處理的", "顯示全部類型", self._all_types
+        return super().empty_state()
+
+    def _rebuild(self, current=None, picked=()):
+        super()._rebuild(current, picked)
+        if self._result is not None:
+            self._fill_formats()
+
+    # ------------------------------------------------------------------ 處理
+
+    def process(self, lines: list, items: list) -> tuple:
+        """勾選的一次做完：加入目錄、刪掉沒保留的、搬回該在的位置（core/chapter_fixes.py）。"""
+        adds = {item.data["index"] for item in items if item.group == MISSED}
+        for item in items:
+            if item.group == GAP:
+                adds.update(found[1] for found, on in zip(item.data["found"], self.choices(item)) if on)
+            elif item.group == DUPLICATE:
+                kept = [title for title, keep in zip(item.data["titles"], self.choices(item)) if keep]
+                if len(kept) > 1:
+                    self._kept_together.add(tuple(kept))
+        done = fix_chapters(lines, self._result.extra["titles"], adds,
+                            [(item.data, self.choices(item)) for item in items if item.group == DUPLICATE],
+                            [item.data for item in items if item.group == MISPLACED])
+        parts = [text.format(f"{len(rows):,}") for rows, text in (
+            (done.added, "加入目錄 {} 行"), (done.removed, "刪除 {} 章"), (done.joined, "刪除重複的標題 {} 行"),
+            (done.moved, "移動 {} 章")) if rows]
+        return done.lines, done.rows, f"已處理 {len(items) - done.skipped:,} 處章節問題" + ("：" + "、".join(parts) if parts else "")
+
+    def new_volumes(self, items):
+        return {item.data["index"] for item in items if item.group == MISSED and item.data["level"] == 1}
 
     def refresh_language(self):
-        if self._report is not None:
-            self._render_report()
-
-    def _render_report(self):
-        """由上到下分段：總結 → 各卷的缺口／重複／順序錯亂（可點，跳到附近章節）→ 字數異常 → 備註；處理的按鈕在下面。"""
-        T = i18n.T
-        report = self._report
-        tokens = active_tokens()
-        warn, ok, muted = tokens.warn, tokens.ok, tokens.sub
-        # 主色跟內文的深淺差不多，加底線才看得出能點
-        link = f'<a href="{{}}" style="color:{tokens.key};text-decoration:underline">{{}}</a>'
-        parts = []
-        total, mode = report["total"], T(report["mode"])
-        words = report.get("words", [])
-        if total == 0:
-            parts.append(f'<p style="color:{muted}">{T("目前目錄沒有可連號檢查的正式章節。")}</p>')
-        else:
-            problem_count = sum(len(group["entries"]) for group in report["groups"]) + len(words)
-            if problem_count:
-                headline = f'<b style="color:{warn}">{T(f"發現 {problem_count} 處問題")}</b>'
-            else:
-                headline = f'<b style="color:{ok}">✓ {T("未發現問題")}</b>'
-            parts.append(f'<p style="margin:0">{headline}<br>'
-                         f'<span style="color:{muted}">{T(f"共 {total} 個正式章節")} · {mode}</span></p>')
-            clean_groups = 0
-            for index, group in enumerate(report["groups"]):
-                if not group["entries"]:
-                    clean_groups += 1
-                    continue
-                label = html.escape(group["label"]) if group["label"] != "全書" else T("全書")
-                lines, typos, strays, misplaced = [], [], [], []
-                for entry in group["entries"]:
-                    start, end = entry["start"], entry["end"]
-                    if entry["kind"] == "dup":
-                        lines.append(link.format(f"{index}|{start}|dup", T(f"第 {start} 章重複")))
-                        continue
-                    if entry["kind"] == "misplaced":
-                        misplaced.append(link.format(f"line|{entry['row']}", T(
-                            f"第 {start} 章在{entry['now']}，應該在{entry['to']}")))
-                        continue
-                    # 打錯、不像章節的章號：已經照前後章算進去（或不算），另外一段列出是哪一行，點了跳過去
-                    quoted = html.escape(entry.get("text", ""))
-                    if entry["kind"] == "typo":
-                        typos.append(link.format(f"line|{entry['row']}", T(
-                            f"第 {entry['row'] + 1} 行「{quoted}」當成第 {end} 章")))
-                        continue
-                    if entry["kind"] == "stray":
-                        strays.append(link.format(f"line|{entry['row']}", T(f"第 {entry['row'] + 1} 行「{quoted}」")))
-                        continue
-                    text = T(f"缺第 {start} 章") if start == end else T(f"缺第 {start}–{end} 章")
-                    lines.append(link.format(f"{index}|{start}|gap", text))
-                    # 原文有、只是沒收錄：列出在哪一行、為什麼（最多三行，其餘合計）
-                    found = entry["found"]
-                    for number, row, reason in found[:3]:
-                        hint = T(f"第 {number} 章在原文第 {row + 1} 行（{reason}）")
-                        lines.append(f'&nbsp;&nbsp;&nbsp;<span style="color:{muted}">↳</span> '
-                                     + link.format(f"line|{row}", hint))
-                    if len(found) > 3:
-                        lines.append(f'&nbsp;&nbsp;&nbsp;<span style="color:{muted}">'
-                                     f'{T(f"↳ 還有 {len(found) - 3} 行沒收錄")}</span>')
-                body = "<br>".join(f"· {line}" for line in lines)
-                if misplaced:
-                    body += ((("<br>" if body else "") + f'<span style="font-weight:600">{T("順序錯亂")}</span><br>')
-                             + "<br>".join(f"· {item}" for item in misplaced))
-                for title, note, items in ((T("可能打錯的章號"), T("照前後章的章號算進去了"), typos),
-                                           (T("可能不是章節"), T("章號跟前後章接不上，沒有算進檢查"), strays)):
-                    if items:
-                        body += ((("<br>" if body else "") + f'<span style="font-weight:600">{title}</span>'
-                                  f'<span style="color:{muted}">　{note}</span><br>')
-                                 + "<br>".join(f"· {item}" for item in items))
-                parts.append(f'<p style="margin-top:{S8}px;margin-bottom:0"><b>{label}</b><br>{body}</p>')
-            if clean_groups and clean_groups < len(report["groups"]):
-                parts.append(f'<p style="margin-top:{S8}px;margin-bottom:0;color:{muted}">'
-                             f'{T(f"其餘 {clean_groups} 組章節編號連續。")}</p>')
-        if words:
-            # 沒有正文、比中位數短很多（只剩作者的話、正文被截掉）、長很多（兩章之間少了標題）：最多列五章
-            items = []
-            for entry in words[:5]:
-                note = T(entry["note"]) if entry["note"] == "沒有正文" else T(f"{entry['note']}，{entry['count']:,} 字")
-                items.append(link.format(f"line|{entry['row']}", html.escape(entry["title"])) + f"（{note}）")
-            if len(words) > 5:
-                items.append(f'<span style="color:{muted}">{T(f"還有 {len(words) - 5} 章")}</span>')
-            parts.append(f'<p style="margin-top:{S8}px;margin-bottom:0"><b>{T("字數異常")}</b><br>'
-                         + "<br>".join(f"· {item}" for item in items) + "</p>")
-        notes = [T("番外與小數章不列入缺章檢查。")]
-        parts.append(f'<p style="margin-top:{S8}px;color:{muted}">' + "<br>".join(notes) + "</p>")
-        self.report_label.setText("".join(parts))
-        # 重複章節一直留著：內容重複但章號不同、不相鄰的章只在那個視窗裡找，這裡不會列出
-        kinds = {entry["kind"] for group in report["groups"] for entry in group["entries"]}
-        i18n.set_text(self.report_buttons["duplicates"], "處理重複章節" if "dup" in kinds else "重複章節")
-        self.report_buttons["reorder"].setVisible("misplaced" in kinds)
+        for name, action in self._confidence_actions.items():
+            action.setText(i18n.T(name))
+        self.format_combo.clear()
+        super().refresh_language()
+        self._fill_formats()

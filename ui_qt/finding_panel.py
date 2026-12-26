@@ -147,6 +147,7 @@ class FindingPanel(QWidget):
     MAIN_DONE = ""                     # 主要的處理完、只剩其他組時寫什麼
     FOLDED = frozenset()               # 一開始收合的組
     SORTS = (("text", "本文順序"),)
+    SCOPED = True                      # 選項有沒有「只檢查選取的 N 章」
 
     shown = Signal(object)             # 目前這一筆換了，本文跳過去；None＝沒有
     text_requested = Signal()          # Enter、點兩下：焦點到本文
@@ -172,7 +173,7 @@ class FindingPanel(QWidget):
         self._displaced: list = []     # 沒勾、但是那一行因為別筆的處理變了：重新檢查好之前不列，那時也不能變成勾好
         self._items: list = []         # 列在清單上的
         self._by_row: dict | None = None         # 掃描時的行號 → 那一行的幾筆；用到才建
-        self._counts: dict = {}        # 組 → （能勾的, 勾了的）
+        self._counts: dict = {}        # 組 → （有勾選框的, 勾了的）
         self._scope = None             # （行的範圍, 幾章）；None＝整本
         self._pairs: dict = {}         # 上一份結果的一筆 → 現在的同一筆
         self._folded = set(self.FOLDED)
@@ -190,6 +191,8 @@ class FindingPanel(QWidget):
         self._options_menu.setToolTipsVisible(True)
         self._options_menu.aboutToShow.connect(self._fill_options)
         self.options_button.setMenu(self._options_menu)
+        for button in self.header_buttons():
+            header_layout.addWidget(button)
         header_layout.addWidget(self.options_button)
         outer.addWidget(header)
 
@@ -228,6 +231,10 @@ class FindingPanel(QWidget):
         line.addWidget(self._empty_label)
         line.addStretch(1)
         box.addLayout(line)
+        self._empty_note = QLabel()
+        self._empty_note.setObjectName("fileLabel")
+        self._empty_note.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        box.addWidget(self._empty_note)
         self._empty_button = QPushButton()
         self._empty_button.clicked.connect(lambda: self._empty_action())
         box.addWidget(self._empty_button, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -273,6 +280,10 @@ class FindingPanel(QWidget):
 
     # ------------------------------------------------------------------ 每一種清單自己寫的
 
+    def header_buttons(self) -> list:
+        """標題列上「選項」左邊的按鈕。"""
+        return []
+
     def ticked_at_first(self, item) -> bool:
         """第一次看到的一筆要不要先勾好。"""
         return False
@@ -280,6 +291,14 @@ class FindingPanel(QWidget):
     def can_tick(self, item) -> bool:
         """程式能自己處理的才有勾選框。"""
         return item.auto
+
+    def has_box(self, item) -> bool:
+        """有沒有勾選框；有、但現在不能勾的（can_tick 是 False）畫成停用。"""
+        return self.can_tick(item)
+
+    def item_detail(self, item) -> QWidget | None:
+        """目前這一筆下面展開的內容（高度固定的元件）。每次換到這一筆都重新做一個，清單會負責丟掉。"""
+        return None
 
     def clip(self, items, spans) -> list:
         """只檢查選取的章：spans（排好、不重疊）裡的留下（同一個物件），跨出去的切成新的。"""
@@ -314,6 +333,14 @@ class FindingPanel(QWidget):
         """旁註寫在哪一行，選到這一筆時本文也跳到這一行（掃描時的行號）。"""
         return item.row
 
+    def marked_rows(self, item):
+        """本文上要標哪幾行（掃描時的行號）。"""
+        return range(item.row, item.end + 1)
+
+    def new_volumes(self, items):
+        """處理之後目錄上要當成卷的是哪幾行（掃描時的行號）。"""
+        return ()
+
     def mark_style(self, item) -> str:
         """勾選的那一筆在本文上怎麼畫（proof_marks 的樣式）。"""
         return Mark.CUT
@@ -336,7 +363,7 @@ class FindingPanel(QWidget):
         return None
 
     def empty_state(self) -> tuple:
-        """一筆都沒有時：同 message()。"""
+        """一筆都沒有時：同 message()，圖示可以是空的；第六個是下面一行說明，可以不給。"""
         if self._scope is not None:
             return "check", "ok", f"選取的 {self._scope[1]:,} 章沒有要處理的", "檢查全書", lambda: self.scope_requested.emit(False)
         return self._with_next("check", "ok", self.NOTHING)
@@ -463,9 +490,8 @@ class FindingPanel(QWidget):
         self._counts = {}
         ticked = 0
         for group in self.list.groups:
-            able = [item for item in group.items if self.can_tick(item)]
-            on = sum(item in self.ticks.on for item in able)
-            self._counts[group.key] = len(able), on
+            on = sum(item in self.ticks.on and self.can_tick(item) for item in group.items)
+            self._counts[group.key] = sum(map(self.has_box, group.items)), on
             ticked += on
         items = self.ticked() if ticked else []
         able = any(count for count, _on in self._counts.values())
@@ -626,7 +652,9 @@ class FindingPanel(QWidget):
             self._message_action = self._fill_line(message, self._message_icon, self._message_label, self._message_button)
         self._empty.setVisible(state is not None)
         if state is not None:
-            self._empty_action = self._fill_line(state, self._empty_icon, self._empty_label, self._empty_button)
+            self._empty_action = self._fill_line(state[:5], self._empty_icon, self._empty_label, self._empty_button)
+            i18n.set_text(self._empty_note, state[5] if len(state) > 5 else "")
+            self._empty_note.setVisible(len(state) > 5)
         self._show_filters()
 
     @staticmethod
@@ -640,8 +668,10 @@ class FindingPanel(QWidget):
     @classmethod
     def _fill_line(cls, content: tuple, icon: QLabel, label: QLabel, button: QPushButton):
         name, color, text, action, slot = content
-        icon.setPixmap(icons.make_icon(name, getattr(active_tokens(), color), ICON).pixmap(ICON, ICON))
-        cls._write(label, text, {"ok": "okLabel", "warn": "warnLabel"}[color])
+        if name:
+            icon.setPixmap(icons.make_icon(name, getattr(active_tokens(), color), ICON).pixmap(ICON, ICON))
+        icon.setVisible(bool(name))
+        cls._write(label, text, {"ok": "okLabel", "warn": "warnLabel", "ink": "columnTitle"}[color])
         i18n.set_text(button, action)
         button.setVisible(bool(action))
         return slot
@@ -673,12 +703,14 @@ class FindingPanel(QWidget):
         """每次打開重新建：選了幾章、類型都是當下的。"""
         menu = self._options_menu
         menu.clear()
-        chapters = self._scope[1] if self._scope is not None else self.selected_chapters()
-        scope = menu.addAction(i18n.T(f"只檢查選取的 {chapters:,} 章"))
-        scope.setCheckable(True)
-        scope.setChecked(self._scope is not None)
-        scope.setEnabled(self._scope is not None or chapters > 0)
-        scope.triggered.connect(lambda on: self.scope_requested.emit(on))
+        if self.SCOPED:
+            chapters = self._scope[1] if self._scope is not None else self.selected_chapters()
+            scope = menu.addAction(i18n.T(f"只檢查選取的 {chapters:,} 章"))
+            scope.setCheckable(True)
+            scope.setChecked(self._scope is not None)
+            scope.setEnabled(self._scope is not None or chapters > 0)
+            scope.triggered.connect(lambda on: self.scope_requested.emit(on))
+            menu.addSeparator()
         self.fill_options(menu)
         if len(self.SORTS) > 1:
             menu.addSeparator()
@@ -824,6 +856,10 @@ class FindingPanel(QWidget):
     def row_tip(self, item) -> str:
         return item.text.strip()
 
+    def wants_tip(self, item) -> bool:
+        """第一行沒有截掉也要滑鼠提示的（第二行放不下的說明）。"""
+        return False
+
     # ------------------------------------------------------------------ 本文上的標記（ProofMarks 來問）
 
     def has_marks(self) -> bool:
@@ -837,7 +873,7 @@ class FindingPanel(QWidget):
         if self._by_row is None:
             self._by_row = {}
             for item in self._items:
-                for each in range(item.row, item.end + 1):
+                for each in self.marked_rows(item):
                     self._by_row.setdefault(each, []).append(item)
         then = self._result.moves.then(row)
         return [mark for item in self._by_row.get(then, ()) if (mark := self._mark(item, then)) is not None]
@@ -864,4 +900,5 @@ class FindingPanel(QWidget):
         for group in self.list.groups:
             if group.extra is not None:
                 i18n.retranslate(group.extra)
+        self.list.drop_detail()
         self._recount()

@@ -37,8 +37,9 @@ class Mark:
     button: str = ""
     stamp: str = ""                    # 紅章的一個字
 
-    CUT, MAYBE, WAVE, JOIN = "cut", "maybe", "wave", "join"
-    # 劃掉（補字的地方是插入號）；淡紅虛線（找到但沒勾）；波浪線（從這裡分段、需手動處理）；行尾劃掉的 ↵（下一行接上來）
+    CUT, MAYBE, WAVE, JOIN, NOTE = "cut", "maybe", "wave", "join", "note"
+    # 劃掉（補字的地方是插入號）；淡紅虛線（找到但沒勾）；波浪線（從這裡分段、需手動處理）；行尾劃掉的 ↵（下一行接上來）；
+    # 字上不畫、只有旁註（章節標題旁的「移到第 400 章後面」「沒有正文」）
 
 
 @dataclass
@@ -148,6 +149,8 @@ class ProofMarks(QWidget):
                 self._paint_mark(painter, block, origin, mark, positions, strike)
 
     def _paint_mark(self, painter, block, origin, mark, positions, strike: float):
+        if mark.style == Mark.NOTE:
+            return
         text = mark.line
         color = QColor(active_tokens().mark)
         layout = block.layout()
@@ -295,8 +298,8 @@ class ProofMarks(QWidget):
         return layout
 
     def _place_button(self):
-        """單筆的按鈕只在目前這一筆的旁註後面。"""
-        note = next((note for note in self._notes if note.current), None) if self._wide() else None
+        """單筆的按鈕只在目前這一筆的旁註後面；標了好幾行的（重複章節）在有按鈕的那一則。"""
+        note = self._acting_note() if self._wide() else None
         width = self._button_width(note) if note is not None else 0
         if not width:
             self._button.hide()
@@ -405,8 +408,11 @@ class ProofMarks(QWidget):
             return True
         return super().event(event)
 
+    def _acting_note(self) -> _Note | None:
+        return next((note for note in self._notes if note.current and note.marks[0].button), None)
+
     def _act(self):
-        note = next((note for note in self._notes if note.current), None)
+        note = self._acting_note()
         if note is not None:
             self.acted.emit(note.marks[0].source, note.marks[0].item)
 

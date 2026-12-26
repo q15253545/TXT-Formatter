@@ -25,7 +25,7 @@ from . import i18n, icons
 from .background import note_input
 from .text_positions import PositionMap
 from .theme import (
-    BAR, CTL, CTL_SM, CTL_XS, DOT, FOCUS, ICON, IMAGE_PX, LINE, R_IN, R_SM, S4, S8, S12, S16, S24, SWITCH_H, SWITCH_W,
+    BAR, CTL, CTL_SM, CTL_XS, DOT, FOCUS, FS_SM, ICON, IMAGE_PX, LINE, R_IN, R_SM, S4, S8, S12, S16, S24, SWITCH_H, SWITCH_W,
     active_tokens,
 )
 
@@ -134,7 +134,8 @@ class FocusRing(QWidget):
 
     def paintEvent(self, _event):
         tokens = active_tokens()
-        filled = self._inside and self.target is not None and self.target.objectName() == "primary"
+        # 視窗剛關掉、控制項已經刪了，框還排著一次重畫
+        filled = self._inside and self.target is not None and isValid(self.target) and self.target.objectName() == "primary"
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor(tokens.key_text if filled else tokens.key), FOCUS))
@@ -814,7 +815,7 @@ class _DialogEnterKey(QObject):
 
     def eventFilter(self, dialog, event):
         if event.type() == QEvent.Type.Show and not event.spontaneous():
-            # 只看按鈕列的：內容裡也可能有一顆實心按鈕（可疑章節的「加入已勾選項目」），它只管那一頁
+            # 只看按鈕列的：內容裡也可能有一顆實心按鈕，它只管那一頁
             primary = next((button for button in dialog.findChildren(QPushButton, "primary")
                             if not self._body_host.isAncestorOf(button)), None)
             if primary is not None:
@@ -1065,15 +1066,6 @@ class IconTextButton(_ThemedIcon, QPushButton):
         self.setCheckable(checkable)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-
-class CardButton(_ThemedIcon, QPushButton):
-    """清單欄裡的一般按鈕（辨識章節、檢查章節）：圖示、文字靠左，上下好幾顆時圖示才對得齊。"""
-
-    def __init__(self, icon_name: str, text: str, *, parent=None):
-        super().__init__(text, parent)
-        self.setObjectName("cardButton")
-        self._init_icon(icon_name, gap=S4)
 
 
 class MenuButton(QPushButton):
@@ -1462,15 +1454,18 @@ class Editor(QPlainTextEdit):
 class Segmented(QWidget):
     """切換：底槽＋浮起的一格，選項少、只能選一個、值得直接攤開時用。options：[(代號, 名稱)]。
 
-    整條是一個 Tab 站，左右鍵換；changed 只在使用者自己換的時候送出，程式設定用 set_value。"""
+    整條是一個 Tab 站，左右鍵換；changed 只在使用者自己換的時候送出，程式設定用 set_value。
+    in_row：放在清單的選取列裡面（字小一級，浮起的一格用選取列上的小按鈕那個底色）。"""
 
     changed = Signal(str)
     _INSET = 2                       # 底槽到浮起那一格的距離
 
-    def __init__(self, options, *, height: int = CTL_SM, pad: int = S8, parent=None):
+    def __init__(self, options, *, height: int = CTL_SM, pad: int = S8, in_row: bool = False, parent=None):
         super().__init__(parent)
         self._options = list(options)
         self._value = self._options[0][0]
+        self._in_row = in_row
+        self._blocked = None             # 現在不能選的那一格
         self._position = 0.0         # 浮起的那一格現在畫在第幾格（動畫途中是小數）
         self._hover_index = None
         self._height, self._pad = height, pad
@@ -1510,15 +1505,27 @@ class Segmented(QWidget):
     def _choose(self, index: int):
         index = max(0, min(len(self._options) - 1, index))
         key = self._options[index][0]
-        if key != self._value and self.isEnabled():
+        if key not in (self._value, self._blocked) and self.isEnabled():
             self.set_value(key, animate=True)
             self.changed.emit(key)
 
+    def set_blocked(self, key: str | None, reason: str = ""):
+        """這一格現在不能選（例如至少要保留一章）；reason 寫在滑鼠提示。"""
+        if key != self._blocked:
+            self._blocked = key
+            self.setToolTip(i18n.T(reason) if key is not None else "")
+            self.update()
+
     # ---- 版面：每一格同寬，浮起的一格滑過去時大小不變
-    def _fit(self):
+    def _font(self, weight) -> QFont:
         font = QFont(self.font())
-        font.setWeight(QFont.Weight.DemiBold)
-        metrics = QFontMetrics(font)
+        if self._in_row:
+            font.setPixelSize(FS_SM)
+        font.setWeight(weight)
+        return font
+
+    def _fit(self):
+        metrics = QFontMetrics(self._font(QFont.Weight.DemiBold))
         self._cell = max(metrics.horizontalAdvance(self.label(name)) for _key, name in self._options) + 2 * self._pad
         self.setFixedSize(self._cell * len(self._options) + 2 * self._INSET, self._height)
 
@@ -1570,18 +1577,16 @@ class Segmented(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(qcolor(tokens.control if enabled else tokens.control_off))
         painter.drawRoundedRect(QRectF(self.rect()), R_SM, R_SM)
-        if self._hover_index not in (None, self._index()) and enabled:
+        if self._hover_index not in (None, self._index()) and enabled and self._options[self._hover_index][0] != self._blocked:
             painter.setBrush(qcolor(tokens.control))
             painter.drawRoundedRect(self._cell_rect(self._hover_index), R_IN, R_IN)
         half = LINE / 2
         painter.setPen(QPen(QColor(tokens.edge if enabled else tokens.line), LINE))
-        painter.setBrush(QColor(tokens.at) if enabled else Qt.BrushStyle.NoBrush)
+        painter.setBrush(QColor(tokens.up if self._in_row else tokens.at) if enabled else Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(self._cell_rect(self._position).adjusted(half, half, -half, -half), R_IN, R_IN)
-        painter.setPen(QColor(tokens.ink if enabled else tokens.faint))
         for index, (key, name) in enumerate(self._options):
-            font = QFont(self.font())
-            font.setWeight(QFont.Weight.DemiBold if key == self._value else QFont.Weight.Normal)
-            painter.setFont(font)
+            painter.setPen(QColor(tokens.ink if enabled and key != self._blocked else tokens.faint))
+            painter.setFont(self._font(QFont.Weight.DemiBold if key == self._value else QFont.Weight.Normal))
             painter.drawText(self._cell_rect(index), Qt.AlignmentFlag.AlignCenter, self.label(name))
         painter.end()
 

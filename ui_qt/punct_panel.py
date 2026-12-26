@@ -72,7 +72,6 @@ class PunctPanel(FindingPanel):
         return self._result.extra.get("separators", {}) if self._result is not None else {}
 
     def fill_options(self, menu):
-        menu.addSeparator()
         menu_heading(menu, i18n.T("標點"))
         self.add_types(menu, [*((key, _NAMES[key], _HINTS[key]) for key in PUNCTUATION), "可疑字詞",
                               *((key, _NAMES[key], _HINTS[key]) for key in WORD_PROBLEM_LABELS)],

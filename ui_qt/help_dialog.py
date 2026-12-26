@@ -51,7 +51,7 @@ class HelpDialog(QDialog):
                 (f"color:{tokens.mark}", "紅色波浪線", "從這裡分段、接回上一行，或需手動處理的字"),
                 (f"color:{tokens.mark}", "紅色虛線", "找到、沒有勾選的字"),
                 (f"background-color:{tokens.hit}", "黃底", "清單目前這一筆"),
-                (f"color:{tokens.pencil}", "藍字", "不是原文：顯示中的章節標記、章節管理開關的預覽"),
+                (f"color:{tokens.pencil}", "藍字", "不是原文：顯示中的章節標記、章節選項的預覽"),
             )]))
 
         # 設定檔：路徑本身就是連結（點了打開資料夾），右邊是還原預設

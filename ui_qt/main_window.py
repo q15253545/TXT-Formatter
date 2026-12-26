@@ -37,8 +37,7 @@ from core.ad_scan import AD_CATEGORY_LABELS, FIX_CATEGORIES, scan_ad_candidates
 from core.user_rules import pop_timed_out_rules
 from core.collection import (
     chapter_gap_report, group_formal_chapters, missed_middle_chapters, missed_tail_chapters, missed_volumes,
-    move_chapter_blocks,
-    scan_chapter_candidates, uncollected_headings,
+    scan_chapter_candidates,
 )
 from core.docx_reader import DocxError, is_docx, read_docx_text
 from core.pdf_reader import PdfError, PdfPasswordError, is_pdf, read_pdf_text
@@ -68,9 +67,7 @@ from core.title_markers import strip_export_markers, strip_persistent_title_mark
 from . import app_log, dialogs, i18n, icons, toc_ops
 from .app_log import action, log, native_dialog, timed
 from .background import BackgroundJobs, menu_open
-from .checks import report_entries
 from .help_dialog import HelpDialog
-from .chapter_order_dialog import ChapterOrderDialog
 from .merge_files_dialog import MergeFilesDialog
 from .filename_dialog import FilenameDialog
 from . import old_files_dialog
@@ -156,7 +153,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._filename_script_chosen = False                  # 在匯出設定自己選過：不再跟著介面換
         self.absorbed_titles: dict = {}             # 重複標題的預覽：重複那一行 → 保留的標題行
         self.absorbed_title_items: set = set()
-        self._infer_volumes = False     # 章節管理的「自動補齊卷號與卷名」開關
+        self._infer_volumes = False     # 章節問題「選項」的「自動補齊卷號與卷名」
         self._merge_titles = False      # 「自動合併標題」：下行章名＋重複標題（預覽，套用到本文才寫進去）
         # 預覽列按了「取消預覽」：只有這本書先不預覽，記下原本的開關（合併標題, 補齊卷），換書時恢復
         self._suspended_previews = None
@@ -188,6 +185,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._selection_follows = True      # 重建目錄之前，選取是不是就是目前位置
         self._seen_revision = 0             # 處理過的最後一次本文變動（QTextDocument.revision）
         self.gap_items: dict = {}           # 缺章列 → （從第幾章, 到第幾章, 單位）
+        self.gap_rows: dict = {}            # 缺章列 → 缺口標在本文哪一章的標題（行號）
         self.toc_shows_words = False        # 目錄「顯示」的每章字數
         self._word_labels: dict = {}        # 上一次的每章字數（標題路徑 → 字數）：目錄重建後先填回去
         self._word_summary = None
@@ -225,9 +223,6 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         # 匯出時要不要移除標記：只看章節標記說明裡的勾選，跟「顯示章節標記」無關。
         self._strip_markers_on_export = True
         self._ask_old_files_on_export = True
-        # 檢查章節的結果：按過一次「檢查章節」之後，每次目錄重建都自動重算。
-        self._missing_report_active = False
-        self._missing_groups: list = []
         # 按「重新整理目錄」時，最新卷／最新章無條件重新填入。
         self._force_last_found = False
         # 推定卷（本文沒有卷標題、由卷結尾行推得的卷）：目錄項目 → 資訊
@@ -619,10 +614,8 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self.toc_full_labels = {}
         self.chapter_raw_map = {}
         self._pending_line_maps = []
-        self._missing_report_active = False
         self._cut_state = None
         self._show_cut_notice()
-        self.chapter_panel.clear_report()
 
         self.metadata_bar.reset()
 
@@ -1477,7 +1470,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         return self._name_parts_cache[1]
 
     def _filename_missing(self) -> str:
-        """檔名的缺章：跟「檢查章節」同一份結果（照缺章檢查範圍）。合集不寫（分不清是哪一部）；
+        """檔名的缺章：跟章節問題清單同一份結果（照「選項」的章號檢查方式）。合集不寫（分不清是哪一部）；
         節、自訂特殊標題各自的編號不算。每卷重新數的書帶卷號，章號全書不重複的只寫章號。"""
         reports = self._find_collection_missing_from_toc()
         if any(report["group"]["work"] is not None for report in reports):
@@ -1611,8 +1604,6 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._mark_synced("")
         self.merged_titles = {}
         self.absorbed_titles = {}
-        self._missing_report_active = False
-        self.chapter_panel.clear_report()
         self._set_editor_text("")
         self._pending_line_maps = []
         self.metadata_bar.reset()
@@ -1833,8 +1824,6 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._style_cut_items()
         self.metadata_bar.set_last_found(result.last_found_vol, result.last_found_ch,
                                          force=self._force_last_found)
-        if self._missing_report_active:
-            self._refresh_missing_report()
         # 目錄剛重建，行號跟本文一致；本文上緣照游標現在的位置重新顯示一次，
         # 不然改了章名、刪了章節之後還是舊的字，要移動游標才會更新。
         self._update_place(self._reading_row(), rebuilt=True)
@@ -1858,31 +1847,30 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self.merged_title_items = set()
         self.absorbed_title_items = set()
         self.gap_items = {}
+        self.gap_rows = {}
         self._place_rows = []
         self._place_items = []
         self._place_current = None
         self._chapter_numbers = {}
-        self._missing_groups = []
         self._missing_cache = (None, [])
 
     def _update_toc_hint(self):
         """目錄上方的提示，按一下把漏掉的章節收進來：
         目錄沒有卷——本文有連號的「卷一 卷名」（不帶「第」），加成組合；
-        目錄是空的或太稀——本文裡最多的一種常用寫法（高信心的可疑章節至少 3 行、目錄章數的五倍），
+        目錄是空的或太稀——本文裡最多的一種常用寫法（高信心的「可能漏掉」至少 3 行、目錄章數的五倍），
         加成辨識章節的組合；
         後半本換了寫法——最後一章之後的常用寫法章號接著往下數，一樣加成組合；接不上號、但後面還有
-        一大段、裡面有同一種寫法的可疑章節（「2-1」這種沒有內建組合的），打開可疑章節；
+        一大段、裡面有同一種寫法（「2-1」這種沒有內建組合的），打開章節問題的「可能漏掉」；
         書中間換了寫法——目錄章號缺的那一段在本文是另一種常用寫法，加成組合。"""
         self._toc_hint_template = None
         self._toc_hint_format = None
         if not any(line.strip() for line in self.raw_lines):
             self.body_notices.drop(FILE_NOTICE)
             self.body_notices.drop(WRAP_NOTICE)
-            for bar in (self.preview_bar, self.toc_hint, self.order_hint):
+            for bar in (self.preview_bar, self.toc_hint):
                 bar.hide()
             return
         self._update_preview_bar()
-        self._update_order_hint()
         # 行數、目錄項數、辨識規則都沒變（打字、改字）：沿用上次的判斷，不用再掃
         key = (self.input_file, len(self.raw_lines), len(self.chapter_raw_map), self.max_title_length,
                tuple(rule.get("pattern") for rule in self.user_chapter_rules))
@@ -1900,11 +1888,11 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
             self.toc_hint.hide()
             return
         i18n.set_text(self.toc_hint_label, text)
-        i18n.set_text(self.toc_hint_button, "查看可疑章節" if self._toc_hint_format else "加入辨識章節")
+        i18n.set_text(self.toc_hint_button, "查看" if self._toc_hint_format else "加入辨識章節")
         self.toc_hint.show()
 
     def _update_preview_bar(self):
-        """章節管理的預覽開關開著：目錄上方寫出預覽了什麼，套用到本文、取消預覽都在這裡。"""
+        """章節問題「選項」的預覽開關開著：目錄上方寫出預覽了什麼，套用到本文、取消預覽都在這裡。"""
         names = [name for on, name in ((self._merge_titles, "自動合併標題"),
                                        (self._infer_volumes, "自動補齊卷號與卷名")) if on]
         # 這本書沒有要改的地方就不出現：出現了使用者會順手按「取消預覽」，開關跟著關掉，提醒反而沒了
@@ -1934,20 +1922,6 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._suspended_previews = None
         self.chapter_panel.set_merge_titles(self._merge_titles)
         self.chapter_panel.set_infer_volumes(self._infer_volumes)
-
-    def _update_order_hint(self):
-        """有章放錯位置時，目錄上方提示「依章號重排」（跟缺章檢查的「順序錯亂」同一套判斷）。"""
-        numbers = sorted({move["number"] for result in self._find_collection_missing_from_toc()
-                          for move in result["misplaced_moves"]}) if self.chapter_records else []
-        self._order_hint_notice = f"{self._book_key()}|order|{','.join(map(str, numbers))}"
-        if not numbers or self._toc_notice_dismissed(self._order_hint_notice):
-            self.order_hint.hide()
-            return
-        shown = "、".join(map(str, numbers[:5]))
-        text = (f"第 {shown} 章的位置跟章號對不上" if len(numbers) <= 5
-                else f"第 {shown} 章等 {len(numbers)} 章的位置跟章號對不上")
-        i18n.set_text(self.order_hint.label, text)
-        self.order_hint.show()
 
     def _book_key(self) -> str:
         """「這本書不再提示」記在哪本書名下：有書名用書名（接續更新後檔名會換），沒有就用檔名。"""
@@ -2035,7 +2009,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._show_status("這本書不再顯示這個提示")
 
     def _handled_title_rows(self) -> set:
-        """目錄裡的標題，加上「自動合併標題」預覽合併掉的那幾行：找「像標題卻不在目錄」的行（可疑章節、
+        """目錄裡的標題，加上「自動合併標題」預覽合併掉的那幾行：找「像標題卻不在目錄」的行（可能漏掉、
         缺章報告的「沒被認成章節」、目錄上方的提示）時都不算，不然合併掉的網站編號「第40章」會被當成漏掉的章。"""
         return set(self.chapter_raw_map.values()) | set(self.absorbed_titles)
 
@@ -2043,7 +2017,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         return len(known) <= 5 or len(self.raw_lines) > 400 * len(known)
 
     def _find_toc_hint(self):
-        """（提示文字, 要加的內建組合, 要看的可疑章節格式）；沒有要提示的回傳 (None, None, None)。"""
+        """（提示文字, 要加的內建組合, 要在「可能漏掉」看的寫法）；沒有要提示的回傳 (None, None, None)。"""
         known = self._handled_title_rows()
         kinds = Counter(record.get("kind") for record in self.chapter_records.values())
         # 目錄是空的或太稀（只認到零星幾個「第N章」，整本其實是另一種寫法）：看整本最多的常用寫法。
@@ -2104,7 +2078,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
     @action
     def _accept_toc_hint(self):
         if self._toc_hint_format:
-            self.open_suspect_chapters(self._toc_hint_format)
+            self.show_missed_titles(self._toc_hint_format)
             return
         if not self._toc_hint_template:
             return
@@ -2127,8 +2101,8 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
             self._show_status(f"已加入辨識章節的組合「{rule['name']}」，目錄收進 {len(self.chapter_raw_map)} 項")
             return
         # 組合加了目錄還是沒變（那幾行被 [::X]、標題結尾或長度限制擋掉）：直接給使用者看是哪幾行
-        self._show_status(f"已加入組合「{rule['name']}」，但目錄項目沒有增加；可在「可疑章節」查看未收錄的行")
-        self.open_suspect_chapters(f"preset:{template_id}")
+        self._show_status(f"已加入組合「{rule['name']}」，但目錄項目沒有增加；沒收進來的列在章節問題的「可能漏掉」")
+        self.show_missed_titles(f"preset:{template_id}")
 
     def _style_virtual_volumes(self):
         """推定卷用斜體＋「非原文色」（跟顯示中的章節標記同色）：本文裡沒有這個卷標題，
@@ -2398,7 +2372,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         return results
 
     def _misplaced_moves(self, group, misplaced) -> list:
-        """缺章檢查的「順序錯亂」：每一章從哪一行搬到哪一行（ChapterOrderDialog、move_chapter_blocks 用）。"""
+        """放錯位置的章：每一章在哪裡、該放到哪一章的前面或後面（章節問題清單、core/chapter_fixes.py 用）。"""
         if not misplaced:
             return []
         title_rows = sorted(set(self.chapter_raw_map.values()))
@@ -2421,30 +2395,8 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
                 destination, to = target_row, f"第 {numbers[target]} 章前面"
             moves.append({"title": self.toc_full_labels.get(nodes[index], nodes[index].text(0)),
                           "number": number, "row": start, "start": start, "end": chapter_end(start),
-                          "destination": destination, "now": now, "to": to})
+                          "where": where, "target": target_row, "destination": destination, "now": now, "to": to})
         return moves
-
-    @action
-    def reorder_misplaced_chapters(self):
-        """缺章檢查結果的「依章號重排」：勾選的章整章搬到章號該在的位置。"""
-        self._sync_raw_lines()
-        self._ensure_toc_current()
-        moves = [move for result in self._find_collection_missing_from_toc() for move in result["misplaced_moves"]]
-        if not moves:
-            dialogs.info(self, "沒有放錯位置的章", "目前的目錄沒有章號放錯位置的章。")
-            return
-        moves.sort(key=lambda move: (move["destination"], move["number"]))
-        dialog = ChapterOrderDialog(self.raw_lines, moves, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        chosen = dialog.checked_moves()
-        if not chosen:
-            return
-        lines = move_chapter_blocks(self.raw_lines, [(move["start"], move["end"], move["destination"])
-                                                     for move in chosen])
-        self.editor.setExtraSelections([])
-        self._replace_text_from_tool(lines)
-        self._notify_done(f"已依章號搬動 {len(chosen):,} 章")
 
     def _missing_problems_from_structure(self, result) -> list:
         """直接用 core 的結構結果算缺章，不需要先把目錄畫出來。"""
@@ -2474,92 +2426,17 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
                 details.append("第 " + compact_number_ranges(result["duplicates"]) + " 章重複")
             if result.get("misplaced"):
                 details.append("第 " + compact_number_ranges(
-                    sorted(int(number) for _index, number, _where, _target in result["misplaced"])) + " 章順序錯亂")
+                    sorted(int(number) for _index, number, _where, _target in result["misplaced"])) + " 章放錯位置")
             if details:
                 prefix = "" if result["label"] == "全書" else f"{result['label']}："
                 problems.append(prefix + "、".join(details))
         return problems
 
-    @action
-    def check_missing_chapters(self):
-        """結果顯示在章節管理的結果區；之後目錄每次重建都會自動重算。"""
-        if not self.editor.toPlainText().strip():
-            return
-        self._missing_report_active = True
-        self._refresh_missing_report()
-
-    @timed
-    def _refresh_missing_report(self):
-        # 章節管理收起來時不算（看不到）；再打開時重算一次
-        if not self._missing_report_active or not self.chapter_panel.isVisible():
-            return
-        self._sync_raw_lines()
-        if self._toc_text_version != self._text_version:
-            # 目錄落後本文時不顯示舊目錄算的結果（C-17）。重建完 _populate_tree 會再呼叫這裡；
-            # 大檔在背景辨識，舊結果先收起來。
-            if self._toc_behind():
-                self.chapter_panel.clear_report()
-                self._show_status("目錄更新中，完成後顯示檢查結果")
-                self._when_toc_current(lambda: None)
-            return
-        results = self._find_collection_missing_from_toc()
-        self._missing_groups = [result["nodes"] for result in results]
-        uncollected = self._uncollected_headings() if any(r["missing_ranges"] for r in results) else {}
-        title_rows = set(self.chapter_raw_map.values())
-        self.chapter_panel.show_missing_report({
-            "mode": self.chapter_panel.missing_mode(),
-            "total": sum(result["count"] for result in results),
-            "start_unverified": any(result["start_unverified"] for result in results),
-            "groups": [{"label": result["label"], "entries": report_entries(
-                result, uncollected, title_rows, self.raw_lines)}
-                       for result in results],
-            "words": [entry for entry in self._word_counts()[0] if entry["note"]],
-        })
-
-    def _uncollected_headings(self) -> dict:
-        """原文裡有章號、但不在目錄的行：{章號: [(行號, 沒收錄的原因)]}（core.collection.uncollected_headings）。"""
-        return uncollected_headings(self.raw_lines, self._handled_title_rows(), self._title_check(),
-                                    self._chapters_by_rule(), self.user_chapter_rules)
-
     def _on_missing_mode_changed(self):
         """章號檢查方式換了：檢查結果、目錄的缺章列重算，匯出檔名的缺章也跟著換。"""
-        self._refresh_missing_report()
         self._refresh_gap_rows()
         self._checks_follow_toc()
         self._export_name_timer.start()
-
-    def _on_missing_report_closed(self):
-        self._missing_report_active = False
-
-    def _on_missing_report_link(self, link: str):
-        """點結果裡的缺口：跳到缺口前最後一章；點重複：跳到第二次出現的那一章。"""
-        if link == "reorder":
-            self.reorder_misplaced_chapters()
-            return
-        if link == "duplicates":
-            self.open_duplicate_chapters_dialog()
-            return
-        if link == "words":
-            self.open_word_count_dialog()
-            return
-        if link.startswith("line|"):
-            self._jump_to_line(int(link.split("|")[1]) + 1)
-            return
-        try:
-            group_index, number, kind = link.split("|")
-            nodes = self._missing_groups[int(group_index)]
-            number = int(number)
-        except (ValueError, IndexError):
-            return
-        if kind == "dup":
-            matches = [node for _row, value, node in nodes if value == number]
-            target = matches[1] if len(matches) > 1 else (matches[0] if matches else None)
-        else:
-            before = [node for _row, value, node in nodes if value < number]
-            target = before[-1] if before else (nodes[0][2] if nodes else None)
-        if target is None:
-            return
-        self._select_and_jump(target)
 
     def _on_toc_folded(self, item, expanded: bool):
         if item in self.part_separator_items:
@@ -2617,7 +2494,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
     @action
     def one_click_format(self):
         """一鍵排版：照排版設定目前的樣子排整份（那裡就是一鍵排版的設定，改了自動記住；
-        第一次用是內建的常用組合，見 options_panel.default_options）。章節管理的預覽開關
+        第一次用是內建的常用組合，見 options_panel.default_options）。章節問題「選項」的預覽開關
         （自動合併標題、自動補齊卷號與卷名）開著時，目錄上看到的預覽先寫進本文，跟排版算同一步。
 
         排版前先檢查缺章與高信心廣告：排版會重排整份文字，事後比較難回頭
@@ -2631,7 +2508,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
                          "排版設定目前沒有開啟任何項目，先打開要套用的開關或選擇下拉選項。")
             return
         self._sync_raw_lines()
-        # 章節管理的預覽先寫進本文，跟排版算同一步；取消時整個退回
+        # 選項的預覽先寫進本文，跟排版算同一步；取消時整個退回
         preview = self._toc_preview_lines() if applies_preview else None
         before = None
         message = "已套用一鍵排版"

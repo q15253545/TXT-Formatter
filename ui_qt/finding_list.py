@@ -3,16 +3,19 @@
 只管「怎麼顯示、怎麼操作」：哪幾組、哪幾筆由 set_groups 給，每一列寫什麼、勾了沒有問 source（FindingPanel），
 使用者做了什麼用訊號送出去。繼承 QListView 是為了螢幕報讀：列、勾選、選取由 Qt 照 model 回報；排版、畫、滑鼠、鍵盤都不用它的。
 
-分類標題的固定：捲過去的疊在上緣、還沒到的疊在下緣；全部加起來超過一半高度時只固定目前和下一個。"""
+分類標題的固定：捲過去的疊在上緣、還沒到的疊在下緣；全部加起來超過一半高度時只固定目前和下一個。
+
+目前這一筆下面可以展開一塊內容（source.item_detail 給的元件，例如重複章節每一章要保留還是刪去）：那一筆多出一段高度，
+後面的往下讓。換到別筆就收起來，同時只有一塊。"""
 
 from bisect import bisect_right
 from dataclasses import dataclass
 
 from PySide6.QtCore import (
-    QAbstractListModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, QRectF, Qt, Signal,
+    QAbstractListModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, QRectF, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QFontMetrics, QPainter, QPen, QRegion
-from PySide6.QtWidgets import QAbstractItemView, QFrame, QListView, QScrollBar, QToolTip, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QFrame, QListView, QScrollBar, QToolTip, QWidget
 
 from . import i18n, icons
 from .theme import (
@@ -139,8 +142,9 @@ class _BandBar(QScrollBar):
 
 
 class FindingList(QListView):
-    """source 要有：row_pieces(item) → [(字, ""／CUT／NEW)]、row_meta(item)、row_tip(item)、row_action(item)（單筆小按鈕的字，
-    沒有就空的）、can_tick(item)、is_ticked(item)。"""
+    """source 要有：row_pieces(item) → [(字, ""／CUT／NEW)]、row_meta(item)、row_tip(item)、wants_tip(item)（第一行沒截掉也要提示）、
+    row_action(item)（單筆小按鈕的字，沒有就空的）、can_tick(item)、has_box(item)（現在不能勾的也畫出停用的勾選框）、is_ticked(item)、
+    item_detail(item)（目前這一筆展開的內容，高度固定的元件；沒有是 None）。"""
 
     moved = Signal(object)             # 使用者移到這一筆；停在分類標題、清掉選取時是 None
     opened = Signal()                  # Enter、點兩下：到本文
@@ -163,6 +167,10 @@ class FindingList(QListView):
         self._group: str | None = None     # 停在哪個分類標題上；停在標題上時目前這一筆只剩淡底
         self._picked: set = set()          # Ctrl、Shift 多選的；沒有多選時是空的
         self._anchor = None                # Shift 從哪一筆算起
+        self._detail: QWidget | None = None          # 目前這一筆下面展開的內容
+        self._detail_of = None                       # 是哪一筆的
+        self._detail_at = -1, -1                     # 那一筆在第幾組、第幾筆
+        self._detail_h = 0
         self._hover = None                 # 滑鼠底下：（什麼, 第幾組, 哪一筆）
         self._pressed = None
         self._by_key = False               # 最後一次操作是鍵盤：停在標題上時要框出來
@@ -187,13 +195,10 @@ class FindingList(QListView):
             if old.extra is not None and all(old.extra is not new.extra for new in groups):
                 old.extra.hide()
         self.groups = list(groups)
-        self._first, self._tops, row, y = [], [], 0, 0
+        self._first, row = [], 0
         for each in self.groups:
             self._first.append(row)
-            self._tops.append(y)
             row += 1 + (0 if each.folded else len(each.items))
-            y += ROW + self._body_height(each)
-        self._height = y
         self._where = {item: (g, i) for g, each in enumerate(self.groups) for i, item in enumerate(each.items)}
         self._rows.endResetModel()
         self._current = current if current in self._where else None
@@ -202,21 +207,84 @@ class FindingList(QListView):
         if self._anchor not in self._where:
             self._anchor = self._current
         self._hover = None
-        self.updateGeometries()
+        self._swap_detail()
+        self._lay_out()
         self._sync_model()
         self._refresh()
 
-    @staticmethod
-    def _body_height(group: Group) -> int:
-        """展開的內容多高：條件列、每一筆，前後各留一點。"""
+    def _lay_out(self):
+        """每一組的位置和總高度。"""
+        self._tops, y = [], 0
+        for g, each in enumerate(self.groups):
+            self._tops.append(y)
+            y += ROW + self._body_height(g)
+        self._height = y
+        self.updateGeometries()
+
+    def _body_height(self, g: int) -> int:
+        """第 g 組展開的內容多高：條件列、每一筆、目前這一筆多出來的，前後各留一點。"""
+        group = self.groups[g]
         if group.folded:
             return 0
         return (_EXTRA_H if group.extra is not None else S4 if group.items else 0) \
-            + (len(group.items) * ROW_2 + S4 if group.items else 0)
+            + (len(group.items) * ROW_2 + S4 if group.items else 0) + (self._detail_h if self._detail_at[0] == g else 0)
 
     def _item_top(self, g: int, i: int) -> int:
         group = self.groups[g]
-        return self._tops[g] + ROW + (_EXTRA_H if group.extra is not None else S4) + i * ROW_2
+        below = self._detail_at[0] == g and i > self._detail_at[1]
+        return self._tops[g] + ROW + (_EXTRA_H if group.extra is not None else S4) + i * ROW_2 + (self._detail_h if below else 0)
+
+    def _item_height(self, item) -> int:
+        return ROW_2 + (self._detail_h if item is self._detail_of else 0)
+
+    def _item_at(self, g: int, y: int) -> int:
+        """第 g 組裡，位置 y（捲動之前）是第幾筆；展開的內容算它自己那一筆的。可能超出範圍。"""
+        first = self._item_top(g, 0)
+        i = (y - first) // ROW_2
+        if self._detail_at[0] == g and i > self._detail_at[1]:
+            i = max(self._detail_at[1], (y - first - self._detail_h) // ROW_2)
+        return i
+
+    # ------------------------------------------------------------------ 目前這一筆展開的內容
+
+    def detail(self) -> QWidget | None:
+        return self._detail
+
+    def _swap_detail(self) -> bool:
+        """展開的內容換成目前這一筆的；停在分類標題上、那一組收合時沒有。回傳高度或位置有沒有變。"""
+        item = self._current
+        if self._group is not None or item not in self._where or self._row_of(item) < 0:
+            item = None
+        before = self._detail_at, self._detail_h
+        if item is not self._detail_of or item is None:
+            old, self._detail_of = self._detail, item
+            self._detail = self._source.item_detail(item) if item is not None else None
+            if old is not None:
+                if old.isAncestorOf(QApplication.focusWidget() or self):
+                    self.setFocus(Qt.FocusReason.OtherFocusReason)
+                old.hide()
+                old.deleteLater()              # 可能正在它自己的按鈕裡
+        self._detail_h = self._detail.height() if self._detail is not None else 0
+        self._detail_at = self._where[item] if self._detail is not None else (-1, -1)
+        return before != (self._detail_at, self._detail_h)
+
+    def _fit_detail(self):
+        """目前這一筆換了：上一筆的內容收起來時，後面的會往上跳，捲回去讓目前這一筆留在原本的地方。"""
+        shown = self._current if self._current in self._where and self._row_of(self._current) >= 0 else None
+        before = self._item_top(*self._where[shown]) if shown is not None else 0
+        if not self._swap_detail():
+            return
+        self._lay_out()
+        if shown is not None:
+            bar = self.verticalScrollBar()
+            bar.setValue(bar.value() + self._item_top(*self._where[shown]) - before)
+
+    def drop_detail(self):
+        """展開的內容要重新做一份（換了繁簡）。"""
+        self._detail_of = None if self._detail is not None else self._detail_of
+        self._swap_detail()
+        self._lay_out()
+        self._refresh()
 
     def refresh_rows(self):
         """勾選變了、換了繁簡：內容一樣，重畫就好。"""
@@ -255,7 +323,7 @@ class FindingList(QListView):
                 Qt.CheckState.PartiallyChecked if ticked else Qt.CheckState.Unchecked)
 
     def _counts(self, g: int) -> tuple:
-        """（能勾的, 勾了的）幾筆。"""
+        """（有勾選框的, 勾了的）幾筆。"""
         return self._source.group_counts(self.groups[g])
 
     def spoken(self, row: int) -> str:
@@ -288,6 +356,7 @@ class FindingList(QListView):
         """程式選到這一筆（F8、點了旁註）：清掉多選，捲到看得見。"""
         self._current, self._group, self._anchor = item, None, item
         self._picked.clear()
+        self._fit_detail()
         self._sync_model()
         if reveal and item is not None:
             self.reveal(item)
@@ -296,6 +365,7 @@ class FindingList(QListView):
     def choose_group(self, key: str):
         self._group = key
         self._picked.clear()
+        self._fit_detail()
         self._sync_model()
         self._refresh()
 
@@ -353,9 +423,9 @@ class FindingList(QListView):
         """這一組的內容（收合的是標題自己）現在看得到嗎；看不到的，標題的箭頭改成往上、往下。"""
         group, scroll, height = self.groups[g], self._scroll(), self.viewport().height()
         top, (above, below) = self._tops[g], self._insets(g)
-        if group.folded or not self._body_height(group):
+        if group.folded or not self._body_height(g):
             return top >= scroll + above - ROW - 1 and top + ROW <= scroll + height - below + 1
-        end = top + ROW + self._body_height(group)
+        end = top + ROW + self._body_height(g)
         return min(end, scroll + height - below) - max(top + ROW, scroll + above) > S12
 
     def reveal(self, item):
@@ -366,42 +436,47 @@ class FindingList(QListView):
         self.updateGeometries()
         top, height, scroll = self._item_top(g, i), self.viewport().height(), self._scroll()
         above, below = self._insets(g)
-        if top < scroll + above or top + ROW_2 > scroll + height - below:
-            room = max(0, (height - above - below) // 4)
+        need = self._item_height(item)
+        if top < scroll + above or top + need > scroll + height - below:
+            room = max(0, min((height - above - below) // 4, height - above - below - need))
             self.verticalScrollBar().setValue(top - above - min(ROW_2, room))
 
     def reveal_group(self, key: str, jump: bool = False):
         """標題捲到看得見、展開的至少看得到第一筆；jump：一定捲到最上面。"""
         self.updateGeometries()
         g = self.group_index(key)
-        group, top = self.groups[g], self._tops[g]
+        top = self._tops[g]
         (above, below), scroll, height = self._insets(g), self._scroll(), self.viewport().height()
-        need = min(ROW + self._body_height(group), ROW + _EXTRA_H + ROW_2)
+        need = min(ROW + self._body_height(g), ROW + _EXTRA_H + ROW_2)
         if jump or top < scroll + above - ROW:
             self.verticalScrollBar().setValue(top - above + ROW)
         elif top + need > scroll + height - below:
             self.verticalScrollBar().setValue(top + need - height + below)
 
     def _place_extras(self):
-        """條件列是真的元件：跟著捲，被固定的標題蓋住的部分用遮罩切掉。"""
-        height, scroll, width = self.viewport().height(), self._scroll(), self.viewport().width()
+        """條件列、展開的內容是真的元件：跟著捲，被固定的標題蓋住的部分用遮罩切掉。"""
+        scroll, width = self._scroll(), self.viewport().width()
         for g, group in enumerate(self.groups):
-            if group.extra is None:
-                continue
-            box = QRect(0, self._tops[g] + ROW - scroll, width, _EXTRA_H)
-            above, below = self._insets(g)
-            free = box.intersected(QRect(0, above, width, height - above - below))
-            shown = not group.folded and not free.isEmpty()
-            if shown:
-                if group.extra.parentWidget() is not self.viewport():
-                    group.extra.setParent(self.viewport())
-                group.extra.setGeometry(box)
-                if free == box:
-                    group.extra.clearMask()
-                else:
-                    group.extra.setMask(QRegion(free.translated(-box.topLeft())))
-            if group.extra.isHidden() == shown:
-                group.extra.setVisible(shown)
+            if group.extra is not None:
+                self._place(group.extra, g, QRect(0, self._tops[g] + ROW - scroll, width, _EXTRA_H), not group.folded)
+        if self._detail is not None:
+            g, i = self._detail_at
+            self._place(self._detail, g, QRect(_LEFT, self._item_top(g, i) + ROW_2 - scroll, width - S8 - _LEFT, self._detail_h), True)
+
+    def _place(self, widget, g: int, box: QRect, wanted: bool):
+        above, below = self._insets(g)
+        free = box.intersected(QRect(0, above, self.viewport().width(), self.viewport().height() - above - below))
+        shown = wanted and not free.isEmpty()
+        if shown:
+            if widget.parentWidget() is not self.viewport():
+                widget.setParent(self.viewport())
+            widget.setGeometry(box)
+            if free == box:
+                widget.clearMask()
+            else:
+                widget.setMask(QRegion(free.translated(-box.topLeft())))
+        if widget.isHidden() == shown:
+            widget.setVisible(shown)
 
     # ------------------------------------------------------------------ QListView 會來問、來叫的
 
@@ -475,9 +550,8 @@ class FindingList(QListView):
         for g, group in enumerate(self.groups):
             if group.folded or not group.items or self._tops[g] > scroll + height:
                 continue
-            top = self._item_top(g, 0) - scroll
-            for i in range(max(0, -top // ROW_2), min(len(group.items), (height - top) // ROW_2 + 1)):
-                self._paint_item(painter, group.items[i], top + i * ROW_2)
+            for i in range(max(0, self._item_at(g, scroll)), min(len(group.items), self._item_at(g, scroll + height) + 1)):
+                self._paint_item(painter, group.items[i], self._item_top(g, i) - scroll)
         for g, top in self.header_tops():
             self._paint_header(painter, g, top)
         painter.end()
@@ -531,8 +605,13 @@ class FindingList(QListView):
 
     @staticmethod
     def _paint_box(painter, spot: QPoint, state, hovered: bool = False):
-        """勾選框：樣子跟樣式表的 QCheckBox::indicator 一樣。"""
+        """勾選框：樣子跟樣式表的 QCheckBox::indicator 一樣。state 是 None＝停用（現在沒有東西可以處理）。"""
         tokens = active_tokens()
+        if state is None:
+            painter.setPen(QPen(QColor(tokens.faint), LINE))
+            painter.setBrush(qcolor(tokens.control_off))
+            painter.drawRoundedRect(QRectF(spot.x(), spot.y(), ICON, ICON).adjusted(LINE / 2, LINE / 2, -LINE / 2, -LINE / 2), R_IN, R_IN)
+            return
         on = state != Qt.CheckState.Unchecked
         painter.setPen(QPen(QColor(tokens.key if on or hovered else tokens.edge), LINE))
         painter.setBrush(QColor(tokens.key if on else tokens.strong_hover if hovered else tokens.paper))
@@ -555,7 +634,7 @@ class FindingList(QListView):
     def _paint_item(self, painter, item, top: int):
         tokens, source, width = active_tokens(), self._source, self.viewport().width()
         current = item is self._current
-        box = QRectF(S8, top, width - S8, ROW_2)
+        box = QRectF(S8, top, width - S8, self._item_height(item))
         over = self._hover is not None and self._hover[2] is item
         fill = None
         if item in self._picked:
@@ -571,6 +650,8 @@ class FindingList(QListView):
         if source.can_tick(item):
             state = Qt.CheckState.Checked if source.is_ticked(item) else Qt.CheckState.Unchecked
             self._paint_box(painter, QPoint(S16, top + LINE_1 + (LINE_H - ICON) // 2), state, over and self._hover[0] == "box")
+        elif source.has_box(item):
+            self._paint_box(painter, QPoint(S16, top + LINE_1 + (LINE_H - ICON) // 2), None)
         right = width - S8
         paint_pieces(painter, self, source.row_pieces(item), QRect(_LEFT, top + LINE_1, right - _LEFT, LINE_H), current)
         action = self._action_rect(item, top)
@@ -591,7 +672,7 @@ class FindingList(QListView):
         g = bisect_right(self._tops, y) - 1
         if g < 0 or self.groups[g].folded:
             return None, -1, None
-        i = (y - self._item_top(g, 0)) // ROW_2
+        i = self._item_at(g, y)
         if not 0 <= i < len(self.groups[g].items):
             return None, -1, None
         item, top = self.groups[g].items[i], self._item_top(g, i) - self._scroll()
@@ -631,6 +712,15 @@ class FindingList(QListView):
                 self._pick_toggle(item)
             else:
                 self._pick_one(item)
+                self._shield_detail()
+
+    def _shield_detail(self):
+        """剛用滑鼠選到的：展開的內容可能剛好跑到滑鼠底下，連點兩下的第二下不能按到裡面的按鈕（保留／刪去）。"""
+        detail = self._detail
+        if detail is not None and not detail.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents):
+            detail.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            QTimer.singleShot(QApplication.doubleClickInterval(), detail,
+                              lambda: detail.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False))
 
     def mouseReleaseEvent(self, event):
         pressed, self._pressed = self._pressed, None
@@ -689,7 +779,7 @@ class FindingList(QListView):
         elif kind == QEvent.Type.ToolTip:
             item = self._hit(event.pos())[2]
             tip = self._source.row_tip(item) if item is not None else ""
-            if tip and self._text_cut(item):
+            if tip and (self._source.wants_tip(item) or self._text_cut(item)):
                 QToolTip.showText(event.globalPos(), tip[:_TIP_CHARS], self.viewport())
             else:
                 QToolTip.hideText()
@@ -738,6 +828,7 @@ class FindingList(QListView):
         self._refresh()
 
     def _after_pick(self, item):
+        self._fit_detail()
         self.reveal(item)
         self._sync_model()
         self._refresh()

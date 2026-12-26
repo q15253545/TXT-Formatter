@@ -329,20 +329,12 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         background: transparent;
         padding: {S4}px {S12}px;
     }}
-    #exportName, #exportDirty {{
+    #exportName, #exportDirty, #choiceLabel {{
         font-size: {FS_SM}px;
     }}
     #placeChapter {{
         font-family: {font_css(BODY_FONTS)};
         font-weight: 600;
-    }}
-    #reportTitle {{
-        font-size: {FS_SM}px;
-        font-weight: 600;
-        color: {t.sub};
-    }}
-    #reportBody {{
-        background: transparent;
     }}
 
     /* ---------------- 按鈕：淡底＋本文色；滑過、按下只加深底色 */
@@ -384,8 +376,15 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QPushButton[ctl="xs"][tall="true"] {{
         min-height: {CTL}px;
     }}
-    QPushButton#cardButton {{
-        text-align: left;
+    /* 清單選取列上的單筆動作 */
+    QPushButton#rowAction {{
+        background: {t.up};
+    }}
+    QPushButton#rowAction:hover {{
+        background: {blend(t.ink, t.up, t.tint)};
+    }}
+    QPushButton#rowAction:pressed {{
+        background: {blend(t.ink, t.up, t.tint * 2)};
     }}
     /* 一個視窗一顆：實心 */
     QPushButton#primary {{
@@ -960,11 +959,6 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QFrame#tocHint {{
         background: {t.paper};
         border: {LINE}px solid {t.edge};
-        border-radius: {R_SM}px;
-    }}
-    #reportPane {{
-        background: {t.paper};
-        border: {LINE}px solid {t.line};
         border-radius: {R_SM}px;
     }}
     QToolTip {{

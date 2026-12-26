@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt, QTimer
 from core.ad_scan import AD_ONLY_CATEGORIES, NOTE_CATEGORIES, REPEAT_MIN_COUNT, REPEAT_MIN_LENGTH
 from core.quote_check import PROBLEM_LABELS
 
-from . import ad_panel, checks, i18n, toc_ops
+from . import ad_panel, chapter_panel, checks, i18n, toc_ops
 from .app_log import action
 from .proof_marks import ProofMarks
 from .punct_panel import DEFAULT_OFF, SEPARATOR_KIND
@@ -28,9 +28,10 @@ _SKIP_BOOKS, _SKIP_EACH = 200, 2000        # 「這本書不再提示」最多�
 class FindingsMixin:
     def _build_findings(self):
         """finding_panels：用共用清單元件的那幾張（代號跟 side_panels、checks 同一組）。"""
-        self.finding_panels = {checks.AD: self.ad_panel, checks.PUNCT: self.punct_panel}
+        self.finding_panels = {checks.CHAPTER: self.chapter_panel, checks.AD: self.ad_panel, checks.PUNCT: self.punct_panel}
         self._queued = None                 # 結果過期時按了處理：（哪一種, 哪幾筆, 那時的本文版本）
         self._queued_step = 0               # 還沒檢查好時按的 F8（1）、Shift+F8（-1）
+        self._queued_gap = None             # 還沒檢查好時點的缺章列：（哪一個缺口, 那時看到哪裡）
         self._scoped: dict = {}             # 只檢查選取的章：哪一種 → 選到的標題在哪幾行（0 起算）
         self.proof_marks = ProofMarks(self.editor)
         self.proof_marks.set_sources(list(self.finding_panels.values()))
@@ -50,6 +51,9 @@ class FindingsMixin:
             panel.skip_requested.connect(lambda items, kind=kind: self._skip_findings(kind, items))
             panel.unskip_requested.connect(lambda kind=kind: self._unskip_findings(kind))
             panel.next_requested.connect(self._open_next_panel)
+        self.chapter_panel.settings_changed.connect(self._on_chapter_settings)
+        self.chapter_panel.place_requested.connect(self._show_row)
+        self.chapter_panel.learn_requested.connect(lambda found: self.open_recognition_dialog(found))
         self.ad_panel.settings_changed.connect(self._on_ad_settings)
         self.punct_panel.settings_changed.connect(self._on_punct_settings)
         self.punct_panel.reflow_requested.connect(self._show_reflow_option)
@@ -78,6 +82,8 @@ class FindingsMixin:
             panel.show_result(last, self._scope_of(kind) if result is not None else panel.scope())
             if result is not None:
                 self._run_queued(kind)
+                if kind == checks.CHAPTER:
+                    self._show_queued_gap()
 
     def _run_queued(self, kind: str):
         """重新檢查好了：剛才按的處理、F8 現在做。"""
@@ -129,10 +135,13 @@ class FindingsMixin:
 
     def _go_to_finding(self, panel, item):
         """清單選到這一筆：本文捲過去（置中）、游標放在那一行，焦點留在清單。點旁註選的已經看得到，不捲。"""
-        if item is None:
-            return
+        if item is not None:
+            self._show_row(panel.row_near(item))
+
+    def _show_row(self, row: int):
+        """本文捲到第 row 行（0 起算），焦點不動。"""
         document = self.editor.document()
-        block = document.findBlockByNumber(min(panel.row_near(item), document.blockCount() - 1))
+        block = document.findBlockByNumber(min(row, document.blockCount() - 1))
         cursor = self.editor.textCursor()
         cursor.setPosition(block.position())
         top = self.editor.verticalScrollBar().value()
@@ -192,7 +201,7 @@ class FindingsMixin:
         if not items:
             return
         new_lines, rows, message = panel.process(lines, items)
-        self._replace_text_from_tool(new_lines, rows)
+        self._replace_text_from_tool(new_lines, rows, panel.new_volumes(items))
         panel.take_out(items)
         self._notify_done(message)
 
@@ -236,7 +245,7 @@ class FindingsMixin:
 
     def _forget_findings(self):
         """關檔、換書。"""
-        self._queued, self._queued_step = None, 0
+        self._queued, self._queued_step, self._queued_gap = None, 0, None
         self._scoped = {}
         self.punct_panel.separator = None
 
@@ -278,6 +287,21 @@ class FindingsMixin:
             self.checks.refilter(kind)
 
     # ------------------------------------------------------------------ 設定
+
+    def _load_chapter_settings(self):
+        saved = self._ui_state.get("chapter_types")
+        self.chapter_panel.set_settings(saved if isinstance(saved, list) else chapter_panel.TYPES)
+
+    def _on_chapter_settings(self):
+        self._ui_state["chapter_types"] = [key for key in chapter_panel.TYPES if key in self.chapter_panel.types]
+        self._checks_follow_settings()
+
+    def show_missed_titles(self, form: str | None = None):
+        """打開章節問題的「可能漏掉」，只看某一種寫法（目錄上方的提示「查看」）。"""
+        self._open_panel("chapter")
+        self.chapter_panel.show_format(form)
+        self.chapter_panel.focus_target().setFocus(Qt.FocusReason.OtherFocusReason)
+        self.chapter_panel.reveal_missed()
 
     def _saved_ad_categories(self) -> set:
         """廣告與網頁字元勾了哪幾種（重複段落另外記，見 _saved_repeat_shown）；沒記過就全部。"""

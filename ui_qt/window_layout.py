@@ -277,13 +277,10 @@ class WindowLayoutMixin:
         self.punct_panel = PunctPanel()
 
         self.chapter_panel = ChapterPanel()
-        self.chapter_panel.recognition_requested.connect(self.open_recognition_dialog)
-        self.chapter_panel.check_missing_requested.connect(self.check_missing_chapters)
+        self.chapter_panel.recognition_requested.connect(lambda: self.open_recognition_dialog())
         self.chapter_panel.missing_mode_changed.connect(self._on_missing_mode_changed)
         self.chapter_panel.merge_titles_toggled.connect(self._on_merge_titles_toggled)
         self.chapter_panel.infer_volumes_toggled.connect(self._on_infer_volumes_toggled)
-        self.chapter_panel.report_link_activated.connect(self._on_missing_report_link)
-        self.chapter_panel.report_closed.connect(self._on_missing_report_closed)
 
         self.find_bar = FindBar()
         self.find_bar.bind(
@@ -362,7 +359,7 @@ class WindowLayoutMixin:
         layout.addWidget(header)
 
         # 目錄上方的提示列（widgets.NoticeBar）：只放跟目錄有關的，不加圖示；檔案的提醒、做完的提示在本文上方。由上到下：
-        # 預覽中——章節管理的預覽開關開著：套用到本文、取消預覽都在這裡，跟預覽的目錄在一起；
+        # 預覽中——章節問題「選項」的預覽開關開著：套用到本文、取消預覽都在這裡，跟預覽的目錄在一起；
         self.preview_bar = NoticeBar()
         self.preview_apply_button = self.preview_bar.add_button("套用到本文")
         self.preview_apply_button.clicked.connect(self.apply_toc_preview)
@@ -384,12 +381,8 @@ class WindowLayoutMixin:
         self.toc_hint_button = self.toc_hint.add_button("加入辨識章節")
         self.toc_hint_button.clicked.connect(self._accept_toc_hint)
         self.toc_hint.dismissed.connect(lambda: self._dismiss_toc_notice(self._toc_hint_notice))
-        # 有章放錯位置（章號跟前後接不上、搬到別處就連續）：一鍵依章號重排。
-        # 後兩種可以按 ✕ 略過，這本書之後不再提示（同樣的內容才不提示，換了別的問題照樣提示）。
-        self.order_hint = NoticeBar(closable=True)
-        self.order_hint.add_button("依章號重排").clicked.connect(self.reorder_misplaced_chapters)
-        self.order_hint.dismissed.connect(lambda: self._dismiss_toc_notice(self._order_hint_notice))
-        self._toc_hint_notice = self._order_hint_notice = None
+        # 可以按 ✕ 略過，這本書之後不再提示（同樣的內容才不提示，換了別的問題照樣提示）。
+        self._toc_hint_notice = None
         self._toc_hint_template = None
         self._toc_hint_format = None
         self._toc_hint_key = self._toc_hint_result = None
@@ -400,7 +393,7 @@ class WindowLayoutMixin:
         body = QVBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(S8)            # 提示列之間、提示列跟目錄之間留一點距離
-        for bar in (self.preview_bar, self.cut_notice, self.toc_hint, self.order_hint):
+        for bar in (self.preview_bar, self.cut_notice, self.toc_hint):
             row = QHBoxLayout()        # 提示列左右不貼著欄邊
             row.setContentsMargins(S8, 0, S8, 0)
             row.addWidget(bar)
@@ -591,7 +584,6 @@ class WindowLayoutMixin:
         leaving = focus is not None and any(
             column.isAncestorOf(focus) and not stays
             for column, stays in ((self.list_column, shown is not None), (self.toc_column, toc)))
-        appeared = shown == "chapter" and not self.chapter_panel.isVisible()
         for key, panel in self.side_panels.items():
             if panel.isHidden() == (key == self._panel_key):
                 panel.setVisible(key == self._panel_key)
@@ -601,8 +593,6 @@ class WindowLayoutMixin:
         self.index_tabs.set_active(shown or (TOC_TAB if with_toc else None))
         if leaving:                        # 焦點所在的那一欄收起來：不能讓 Qt 隨便挑下一個
             (self.tree if toc else self.side_panels[shown].focus_target()).setFocus()
-        if appeared:
-            self._refresh_missing_report()
 
     def _view_toc(self):
         """窄視窗切到目錄；清單還開著，放大之後兩欄都在。"""

@@ -33,7 +33,7 @@ from .chapter_parse import (
     preserve_title_separator, original_number_text, resolve_chapter_number, heading_word, heading_words, title_length_limit, too_long_for_title,
     word_key, not_a_heading,
 )
-from .collection import analyze_collection_structure
+from .collection import added_title_number, analyze_collection_structure
 from .pacing import STEP, pace_hook
 from .paragraph_split import SPLIT_OFF, split_long_paragraphs
 from .reflow import collapse_inline_spaces, reflow_lines
@@ -240,7 +240,7 @@ class BuildContext:
     invalid_tail_regex: object = None
     # 自動補齊卷號與卷名：本文沒寫卷標題時，從卷結尾行、章號重新起算、每章前面帶的卷號（「卷一 山路 第一章」）
     # 推出缺少的卷，找得到卷名（卷結尾行「第一卷 山路 完」、章前面的「卷一 山路」）就一起寫上。
-    # 介面上是「章節管理」的開關，預設關閉；核心保留預設開啟，方便單獨測試。
+    # 介面上是章節問題「選項」的開關，預設關閉；核心保留預設開啟，方便單獨測試。
     infer_volumes: bool = True
     # 合併下行標題（「自動合併標題」開關的一半，預覽）：不排版時，只有章號的標題把下一行的章名接上來顯示在目錄上，
     # 本文不動；記在 StructureResult.merged_titles，按「套用到本文」才寫進去。
@@ -512,6 +512,9 @@ def build_chapter_records(ctx: BuildContext, collection_info):
                 number_text = original_number_text(source, chapter[4])
             elif stored:
                 number, prefix = stored.get("number", 0), stored.get("prefix", "")
+            elif marker == "include":
+                number = added_title_number(source)
+                prefix = "第" if number else ""
             if chapter and chapter[2] == "番外":
                 prefix = "番外"
         dash_volume = ((custom or {}).get("volume") or volume_dash_number(source)) if kind == "chapter" else None

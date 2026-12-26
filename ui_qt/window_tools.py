@@ -1,4 +1,4 @@
-"""主視窗：工具視窗（字數、重複章節、繁簡轉換、辨識章節（含可疑章節）、新增章節…）。
+"""主視窗：工具視窗（繁簡轉換、辨識章節、新增章節、接續更新…）。
 
 工具視窗是非模式的：開著也能改本文，切回視窗時照文字版本決定要不要重算（_open_tool_dialog）。
 MainWindow 的一部分（mixin），只用 MainWindow 的屬性與方法。"""
@@ -19,7 +19,6 @@ from core.persistence import ui_state_unread
 from core.script_convert import (
     DEFAULT_VOCABULARY, convert_with_word_lists, opencc_available, parse_keep_words, parse_vocabulary,
 )
-from core.word_count import chapter_word_counts
 from core.structure_builder import build_document_structure
 from core.insert_suggestions import get_insert_suggestions
 
@@ -27,12 +26,12 @@ from . import dialogs, i18n
 from .app_log import action, native_dialog
 from .background import prefer_foreground, user_busy
 from .chapter_update_dialog import APPEND_ALL, OTHER_FILE, ChapterUpdateDialog
-from .duplicate_chapters_dialog import DuplicateChaptersDialog
 from .insert_title_dialog import InsertTitleDialog
 from .script_convert_dialog import ScriptConvertDialog
 from .recognition_dialog import RecognitionDialog
-from .word_count_dialog import WordCountDialog
-from .window_common import AUTO_TOC_REFRESH_SECONDS, OPEN_FILE_FILTER, packaged_encoding, remember_line_rows, same_row
+from .window_common import (
+    AUTO_TOC_REFRESH_SECONDS, OPEN_FILE_FILTER, _chapter_line_mapper, packaged_encoding, remember_line_rows, same_row,
+)
 
 
 class ToolWindowsMixin:
@@ -165,69 +164,44 @@ class ToolWindowsMixin:
             # 累積到主視窗關閉為止。
             dialog.deleteLater()
 
-    def _replace_text_from_tool(self, lines: list, rows=None):
+    def _replace_text_from_tool(self, lines: list, rows=None, volumes=()):
         """清單、工具視窗改完的整份本文：拆行、接行、刪行會改變行數，交給
-        _sync_raw_lines 比對新舊兩版搬章節狀態。rows：新的每一行原本是第幾行，知道就給，不用比對。"""
+        _sync_raw_lines 比對新舊兩版搬章節狀態。rows：新的每一行原本是第幾行，知道就給，不用比對；
+        整段搬過位置的（不是由小到大）也可以。volumes：目錄上要當成卷的是哪幾行（原本的行號）。"""
+        places = None                      # 原本的第幾行 → 現在的第幾行
         if rows is not None:
-            remember_line_rows(self.raw_lines, lines or [""], rows if lines else [0])
-        self._set_editor_text("\n".join(lines), "diff")
-        self._sync_raw_lines()
+            lines, rows = (lines, rows) if lines else ([""], [0])
+            remember_line_rows(self.raw_lines, lines, rows)
+            places = {}
+            for position, row in enumerate(rows):
+                places.setdefault(row, position)
+        text = "\n".join(lines)
+        self._set_editor_text(text, "diff")
+        # 換完就存成一步（在最後）：計時器還在跑的話，下面同步時會先把「文字換了、層級還沒設」存成多出來的一步
+        self._typing_checkpoint_timer.stop()
+        if places is not None and any(after < before for before, after in zip(rows, rows[1:])):
+            self._adopt_moved_lines(lines, text, places)
+        else:
+            self._sync_raw_lines()
+        if volumes:
+            volumes = {places[row] for row in volumes if row in places} if places is not None else set(volumes)
+            self.force_lv1_chapters |= volumes
+            self.force_lv2_chapters -= volumes
         self._rebuild_toc()
         self._checkpoint_document()
 
-    @action
-    def open_word_count_dialog(self):
-        """章節字數：每一章正文的字數，標出特別短、特別長的章（core/word_count.py）。"""
-        if not self.editor.toPlainText().strip():
-            return
-        self._sync_raw_lines()
-        if self._defer_until_toc_current(self.open_word_count_dialog):
-            return
-
-        def create():
-            dialog = WordCountDialog(*self._word_counts(), self)
-            dialog.chapterSelected.connect(lambda row: self._jump_to_line(row + 1))
-            return dialog
-
-        def reload(dialog):
-            dialog.reload(*self._word_counts())
-
-        self._open_tool_dialog("word_count", create, reload)
-
-    def _word_counts(self):
-        """目錄裡沒有子項目的（章、序章、番外…）各算一段：從標題下一行到下一個目錄項目之前。"""
-        return chapter_word_counts(self.raw_lines, self._word_sections())
-
-    @action
-    def open_duplicate_chapters_dialog(self):
-        """相鄰、章號相同的章節一列一章，勾選要保留的（判斷規則見 core/duplicate_chapters.py）。"""
-        if not self.editor.toPlainText().strip():
-            return
-        self._sync_raw_lines()
-        if self._defer_until_toc_current(self.open_duplicate_chapters_dialog):
-            return
-
-        def create():
-            dialog = DuplicateChaptersDialog(self.raw_lines, set(self.chapter_raw_map.values()), self)
-            dialog.groupHighlighted.connect(self._highlight_lines)
-            dialog.mergeReady.connect(lambda lines, d=dialog: self._apply_duplicate_merge(d, lines))
-            return dialog
-
-        def reload(dialog):
-            dialog.reload(self.raw_lines, set(self.chapter_raw_map.values()))
-
-        self._open_tool_dialog("duplicate_chapters", create, reload)
-
-    @action
-    def _apply_duplicate_merge(self, dialog, lines: list):
-        if self._refresh_tool_dialog(dialog):
-            dialogs.info(dialog, "本文已修改", "本文在檢查之後改過了，已經重新檢查，請確認勾選的項目後再按一次。")
-            return
-        removed = len(self.raw_lines) - len(lines)
-        self.editor.setExtraSelections([])
-        self._replace_text_from_tool(lines)
-        self._refresh_tool_dialog(dialog)
-        self._notify_done(f"已刪除未保留的章節（共 {removed:,} 行）")
+    def _adopt_moved_lines(self, lines: list, text: str, places: dict):
+        """有幾章搬了位置：章節狀態照每一行實際搬到哪裡換算。比對新舊兩版只看得出「這裡刪掉、那裡多出來」，
+        搬走的章的強制層級、自動標題記錄會不見。"""
+        old_lines = self.raw_lines
+        for attribute in ("force_lv1_chapters", "force_lv2_chapters"):
+            setattr(self, attribute, {places[row] for row in getattr(self, attribute) if row in places})
+        self.auto_titles = {places[row]: value for row, value in self.auto_titles.items()
+                            if row in places and old_lines[row] == lines[places[row]]}
+        self.raw_lines = lines
+        self._mark_synced(text)
+        self._push_line_map(_chapter_line_mapper(places))
+        self._remap_scopes(places)
 
     def _context_snapshot(self, lines):
         """給背景執行緒辨識章節用的設定副本：畫面這邊之後再改規則，也不會改到正在用的那一份。"""
@@ -528,11 +502,12 @@ class ToolWindowsMixin:
         self._highlight_lines(line_number - 1, line_number - 1)
 
     @action
-    def open_recognition_dialog(self):
-        """辨識章節：積木組合、單位與特殊標題、標題長度與章名結尾。非模式：開著時可以從本文複製一行貼上。"""
+    def open_recognition_dialog(self, found: dict | None = None):
+        """辨識章節：積木組合、單位與特殊標題、標題長度與章名結尾。非模式：開著時可以從本文複製一行貼上。
+        found：章節問題清單的「以後都辨識這種寫法…」，打開之後先加好這種寫法（按「保存並重掃」才生效）。"""
         self._sync_raw_lines()
         if (self.raw_lines and any(line.strip() for line in self.raw_lines)
-                and self._defer_until_toc_current(self.open_recognition_dialog)):
+                and self._defer_until_toc_current(lambda: self.open_recognition_dialog(found))):
             return
 
         def create():
@@ -549,19 +524,13 @@ class ToolWindowsMixin:
             dialog.reload(self.raw_lines, self._handled_title_rows())
 
         self._open_tool_dialog("recognition", create, reload, self._on_recognition_dialog_closed)
-
-    def open_suspect_chapters(self, fmt=None):
-        """打開辨識章節的「可疑章節」分頁（目錄上方的提示「查看可疑章節」），只看某一種格式。"""
-        self.open_recognition_dialog()
-        dialog = self._tool_dialogs.get("recognition")
-        if dialog is not None:
-            dialog.show_candidates(fmt)
+        if found is not None:
+            self._tool_dialogs["recognition"].learn(found)
 
     @action
     def _on_recognition_dialog_closed(self, dialog, accepted: bool):
         if not accepted or dialog.result_rules is None:
             return
-        added = self._add_suspect_lines(dialog)
         new = (dialog.result_rules, dialog.result_title_tail, dialog.result_title_tail_custom or "",
                dialog.result_disabled_words, dialog.result_max_title_length, dialog.result_special_levels)
         old = (self.user_chapter_rules, self.title_tail_allowed, self.title_tail_custom, self.disabled_words,
@@ -577,30 +546,4 @@ class ToolWindowsMixin:
         self.rescan_toc()
         # 規則有自己的檔案；單位、特殊標題、標題長度跟介面狀態存在一起
         saved = "保存章節規則；其他設定這次不會保存" if ui_state_unread() else "保存辨識章節的設定"
-        if added is not None:
-            self._checkpoint_document()
-            self._show_status(f"已把 {added} 行加入目錄，並{saved}")
-        elif dialog.result_lines is None or dialog._tool_version == self._text_version:
-            self._show_status(f"已{saved}")
-
-    def _add_suspect_lines(self, dialog):
-        """可疑章節勾選加入的行：行尾加 [::]、卷級格式設成卷。回傳加了幾行；沒有要加或本文已經改過時回傳 None。"""
-        result_lines = dialog.result_lines
-        if result_lines is None:
-            return None
-        if dialog._tool_version != self._text_version:
-            # 按下按鈕前本文又改了（理論上切回對話框時就會重算，這裡保險）：
-            # 勾選的行號已經對不上，只存設定，不動本文。
-            self._show_status("本文在勾選之後改過了，只保存設定；要加入的行請重新勾選")
-            return None
-        volume_rows = set(dialog.result_volume_rows)
-        # 只在行尾加 [::]，行數不變，章節狀態的行號也不用搬。
-        added = sum(1 for old, new in zip(self.raw_lines, result_lines) if old != new)
-        generated = "\n".join(result_lines)
-        self.raw_lines = list(result_lines)
-        self._set_editor_text(generated, same_row)
-        self._mark_synced(generated)
-        # 卷級格式逐行加入時要設成卷；[::] 本身只代表「這一行是標題」。
-        self.force_lv1_chapters |= volume_rows
-        self.force_lv2_chapters -= volume_rows
-        return added
+        self._show_status(f"已{saved}")

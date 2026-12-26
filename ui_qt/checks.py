@@ -2,7 +2,7 @@
 
 Checks 管什麼時候算：本文、目錄、設定任何一樣變了，舊結果馬上不能用（result() 回傳 None），停手之後才重算；
 關檔、換書時正在算的停掉。要算什麼、現在能不能算，問 source（主視窗，見 window_checks.py）。
-find_* 是真的在算的函式，不碰任何 Qt 物件，在背景執行緒跑；掃描規則都在 core/，跟工具視窗用同一套。"""
+find_* 是真的在算的函式，不碰任何 Qt 物件，在背景執行緒跑；掃描規則都在 core/。"""
 
 import bisect
 import hashlib
@@ -13,8 +13,12 @@ from functools import cached_property
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from core.ad_scan import AD_CATEGORY_LABELS, changed_span, clip_candidates, scan_ad_candidates
+from core.chapter_parse import parse_lv2
 from core.collection import scan_chapter_candidates, uncollected_headings
-from core.duplicate_chapters import REPOST, find_duplicate_groups, find_similar_groups, make_number_group
+from core.duplicate_chapters import (
+    CONTAINED, CONTAINS, DIFFERENT, DUPLICATE_BODY_LIMIT, SAME, find_duplicate_groups, find_similar_groups, make_number_group,
+    merges_titles,
+)
 from core.pacing import checkpoint, paced
 from core.quote_check import (
     PROBLEM_LABELS, changed_parts, doubtful_spans, scan_quote_problems, separator_styles, split_points,
@@ -77,12 +81,18 @@ class Finding:
     span: tuple | None = None          # CUT、REPLACE 動到這一行的哪一段（起, 迄）
     fix: str | None = None             # REPLACE 的新字；其他方式是 None
     parts: tuple = ()                  # 標點：動到、可疑的是哪幾段（起, 迄, 新字），一行可能好幾處；接行的是下一行的位置
+    where: str = ""                    # 章節：在哪一卷（書的字）；章號每卷重新數的書才有，不然看不出是哪一個第 3 章
+    lead: str = ""                     # 章節：label 開頭這一段是書的字（標題），介面切成簡體時不轉
+    places: dict = field(default_factory=dict, repr=False)       # 章節：本文上要標的行 → 那一行的字（每一份重複的標題…）
     data: object = field(default=None, repr=False)     # core 掃描的原始結果，處理時交回給 core 的函式
 
     @cached_property
     def content(self) -> tuple:
         """重新檢查之後拿來對的內容：信心變了、換了位置都還是同一筆。"""
         group = self.group if self.kind != AD or self.group == "repeat" else ""
+        if self.group == "duplicate":      # 內容改到不一樣了就是新的一筆：不能沿用「一模一樣」時先勾好的
+            return (group, self.label, tuple(self.data["titles"]), tuple(self.data["relations"]),
+                    tuple(self.data["default_keep"]), self.text.strip())
         return group, self.label if self.kind == CHAPTER else "", self.fix, self.text.strip()
 
     def skip_key(self) -> str:
@@ -228,69 +238,111 @@ class ChapterInput:
     by_rule: bool                      # 目錄裡有常用格式、自訂規則認出來的章
     rules: list
     max_title_length: int
+    kinds: frozenset = frozenset(key for key, _name in CHAPTER_GROUPS)       # 選項勾了哪幾種問題
 
 
 def find_chapter_problems(given: ChapterInput) -> tuple:
-    lines = given.lines
-    items = []
-    missing = any(report["missing_ranges"] for report in given.reports)
+    lines, kinds = given.lines, given.kinds
+    numbers, places = _numbers_and_volumes(given.reports)
+    missing = "gap" in kinds and any(report["missing_ranges"] for report in given.reports)
+    missed = scan_chapter_candidates(lines, given.handled_rows, given.max_title_length) if missing or "missed" in kinds else []
     uncollected = (uncollected_headings(lines, given.handled_rows, given.tail, given.by_rule, given.rules)
                    if missing else {})
-    for report in given.reports:
-        for entry in report_entries(report, uncollected, given.title_rows, lines):
-            items.append(_report_item(lines, entry))
-    items = [item for item in items if item is not None]
+    by_row = {candidate["index"]: candidate for candidate in missed}
+    items = [_report_item(lines, entry, report["unit"], missed, by_row) for report in given.reports
+             for entry in report_entries(report, uncollected, given.title_rows, lines) if entry["kind"] in kinds]
     checkpoint()
-    items += _duplicate_items(given)
+    if "duplicate" in kinds:
+        items += _duplicate_items(given)
     checkpoint()
     entries, summary = chapter_word_counts(lines, given.sections)
     typical = f"一般約 {summary['median']:,} 字"
-    for entry in entries:
+    for entry in entries if "words" in kinds else ():
         if entry["note"]:
-            items.append(Finding(CHAPTER, "words", entry["row"], entry["row"], entry["title"], entry["note"],
+            row = entry["row"]
+            items.append(Finding(CHAPTER, "words", row, row, lines[row],
+                                 (f"第 {numbers[row][0]} {numbers[row][1]}" if row in numbers else "") + entry["note"],
                                  "0 字" if not entry["count"] else f"{entry['count']:,} 字，{typical}", data=entry))
-    for found in scan_chapter_candidates(lines, given.handled_rows, given.max_title_length):
-        items.append(Finding(CHAPTER, "missed", found["index"], found["index"], found["text"], found["label"],
+    for found in missed if "missed" in kinds else ():
+        items.append(Finding(CHAPTER, "missed", found["index"], found["index"], lines[found["index"]], found["label"],
                              types=(found["format"],), confidence=found["confidence"], how=ADD, auto=True, data=found))
+    for item in items:
+        item.where = places.get(item.row, "")
+        item.places = {row: lines[row] for row in _marked_rows(item)}
     words = {entry["row"]: entry["count"] for entry in entries}
-    return _sorted(items), {"words": words, "summary": summary}
+    return _sorted(items), {"words": words, "summary": summary, "titles": sorted(given.title_rows),
+                            "numbered": sum(report["count"] for report in given.reports)}
+
+
+def _numbers_and_volumes(reports) -> tuple:
+    """（標題行號 → （第幾, 單位）, 標題行號 → 哪一卷）。後者只有章號會重複（每卷重新數）的書才給。"""
+    numbers, volumes, seen, repeated = {}, {}, set(), False
+    for report in reports:
+        own = {node[1] for node in report["nodes"]}
+        repeated = repeated or not seen.isdisjoint(own)
+        seen |= own
+        volume = report["label"].split(" / ")[-1].split("（")[0].strip()
+        for node in report["nodes"]:
+            numbers[node[0]] = node[1], report["unit"]
+            volumes[node[0]] = "" if report["label"].startswith("全書") else volume
+    return numbers, volumes if repeated else {}
+
+
+def _marked_rows(item: Finding) -> tuple:
+    """這一筆在本文上要標哪幾行。"""
+    if item.group == "duplicate":
+        return tuple(item.data["rows"])
+    if item.group == "gap":
+        return (item.row, *(row for _number, row, _reason in item.data["found"]))
+    return (item.row,)
 
 
 def gap_text(start: int, end: int, unit: str = "章") -> str:
     return f"缺第 {start} {unit}" if start == end else f"缺第 {start}–{end} {unit}"
 
 
-def gap_anchor(report, start: int):
-    """缺口接在哪一章後面（report["nodes"] 的索引）：號碼最接近的前一章；錯放在別處的章號不影響位置。
-    前面沒有章（從第 1 章起算、跨卷接續時缺了最前面幾章）回傳 None＝這一卷的第一章前面。"""
-    before = [(node[1], node[0], index) for index, node in enumerate(report["nodes"]) if node[1] < start]
-    return max(before)[2] if before else None
+def gap_finder(report):
+    """回傳一個函式：缺口（從第幾章開始缺）→ 接在哪一章後面（report["nodes"] 的索引）：號碼最接近的前一章；
+    錯放在別處的章號不影響位置。前面沒有章（從第 1 章起算、跨卷接續時缺了最前面幾章）是 None＝這一卷的第一章前面。
+    先排好序再找：上萬章、上千個缺口時不能每個缺口都從頭看一遍。"""
+    order = sorted((node[1], node[0], index) for index, node in enumerate(report["nodes"]))
+
+    def anchor(start: int):
+        position = bisect.bisect_left(order, (start,))
+        return order[position - 1][2] if position else None
+    return anchor
+
+
+def gap_row(report, anchor) -> tuple:
+    """（缺口標在哪一章的標題, 是不是那一章的前面）：缺的地方後面那一章；後面沒有章就是前面那一章。"""
+    nodes = report["nodes"]
+    following = 0 if anchor is None else anchor + 1
+    return (nodes[following][0], True) if following < len(nodes) else (nodes[anchor][0], False)
 
 
 def report_entries(report, uncollected, title_rows, lines) -> list:
-    """一卷的缺章報告照本文順序攤成一筆一筆：缺口放在缺口後面那一章的位置，重複放在第二次出現的位置。
+    """一卷的缺章報告照本文順序攤成一筆一筆：缺口放在缺口後面那一章的位置（重複的章由 _duplicate_items 列）。
     缺的章在原文找得到（沒被認成章節）時，附上那幾行。"""
     nodes = report["nodes"]
     entries = []
     first_row = nodes[0][0] if nodes else 0
-    last_row = 0
+    title_before = last_row = -1
     if nodes:
         ordered = sorted(title_rows)
         after = bisect.bisect_right(ordered, nodes[-1][0])
         last_row = ordered[after] - 1 if after < len(ordered) else len(lines) - 1
+        earlier = bisect.bisect_left(ordered, first_row)
+        title_before = ordered[earlier - 1] if earlier else -1
+    place = gap_finder(report)
     for start, end in report["missing_ranges"]:
-        anchor = gap_anchor(report, start)
-        row = nodes[anchor][0] if anchor is not None else first_row
+        anchor = place(start)
+        row, before = gap_row(report, anchor)
         # 從找到的標題反查，不逐一列出缺的號碼（缺口可能差到上億）
         found = sorted((number, hit, reason) for number, hits in uncollected.items()
                        if start <= number <= end and float(number).is_integer()
                        for hit, reason in hits if first_row <= hit <= last_row)
-        entries.append({"kind": "gap", "start": start, "end": end, "row": row + 0.5, "found": found,
-                        "label": report["label"], "before": anchor is None})
-    for number in report["duplicates"]:
-        rows = [node[0] for node in nodes if node[1] == number]
-        entries.append({"kind": "dup", "start": number, "end": number, "row": rows[1] if len(rows) > 1 else 0,
-                        "found": []})
+        entries.append({"kind": "gap", "start": start, "end": end, "row": row, "found": found, "before": before,
+                        "after_row": nodes[anchor][0] if anchor is not None else title_before})
     for move in report.get("misplaced_moves", []):
         entries.append({"kind": "misplaced", "start": int(move["number"]), "end": int(move["number"]),
                         "row": move["row"], "found": [], "now": move["now"], "to": move["to"], "move": move})
@@ -300,46 +352,94 @@ def report_entries(report, uncollected, title_rows, lines) -> list:
     return sorted(entries, key=lambda entry: entry["row"])
 
 
-def _report_item(lines, entry: dict):
-    kind, row = entry["kind"], int(entry["row"])
-    text = lines[row].strip() if 0 <= row < len(lines) else ""
+_PLAIN_NUMBER = {"preset:space_number", "preset:bare_number"}          # 「588 夜話」：就是少了「章」字
+
+
+def _between(entry: dict, missed: list) -> list:
+    """缺的那幾章剛好在前後兩章中間、寫法不是「第N章」的行：（章號, 行號, 為什麼沒收進目錄）。"""
+    if not entry["before"]:
+        return []
+    first = bisect.bisect_right(missed, entry["after_row"], key=lambda found: found["index"])
+    last = bisect.bisect_left(missed, entry["row"], key=lambda found: found["index"])
+    known = {row for _number, row, _reason in entry["found"]}
+    return [(int(found["number"]), found["index"],
+             "少了「章」字" if found["format"] in _PLAIN_NUMBER else f"寫法是「{found['label']}」")
+            for found in missed[first:last]
+            if found["level"] != 1 and entry["start"] <= found["number"] <= entry["end"] and found["index"] not in known]
+
+
+def _report_item(lines, entry: dict, unit: str, missed: list, by_row: dict) -> Finding:
+    kind, row = entry["kind"], entry["row"]
+    text = lines[row]
     if kind == "gap":
-        found = entry["found"]
+        found = entry["found"] = sorted([*entry["found"], *_between(entry, missed)])
+        entry["unit"] = unit
+        entry["candidates"] = {row: by_row[row] for _number, row, _reason in found if row in by_row}
         note = "本文沒有相似的行"
         if found:
             note = f"本文有「{lines[found[0][1]].strip()[:30]}」，{found[0][2]}"
-        return Finding(CHAPTER, "gap", row, row, text, gap_text(entry["start"], entry["end"]), note,
+        return Finding(CHAPTER, "gap", row, row, text, gap_text(entry["start"], entry["end"], unit), note,
                        how=ADD if found else NOTHING, auto=bool(found), data=entry)
     if kind == "misplaced":
-        return Finding(CHAPTER, "misplaced", row, row, text, f"第 {entry['start']} 章放錯位置",
+        return Finding(CHAPTER, "misplaced", row, row, text, f"第 {entry['start']} {unit}放錯位置",
                        f"目前在{entry['now']}", how=MOVE, auto=True, data=entry["move"])
     if kind == "typo":
-        return Finding(CHAPTER, "typo", row, row, text, f"第 {entry['start']} 章應是第 {entry['end']} 章",
+        return Finding(CHAPTER, "typo", row, row, text, f"「第 {entry['start']} {unit}」應是第 {entry['end']} {unit}",
                        "依前後章判斷", data=entry)
-    if kind == "stray":
-        return Finding(CHAPTER, "stray", row, row, text, f"第 {entry['start']} 章", "章號跟前後章接不上", data=entry)
-    return None                        # 重複的章由 _duplicate_items 一起列
+    return Finding(CHAPTER, "stray", row, row, text, f"第 {entry['start']} {unit}", "章號跟前後章接不上", data=entry)
 
 
 def _duplicate_items(given: ChapterInput) -> list:
-    """重複章節視窗的每一組，加上章號相同、中間隔著別章而視窗沒有列的（檢查章節的結果有寫）。"""
+    """相鄰、章號相同的，內容重複的，加上章號相同、中間隔著別章的：一組一筆。"""
     lines, title_rows = given.lines, given.title_rows
     groups = find_duplicate_groups(lines, title_rows)
-    groups += find_similar_groups(lines, title_rows, groups)
+    listed = [set(group["rows"]) for group in groups]
+    # 三份以上相鄰的，第一份和第三份又會被當成「不相鄰、內容重複」的一組：同樣那幾章已經列了
+    groups += [group for group in find_similar_groups(lines, title_rows, groups)
+               if not any(set(group["rows"]) <= known for known in listed)]
     listed = [set(group["rows"]) for group in groups]
     for report in given.reports:
         for number in report["duplicates"]:
             rows = {node[0] for node in report["nodes"] if node[1] == number}
             if len(rows) > 1 and not any(len(rows & known) > 1 for known in listed):
-                groups.append({**make_number_group(lines, rows, title_rows), "number": number})
-    items = []
-    for group in groups:
-        rows, chapters = group["rows"], len(group["rows"])
-        reposted = REPOST in group["relations"]
-        label = "重貼標題" if reposted else "內容重複" if group.get("notes") else "章號重複"
-        items.append(Finding(CHAPTER, "duplicate", rows[1], rows[1], group["titles"][1], label, f"{chapters} 章",
-                             how=KEEP, auto=not all(group["default_keep"]), data=group))
-    return items
+                groups.append(make_number_group(lines, rows, title_rows))
+    return [_duplicate_item(lines, group) for group in groups]
+
+
+def _duplicate_item(lines, group: dict) -> Finding:
+    rows, titles, relations = group["rows"], group["titles"], set(group["relations"][1:])
+    names = [chapter_name(title) for title in titles]
+    about = [f"{len(rows):,} 章"]
+    if group.get("notes"):                 # 章號不同（或隔著別章）、內容重複
+        same = max((ratio for ratio in group["ratios"] if ratio), default=0)
+        lead = f"{names[0]}和{names[1]}" if len(rows) == 2 else f"{names[0]}等 {len(rows)} 章"
+        label = lead + ("內容相同" if round(same * 100) == 100 else "內容重複")
+        about += ["不相鄰", f"{round(same * 100)}% 相同"]
+    elif merges_titles(group):
+        lead, label = names[0], f"{names[0]}重貼標題"
+        about.append("標題重複，正文接在後面" if group["counts"][-1] >= DUPLICATE_BODY_LIMIT else "標題重複")
+    else:
+        lead, label = names[0], f"{names[0]}重複"
+        about += [] if group.get("adjacent", True) else ["不相鄰"]
+        about.append("內容相同" if _same_text(lines, group) else "內容幾乎相同" if relations == {SAME}
+                     else "內容大致相同" if relations <= {SAME, CONTAINS, CONTAINED}
+                     else "內容不同" if relations <= {DIFFERENT, ""} else "部分內容相同")
+    return Finding(CHAPTER, "duplicate", rows[1], rows[1], lines[rows[1]], label, "，".join(about),
+                   how=KEEP, auto=True, lead=lead, data=group)
+
+
+def _same_text(lines, group: dict) -> bool:
+    """每一份的正文一字不差（不看空白）：才能說「相同」。"""
+    return len({"".join("".join(lines[row + 1:end]).split()) for row, end in zip(group["rows"], group["ends"])}) == 1
+
+
+def chapter_name(title: str) -> str:
+    """一章的簡稱：「第 12 章」；沒有章號的寫標題。"""
+    parsed = parse_lv2(title)
+    if parsed and parsed[2] == "第" and parsed[3]:
+        number = parsed[3]
+        return f"第 {int(number) if float(number).is_integer() else number} {parsed[4] or '章'}"
+    return f"「{title if len(title) <= 12 else title[:12] + '…'}」"
 
 
 def _sorted(items: list) -> list:

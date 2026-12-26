@@ -1,4 +1,4 @@
-"""可以點標題列排序的表格（可疑章節、章節字數、接續更新共用）。
+"""視窗裡的結果表格（接續更新、合併檔案、辨識章節看本文的行）：點標題列排序、欄寬、整列勾選。
 
 （辨識章節的組合清單不是表格，不用這個。）
 
@@ -14,62 +14,17 @@
 就會被重新排序一次，逐列填資料會亂掉；而且它只有遞增／遞減兩種狀態。
 """
 
-from collections import Counter
-
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import QCheckBox, QHeaderView, QMenu, QTableWidget, QTableWidgetItem
 
 from . import i18n
 from .theme import CELL_INSET, ROW, S8, active_tokens
-from .widgets import MenuButton, qcolor
+from .widgets import qcolor
 
 INDEX_ROLE = int(Qt.ItemDataRole.UserRole) + 100
 SORT_ROLE = int(Qt.ItemDataRole.UserRole) + 101
 _STATE = "_sortState"   # 表格上的 dynamic property：(欄位, 遞增?) 或 None
-
-# 信心欄位要照「高 → 中 → 低」排，不是照字碼。
-CONFIDENCE_ORDER = {"高": 0, "中": 1, "低": 2}
-
-# 掃描結果一次最多列出幾筆：十幾萬筆重複段落逐格建表會拖住
-# 介面。超過時只列出前面這些，勾選、全選、刪除／修正都只作用在列出來的項目，
-# 不會動到看不到的；處理完重新掃描就會列出其餘的。
-TABLE_ROW_LIMIT = 2000
-
-
-def carry_over(old_items, new_items, key, old_values: dict) -> dict:
-    """重新掃描後，把舊清單上的勾選（或選取）對到新清單：{舊的索引: 值} → {新的索引: 值}。
-
-    照內容（key）對，一模一樣的內容照「第幾筆」對。同樣內容的筆數變了（有一處被改掉或新增），
-    就分不出誰是誰，那種內容一律不對，交給呼叫端照預設：寧可少勾，也不能勾到使用者沒勾過的地方。"""
-    def occurrences(items):
-        seen = Counter()
-        keys = []
-        for item in items:
-            value = key(item)
-            keys.append((value, seen[value]))
-            seen[value] += 1
-        return keys, seen
-
-    old_keys, old_counts = occurrences(old_items)
-    new_keys, new_counts = occurrences(new_items)
-    by_key = {old_keys[index]: value for index, value in old_values.items()}
-    return {index: by_key[item_key] for index, item_key in enumerate(new_keys)
-            if item_key in by_key and old_counts[item_key[0]] == new_counts[item_key[0]]}
-
-
-def limit_rows(indices, priority=None):
-    """回傳（要列出的索引清單（原本順序）, 全部筆數）。超過 TABLE_ROW_LIMIT 時
-    依 priority(index) 由小到大挑（同分照原本順序）。"""
-    indices = list(indices)
-    total = len(indices)
-    if total <= TABLE_ROW_LIMIT:
-        return indices, total
-    if priority is None:
-        return indices[:TABLE_ROW_LIMIT], total
-    order = {index: position for position, index in enumerate(indices)}
-    chosen = sorted(indices, key=lambda index: (priority(index), order[index]))[:TABLE_ROW_LIMIT]
-    return sorted(chosen, key=order.__getitem__), total
 
 
 class HeaderCheckBox(QCheckBox):
@@ -138,23 +93,9 @@ class HeaderCheckBox(QCheckBox):
         self.setVisible(not header.isSectionHidden(self._column) and header.height() > 0)
 
 
-def confidence_menu_button(check_levels) -> MenuButton:
-    """「依信心勾選 ▾」：只勾高信心／勾高、中信心／全部勾選（取代三顆「勾選某信心」按鈕）。
-    check_levels(set)：把勾選換成那幾種信心的全部候選（原本的勾選不保留）。"""
-    button = MenuButton("依信心勾選")
-    menu = QMenu(button)
-    for label, levels in (("只勾高信心", {"高"}), ("勾高、中信心", {"高", "中"}), ("全部勾選", {"高", "中", "低"})):
-        menu.addAction(i18n.T(label), lambda levels=levels: check_levels(set(levels)))
-    button.setMenu(menu)
-    return button
-
-
 class PreviewTable(QTableWidget):
     """結果表格：點一列時只捲上下、不捲左右。預覽欄很寬時，Qt 預設會把整格捲進畫面，
     橫向捲軸跟著跳到右邊；使用者自己拉的橫向位置要留著。滑鼠移上去整列加淡底。"""
-
-    batchChecked = Signal()       # set_rows_checked 改完一批
-    batch_checking = False
 
     click_again_closes = False     # 下面有前後文預覽時由 ContextPreview.stacked_under 打開
 
@@ -244,17 +185,10 @@ class PreviewTable(QTableWidget):
     def set_rows_checked(self, rows, checked: bool):
         """勾選／取消勾選這幾列：一格一格改勾選狀態，表格的擁有者照平常的 itemChanged 更新自己的記錄。"""
         state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
-        # batch_checking：擁有者每改一格就重算狀態文字的話，幾千列要算幾千次；這段期間先只記勾選，
-        # 改完由 batchChecked 通知一次
-        self.batch_checking = True
-        try:
-            for row, column in self._checkable_cells(rows):
-                item = self.item(row, column)
-                if item is not None and item.checkState() != state:
-                    item.setCheckState(state)
-        finally:
-            self.batch_checking = False
-        self.batchChecked.emit()
+        for row, column in self._checkable_cells(rows):
+            item = self.item(row, column)
+            if item is not None and item.checkState() != state:
+                item.setCheckState(state)
 
 
 class SortableItem(QTableWidgetItem):

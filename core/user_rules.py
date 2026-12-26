@@ -1,4 +1,4 @@
-"""章節規則（辨識章節的組合、自己寫的規則）的比對，以及可疑章節用的常用格式。"""
+"""章節規則（辨識章節的組合、自己寫的規則）的比對，以及「可能漏掉」用的常用格式。"""
 
 import re
 from functools import lru_cache
@@ -243,7 +243,7 @@ _PRESET_COMPILED = tuple((preset["preset"], re.compile(preset["pattern"], re.IGN
 @lru_cache(maxsize=1 << 18)
 def preset_match(text):
     """這一行第一個符合的常用格式：（preset id, 比對結果）或 None。照內容快取
-    （「可疑章節」每次開都要把整本每一行比一遍）；內建格式都是安全的正則，直接用 re。"""
+    （每次檢查章節都要把整本每一行比一遍）；內建格式都是安全的正則，直接用 re。"""
     if not text or len(text) > _MAX_RULE_TEXT:
         return None
     for candidate in (text, strip_noise_lead(text)):

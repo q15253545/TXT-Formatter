@@ -296,7 +296,7 @@ def missed_tail_chapters(lines, chapters, last_row, max_length=MAX_TITLE_LENGTH)
 
     chapters：目錄裡的章 [(行號, 章號)]，照行號排好。回傳 None，或
     {"kind": "template", "key": 內建組合, "count": 行數}——常用寫法的章號接著最後一章往下數；
-    {"kind": "candidates", "format": 可疑章節的格式, "count": 行數}——接不上號，但後面還有一大段
+    {"kind": "candidates", "format": 可能漏掉的寫法, "count": 行數}——接不上號，但後面還有一大段
     （平均一章的五倍以上）、裡面有同一種沒有內建組合的寫法。"""
     rest = lines[last_row + 1:]
     if len(rest) < 3 or not chapters:
@@ -328,9 +328,9 @@ def missed_tail_chapters(lines, chapters, last_row, max_length=MAX_TITLE_LENGTH)
 
 
 def scan_chapter_candidates(lines, known_rows=frozenset(), max_length=MAX_TITLE_LENGTH):
-    """「可疑章節」：看起來像章節、但目前不在目錄裡的行。
+    """「可能漏掉」：看起來像章節、但目前不在目錄裡的行。
     max_length 照「標題長度」的設定：常用格式本身不限章名長度，不擋的話正文裡一整句的條列
-    （「4、依照規定應當…」）也會被列成高信心的可疑章節。
+    （「4、依照規定應當…」）也會被列成高信心。
 
     每一行先看符不符合某個常用格式（依 PRESET_RULES 的順序，第一個符合的
     算數）；都不符合時，再看是不是常用格式沒涵蓋的弱格式（例如「1: 標題」）。
@@ -671,20 +671,34 @@ def move_chapter_blocks(lines, moves) -> list:
 
     同一個位置有好幾章要放時照 moves 的順序放。搬走的那段原本沒有以空行結尾、
     放進去的位置後面還有內容時補一個空行，免得跟下一章的標題黏在一起。"""
-    moving = {}
-    skip = set()
+    return [lines[row] if row >= 0 else "" for row in moved_rows(lines, range(len(lines)), moves)]
+
+
+def moved_rows(lines, rows, moves) -> list:
+    """move_chapter_blocks 的行號版：lines 裡只剩 rows 這幾行（由小到大），搬完之後依序是哪幾行；補上去的空行是 -1。"""
+    if not moves:
+        return list(rows)
+    kept = list(rows)
+    last = kept[-1] if kept else -1        # 放進去的位置後面還有沒有內容
+    waiting, taken = {}, set()
     for start, end, destination in moves:
-        block = list(lines[start:end])
-        if destination < len(lines) and block and block[-1].strip():
-            block.append("")
-        moving.setdefault(destination, []).append(block)
-        skip.update(range(start, end))
-    result = []
-    for row in range(len(lines) + 1):
-        for block in moving.get(row, ()):
+        block = kept[bisect.bisect_left(kept, start):bisect.bisect_left(kept, end)]
+        taken.update(block)
+        if destination <= last and block and lines[block[-1]].strip():
+            block = [*block, -1]
+        waiting.setdefault(destination, []).append(block)
+    places = sorted(waiting)
+    result, position = [], 0
+    for row in kept:
+        while position < len(places) and places[position] <= row:
+            for block in waiting[places[position]]:
+                result.extend(block)
+            position += 1
+        if row not in taken:
+            result.append(row)
+    for place in places[position:]:
+        for block in waiting[place]:
             result.extend(block)
-        if row < len(lines) and row not in skip:
-            result.append(lines[row])
     return result
 
 
@@ -760,6 +774,17 @@ def chapter_gap_report(numbers, label, mode="僅檢查中間缺口", previous_la
 
 # 「第一百五十七　標題」：少了「章」字
 _NUMBER_WITHOUT_UNIT = re.compile(r"^第\s*(" + CN_NUM_FLOAT_PATTERN + r")[\s　]+\S")
+
+
+def added_title_number(text: str) -> int:
+    """手動加入目錄、但不是「第N章」寫法的標題是第幾章：「Chapter 12 過河」「第588 夜話」；看不出來是 0。
+    沒有章號的話，加進來也補不上缺章。"""
+    matched = preset_match(text)
+    if matched is not None:
+        return matched[1]["number"] if matched[1]["level"] == 2 else 0
+    bare = _NUMBER_WITHOUT_UNIT.match(text)
+    value = chinese_to_arabic(bare.group(1)) if bare else 0
+    return int(value) if value and float(value).is_integer() else 0
 
 
 def uncollected_headings(lines, known_rows, tail, by_rule: bool, rules) -> dict:
