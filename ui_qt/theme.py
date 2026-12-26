@@ -18,6 +18,8 @@ LINE, FOCUS = 1, 2                                # 框線、焦點框
 FS_SM, FS, FS_LG = 12, 14, 18                     # 介面字級
 SCROLL_W, SCROLL_MIN = 12, 32                     # 捲軸寬（滑塊左右各讓 3px）、滑塊最短
 SWITCH_W, SWITCH_H = 36, 20                       # 開關
+SETTING_W = 148                                   # 排版設定的下拉
+DOT = 6                                           # 改過的項目前面的點
 CELL_INSET = 3                                    # Qt 在表格每一格的內容前面固定多留的距離，標題要跟著加才對得齊
 
 # ---------------------------------------------------------------- 版面
@@ -299,7 +301,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
 
     /* ---------------- 純顯示的文字：不用主色、不上底色 */
-    #columnTitle, #appTitle, QLabel#blockHead, QLabel#resultLine {{
+    #columnTitle, #appTitle, QLabel#blockHead, QLabel#resultLine, QLabel[marked="true"] {{
         font-weight: 600;
     }}
     #dialogIntro {{
@@ -308,6 +310,12 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     #fileLabel, #footerLabel, #badge, #menuHead, QLabel#confidence {{
         font-size: {FS_SM}px;
         color: {t.sub};
+    }}
+    #stateWarn {{                    /* 尋找的狀態列：要使用者處理的，前面有提醒圖示 */
+        font-size: {FS_SM}px;
+    }}
+    QLabel#footerLabel[marked="true"] {{
+        font-weight: 400;
     }}
     /* 清單最上面的說明行、空的狀態 */
     #okLabel {{
@@ -487,6 +495,9 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QToolButton[filled="true"]:disabled {{
         background: {t.control_off};
     }}
+    QToolButton[ctl="xs"] {{
+        font-size: {FS_SM}px;
+    }}
     /* 縮放：－、百分比、＋ 併成一組，底由外框畫 */
     #stepper {{
         background: {t.control};
@@ -641,6 +652,15 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         min-height: {CTL_SM}px;
         font-size: {FS_SM}px;
     }}
+    /* 排版設定：矮一級、字照一般大小；改過的加主色框 */
+    QComboBox#settingCombo {{
+        min-height: {CTL_SM}px;
+    }}
+    QComboBox#settingCombo[changed="true"] {{
+        border: {LINE}px solid {t.key};
+        min-height: {CTL_SM - 2 * LINE}px;
+        padding-left: {S8 - LINE}px;
+    }}
     QComboBox::drop-down {{
         subcontrol-origin: padding;
         subcontrol-position: center right;
@@ -774,17 +794,17 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QTreeWidget::item {{
         min-height: {ROW}px;
     }}
-    QListWidget#findResults, QListWidget#comboList, QListView#findingList {{
+    QListView#findResults, QListWidget#comboList, QListView#findingList {{
         background: transparent;
         border: none;
     }}
-    QListWidget#findResults::item, QListWidget#comboList::item {{
+    QListWidget#comboList::item {{
         border-radius: {R_SM}px;
     }}
-    QListWidget#findResults::item:hover, QListWidget#comboList::item:hover {{
+    QListWidget#comboList::item:hover {{
         background: {t.control};
     }}
-    QListWidget#findResults::item:selected, QListWidget#comboList::item:selected {{
+    QListWidget#comboList::item:selected {{
         background: {t.sel};
         color: {t.ink};
     }}

@@ -20,14 +20,70 @@ from .theme import (
 )
 from .widgets import qcolor
 
-CUT, NEW = "cut", "new"                # 內容那一行的字：劃掉的舊字、新字（紅色粗體）；其他是 ""
+CUT, NEW, HIT = "cut", "new", "hit"    # 內容那一行的字：劃掉的舊字、新字（紅色粗體）、尋找命中的（加底色）；其他是 ""
 
 _LEFT = S16 + ICON + S8                # 字從哪裡開始（勾選框右邊）
-_LINE_1, _LINE_2, _LINE_H = S4, S4 + S16 + S4, S16 + S4        # 兩行字的上緣、行高
+LINE_1, LINE_2, LINE_H = S4, S4 + S16 + S4, S16 + S4           # 兩行字的上緣、行高
 _EXTRA_H = CTL_SM + S12                # 標題下面的條件列
 _MOVES = {Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_Home, Qt.Key.Key_End}
 _TIP_CHARS = 400
 _NONE = Qt.KeyboardModifier.NoModifier
+
+
+# ---------------------------------------------------------------- 兩行的列怎麼畫（尋找結果 find_bar.HitList 也用）
+
+def row_font(widget, px: int, weight=QFont.Weight.Normal) -> QFont:
+    font = QFont(widget.font())
+    font.setPixelSize(px)
+    font.setWeight(weight)
+    font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
+    return font
+
+
+def paint_pieces(painter, widget, pieces, rect: QRect, on: bool):
+    """內容那一行：舊字劃掉、新字紅色粗體、命中的字加底色，放不下的截掉。on：選到的那一列，字半粗。"""
+    tokens = active_tokens()
+    x, right = rect.left(), rect.right() + 1
+    for text, kind in pieces:
+        font = row_font(widget, FS, QFont.Weight.Bold if kind == NEW else QFont.Weight.DemiBold if on else QFont.Weight.Normal)
+        metrics = QFontMetrics(font)
+        shown = metrics.elidedText(text, Qt.TextElideMode.ElideRight, right - x)
+        wide = metrics.horizontalAdvance(shown)
+        if kind == HIT:
+            painter.fillRect(x, rect.top(), wide, rect.height(), QColor(tokens.find))
+        painter.setFont(font)
+        painter.setPen(QColor((tokens.mark_on_sel if on else tokens.mark) if kind == NEW else tokens.ink))
+        baseline = rect.top() + (rect.height() + metrics.ascent() - metrics.descent()) // 2
+        painter.drawText(x, baseline, shown)
+        if kind == CUT:
+            painter.fillRect(x, baseline - metrics.strikeOutPos(), wide, LINE, QColor(tokens.mark))
+            wide += R_IN
+        x += wide
+        if shown != text:
+            break
+
+
+def action_rect(widget, width: int, top: int, text: str) -> QRect:
+    """選取列上的單筆小按鈕：第二行的最右邊。width：看得到的寬度；top：那一列的上緣。"""
+    wide = QFontMetrics(row_font(widget, FS_SM)).horizontalAdvance(i18n.T(text)) + 2 * S8
+    return QRect(width - S8 - wide, top + LINE_2 - FOCUS, wide, CTL_XS)
+
+
+def paint_action(painter, widget, rect: QRect, text: str, over: bool):
+    tokens = active_tokens()
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(blend(tokens.ink, tokens.up, tokens.tint if over else 0)))
+    painter.drawRoundedRect(QRectF(rect), R_SM, R_SM)
+    painter.setPen(QColor(tokens.ink))
+    painter.setFont(row_font(widget, FS_SM))
+    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, i18n.T(text))
+
+
+def paint_meta(painter, widget, text: str, rect: QRect):
+    painter.setFont(row_font(widget, FS_SM))
+    painter.setPen(QColor(active_tokens().sub))
+    painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter,
+                     painter.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, rect.width()))
 
 
 @dataclass
@@ -410,13 +466,6 @@ class FindingList(QListView):
 
     # ------------------------------------------------------------------ 畫
 
-    def _font(self, px: int, weight=QFont.Weight.Normal) -> QFont:
-        font = QFont(self.font())
-        font.setPixelSize(px)
-        font.setWeight(weight)
-        font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
-        return font
-
     def paintEvent(self, _event):
         if not self.groups:
             return
@@ -457,12 +506,12 @@ class FindingList(QListView):
             self._paint_box(painter, QPoint(S16, top + (ROW - ICON) // 2), state,
                             self._hover is not None and self._hover[:2] == ("group-box", g))
         middle = Qt.AlignmentFlag.AlignVCenter
-        painter.setFont(self._font(FS, QFont.Weight.DemiBold))
+        painter.setFont(row_font(self, FS, QFont.Weight.DemiBold))
         painter.setPen(QColor(tokens.ink))
         name = i18n.T(group.name)
         painter.drawText(QRect(_LEFT, top, width, ROW), middle, name)
         x = _LEFT + painter.fontMetrics().horizontalAdvance(name) + S8
-        painter.setFont(self._font(FS))
+        painter.setFont(row_font(self, FS))
         painter.setPen(QColor(tokens.sub))
         painter.drawText(QRect(x, top, width, ROW), middle, f"{len(group.items):,}")
         seen = self._content_seen(g)
@@ -476,7 +525,7 @@ class FindingList(QListView):
             name = "arrow-up-to-line" if self._tops[g] < self._scroll() + self._insets(g)[0] else "arrow-down-to-line"
         icons.make_icon(name, tokens.ink if seen or group.folded else tokens.sub, size).paint(painter, arrow)
         if ticked and ticked < len(group.items):
-            painter.setFont(self._font(FS_SM))
+            painter.setFont(row_font(self, FS_SM))
             painter.drawText(QRect(0, top, arrow.left() - S8, ROW), middle | Qt.AlignmentFlag.AlignRight,
                              i18n.T(f"已勾 {ticked:,}"))
 
@@ -501,8 +550,7 @@ class FindingList(QListView):
         text = self._source.row_action(item)
         if not text:
             return QRect()
-        width = QFontMetrics(self._font(FS_SM)).horizontalAdvance(i18n.T(text)) + 2 * S8
-        return QRect(self.viewport().width() - S8 - width, top + _LINE_2 - FOCUS, width, CTL_XS)
+        return action_rect(self, self.viewport().width(), top, text)
 
     def _paint_item(self, painter, item, top: int):
         tokens, source, width = active_tokens(), self._source, self.viewport().width()
@@ -522,44 +570,14 @@ class FindingList(QListView):
             painter.drawRoundedRect(box, R_SM, R_SM)
         if source.can_tick(item):
             state = Qt.CheckState.Checked if source.is_ticked(item) else Qt.CheckState.Unchecked
-            self._paint_box(painter, QPoint(S16, top + _LINE_1 + (_LINE_H - ICON) // 2), state, over and self._hover[0] == "box")
+            self._paint_box(painter, QPoint(S16, top + LINE_1 + (LINE_H - ICON) // 2), state, over and self._hover[0] == "box")
         right = width - S8
-        self._paint_pieces(painter, source.row_pieces(item), QRect(_LEFT, top + _LINE_1, right - _LEFT, _LINE_H),
-                           bold=current, on_sel=current)
+        paint_pieces(painter, self, source.row_pieces(item), QRect(_LEFT, top + LINE_1, right - _LEFT, LINE_H), current)
         action = self._action_rect(item, top)
         if not action.isEmpty():
-            held = self._hover is not None and self._hover[0] == "action"
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(blend(tokens.ink, tokens.up, tokens.tint if held else 0)))
-            painter.drawRoundedRect(QRectF(action), R_SM, R_SM)
-            painter.setPen(QColor(tokens.ink))
-            painter.setFont(self._font(FS_SM))
-            painter.drawText(action, Qt.AlignmentFlag.AlignCenter, i18n.T(source.row_action(item)))
+            paint_action(painter, self, action, source.row_action(item), self._hover is not None and self._hover[0] == "action")
             right = action.left() - S8
-        painter.setFont(self._font(FS_SM))
-        painter.setPen(QColor(tokens.sub))
-        meta = painter.fontMetrics().elidedText(source.row_meta(item), Qt.TextElideMode.ElideRight, right - _LEFT)
-        painter.drawText(QRect(_LEFT, top + _LINE_2, right - _LEFT, _LINE_H), Qt.AlignmentFlag.AlignVCenter, meta)
-
-    def _paint_pieces(self, painter, pieces, rect: QRect, bold: bool, on_sel: bool):
-        """內容那一行：舊字劃掉、新字紅色粗體，放不下的截掉。"""
-        tokens = active_tokens()
-        x, right = rect.left(), rect.right() + 1
-        for text, kind in pieces:
-            font = self._font(FS, QFont.Weight.Bold if kind == NEW else QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
-            metrics = QFontMetrics(font)
-            shown = metrics.elidedText(text, Qt.TextElideMode.ElideRight, right - x)
-            wide = metrics.horizontalAdvance(shown)
-            painter.setFont(font)
-            painter.setPen(QColor((tokens.mark_on_sel if on_sel else tokens.mark) if kind == NEW else tokens.ink))
-            baseline = rect.top() + (rect.height() + metrics.ascent() - metrics.descent()) // 2
-            painter.drawText(x, baseline, shown)
-            if kind == CUT:
-                painter.fillRect(x, baseline - metrics.strikeOutPos(), wide, LINE, QColor(tokens.mark))
-                wide += R_IN
-            x += wide
-            if shown != text:
-                break
+        paint_meta(painter, self, source.row_meta(item), QRect(_LEFT, top + LINE_2, right - _LEFT, LINE_H))
 
     # ------------------------------------------------------------------ 滑鼠
 
@@ -579,7 +597,7 @@ class FindingList(QListView):
         item, top = self.groups[g].items[i], self._item_top(g, i) - self._scroll()
         if self._action_rect(item, top).contains(spot):
             return "action", g, item
-        if near_box and top + FOCUS <= spot.y() < top + _LINE_2 and self._source.can_tick(item):
+        if near_box and top + FOCUS <= spot.y() < top + LINE_2 and self._source.can_tick(item):
             return "box", g, item
         return "item", g, item
 
@@ -679,7 +697,7 @@ class FindingList(QListView):
         return super().viewportEvent(event)
 
     def _text_cut(self, item) -> bool:
-        metrics = QFontMetrics(self._font(FS, QFont.Weight.DemiBold if item is self._current else QFont.Weight.Normal))
+        metrics = QFontMetrics(row_font(self, FS, QFont.Weight.DemiBold if item is self._current else QFont.Weight.Normal))
         pieces = self._source.row_pieces(item)
         wide = sum(metrics.horizontalAdvance(text) for text, _kind in pieces)
         return wide > self.viewport().width() - S8 - _LEFT or pieces[0][0].startswith("…")

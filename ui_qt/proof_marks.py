@@ -30,7 +30,7 @@ class Mark:
     item: object                       # 哪一筆（checks.Finding）
     line: str                          # 掃描時那一行的字；現在不一樣就不畫
     style: str                         # 下面幾種
-    span: tuple | None                 # 這一行的哪一段（Python 位置）；None＝整行
+    spans: tuple                       # 這一行的哪幾段（起, 迄），Python 位置；空的＝整行，起＝迄＝在那裡補字
     on: bool                           # 會被處理（勾著），或要使用者自己處理的：旁註寫出來
     current: bool                      # 清單選到的這一筆：整行黃底，旁註有按鈕
     note: str = ""                     # 旁註；連續好幾行的只寫在第一行
@@ -38,7 +38,7 @@ class Mark:
     stamp: str = ""                    # 紅章的一個字
 
     CUT, MAYBE, WAVE, JOIN = "cut", "maybe", "wave", "join"
-    # 劃掉；淡紅虛線（找到但沒勾）；波浪線（分成兩段、需手動處理）；行尾劃掉的 ↵（下一行接上來）
+    # 劃掉（補字的地方是插入號）；淡紅虛線（找到但沒勾）；波浪線（從這裡分段、需手動處理）；行尾劃掉的 ↵（下一行接上來）
 
 
 @dataclass
@@ -141,7 +141,7 @@ class ProofMarks(QWidget):
         strike = metrics.strikeOutPos() / max(1, metrics.ascent())
         for block, origin, marks in self._marked_blocks(clip):
             positions = PositionMap(block.text())
-            whole = any(mark.style == Mark.CUT and mark.span is None for mark in marks)
+            whole = any(mark.style == Mark.CUT and not mark.spans for mark in marks)
             for mark in marks:
                 if whole and mark.style == Mark.MAYBE:         # 整行已經劃掉了，另一組沒勾的虛線只會看起來更亂
                     continue
@@ -149,7 +149,6 @@ class ProofMarks(QWidget):
 
     def _paint_mark(self, painter, block, origin, mark, positions, strike: float):
         text = mark.line
-        start, end = mark.span or (len(text) - len(text.lstrip()), len(text.rstrip()))
         color = QColor(active_tokens().mark)
         layout = block.layout()
         if mark.style == Mark.JOIN:
@@ -162,7 +161,19 @@ class ProofMarks(QWidget):
             wide = QFontMetrics(self._editor.font()).horizontalAdvance("↵")
             painter.fillRect(QRectF(left, baseline - line.ascent() * strike, wide, _STRIKE), color)
             return
-        first, last = positions.to_qt(start), positions.to_qt(end)
+        if mark.style == Mark.MAYBE:
+            color.setAlphaF(_FAINT)
+        for start, end in mark.spans or ((len(text) - len(text.lstrip()), len(text.rstrip())),):
+            self._paint_span(painter, layout, origin, mark.style, positions.to_qt(start), positions.to_qt(end), color, strike)
+
+    def _paint_span(self, painter, layout, origin, style: str, first: int, last: int, color, strike: float):
+        if first == last:                  # 補字：插入號標在兩個字之間
+            line = layout.lineForTextPosition(first)
+            at = origin.x() + line.cursorToX(first)[0]
+            foot = min(origin.y() + line.y() + line.ascent() + S4, origin.y() + line.y() + line.height() - LINE)
+            painter.setPen(QPen(color, _STRIKE))
+            painter.drawPolyline([QPointF(at - S4, foot), QPointF(at, foot - S8), QPointF(at + S4, foot)])
+            return
         for number in range(layout.lineCount()):
             line = layout.lineAt(number)
             begin, stop = max(first, line.textStart()), min(last, line.textStart() + line.textLength())
@@ -171,12 +182,10 @@ class ProofMarks(QWidget):
             left, right = origin.x() + line.cursorToX(begin)[0], origin.x() + line.cursorToX(stop)[0]
             baseline = origin.y() + line.y() + line.ascent()
             below = min(baseline + S4, origin.y() + line.y() + line.height() - LINE)
-            if mark.style == Mark.CUT:
+            if style == Mark.CUT:
                 painter.fillRect(QRectF(left, baseline - line.ascent() * strike, right - left, _STRIKE), color)
-            elif mark.style == Mark.MAYBE:
-                faint = QColor(color)
-                faint.setAlphaF(_FAINT)
-                painter.setPen(QPen(faint, LINE, Qt.PenStyle.DashLine))
+            elif style == Mark.MAYBE:
+                painter.setPen(QPen(color, LINE, Qt.PenStyle.DashLine))
                 painter.drawLine(QPointF(left, below), QPointF(right, below))
             else:
                 painter.setPen(QPen(color, LINE))

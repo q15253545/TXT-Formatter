@@ -15,12 +15,12 @@ from . import __version__, i18n
 from .ad_panel import AdPanel
 from .chapter_panel import ChapterPanel
 from .columns import Column, Columns, EncodingButton, PlaceBar, ZoomStepper, body_margins
-from .content_panel import ActionPanel
 from .find_bar import FindBar
 from .index_tabs import TOC as TOC_TAB, IndexTabs
 from .metadata_bar import MetadataBar
 from .notices import BodyNotices
 from .options_panel import OptionsPanel
+from .punct_panel import PunctPanel
 from .theme import BAR, BODY_TOP, CTL, LINE, NARROW_BELOW, S8, S12, THEMES, WINDOW_MIN
 from .toc_tree import TocTree
 from .top_bar import ExportName, TopBar
@@ -270,11 +270,11 @@ class WindowLayoutMixin:
         self.options_panel.option_toggled.connect(self._on_format_option_toggled)
         self.options_panel.choice_changed.connect(self._on_format_choice_changed)
         self.options_panel.changed.connect(self._save_one_click_settings)
+        self.options_panel.was_reset.connect(self._on_options_reset)
         self.options_panel.script_convert_requested.connect(self.open_script_convert_dialog)
 
         self.ad_panel = AdPanel()
-        self.punct_panel = ActionPanel("標點校對", [("check", "quote", "標點校對")])
-        self.punct_panel.requested.connect(lambda _key: self.open_quote_check_dialog())
+        self.punct_panel = PunctPanel()
 
         self.chapter_panel = ChapterPanel()
         self.chapter_panel.recognition_requested.connect(self.open_recognition_dialog)
@@ -295,6 +295,8 @@ class WindowLayoutMixin:
             get_version=self._text_version_now,
             on_message=self._show_status,
             get_cursor=self._find_cursor,
+            chapter_at=self._find_chapter_at,
+            on_open_text=self._focus_text,
         )
         layout = QVBoxLayout(self.list_column)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -649,7 +651,7 @@ class WindowLayoutMixin:
             self.find_bar.focus_input()
 
     def open_replace(self):
-        """Ctrl+H: open find & replace (never closes it) with the caret in the replace box."""
+        """Ctrl+H: open find & replace (never closes it) with the replace box unfolded."""
         if not self.raw_lines:
             return
         self._show_find()

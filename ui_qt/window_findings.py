@@ -9,22 +9,26 @@ import bisect
 from PySide6.QtCore import Qt, QTimer
 
 from core.ad_scan import AD_ONLY_CATEGORIES, NOTE_CATEGORIES, REPEAT_MIN_COUNT, REPEAT_MIN_LENGTH
+from core.quote_check import PROBLEM_LABELS
 
 from . import ad_panel, checks, i18n, toc_ops
 from .app_log import action
 from .proof_marks import ProofMarks
+from .punct_panel import DEFAULT_OFF, SEPARATOR_KIND
 
 # 「下一項」：從現在這一張往後找還有沒處理的，都沒有就是排版設定
 _NEXT_NAMES = {checks.CHAPTER: "章節問題", checks.AD: "非正文內容", checks.PUNCT: "標點校對", "options": "排版設定"}
 _NEXT_ORDER = (checks.CHAPTER, checks.AD, checks.PUNCT)
 _MENU_WAIT_MS = 50
+# 沒有記「當時有哪些項目」（quote_kinds_known）的舊設定：這些是那之後才加的
+_QUOTE_KINDS_ADDED_LATER = frozenset({"empty_quote"})
 _SKIP_BOOKS, _SKIP_EACH = 200, 2000        # 「這本書不再提示」最多記幾本書、每本幾筆
 
 
 class FindingsMixin:
     def _build_findings(self):
         """finding_panels：用共用清單元件的那幾張（代號跟 side_panels、checks 同一組）。"""
-        self.finding_panels = {checks.AD: self.ad_panel}
+        self.finding_panels = {checks.AD: self.ad_panel, checks.PUNCT: self.punct_panel}
         self._queued = None                 # 結果過期時按了處理：（哪一種, 哪幾筆, 那時的本文版本）
         self._queued_step = 0               # 還沒檢查好時按的 F8（1）、Shift+F8（-1）
         self._scoped: dict = {}             # 只檢查選取的章：哪一種 → 選到的標題在哪幾行（0 起算）
@@ -47,6 +51,8 @@ class FindingsMixin:
             panel.unskip_requested.connect(lambda kind=kind: self._unskip_findings(kind))
             panel.next_requested.connect(self._open_next_panel)
         self.ad_panel.settings_changed.connect(self._on_ad_settings)
+        self.punct_panel.settings_changed.connect(self._on_punct_settings)
+        self.punct_panel.reflow_requested.connect(self._show_reflow_option)
         self.checks.changed.connect(self._follow_findings)
 
     # ------------------------------------------------------------------ 換結果
@@ -107,12 +113,19 @@ class FindingsMixin:
 
     def _chapter_name_at(self, row: int) -> str:
         """第 row 行（0 起算）在哪一章，只寫章號。"""
+        return self._chapter_label_at(row, self.toc_compact_labels)
+
+    def _chapter_title_at(self, row: int) -> str:
+        """第 row 行（0 起算）在哪一章，整個標題。"""
+        return self._chapter_label_at(row, self.toc_full_labels)
+
+    def _chapter_label_at(self, row: int, labels: dict) -> str:
         if not self._place_rows:
             return ""
         position = bisect.bisect_right(self._place_rows, row + 1) - 1
         if position < 0:
             return i18n.T("本文開頭")
-        return self.toc_compact_labels.get(self._place_items[position], "")
+        return labels.get(self._place_items[position], "")
 
     def _go_to_finding(self, panel, item):
         """清單選到這一筆：本文捲過去（置中）、游標放在那一行，焦點留在清單。點旁註選的已經看得到，不捲。"""
@@ -225,6 +238,7 @@ class FindingsMixin:
         """關檔、換書。"""
         self._queued, self._queued_step = None, 0
         self._scoped = {}
+        self.punct_panel.separator = None
 
     # ------------------------------------------------------------------ 這本書不再提示
 
@@ -294,6 +308,26 @@ class FindingsMixin:
         ads, notes, repeat = ad_panel.split_types(self.ad_panel.types)
         self._ui_state["ad_categories"], self._ui_state["note_categories"] = sorted(ads), sorted(notes)
         self._ui_state["repeat_shown"], self._ui_state["repeat_settings"] = repeat, list(self.ad_panel.repeat)
+        self._checks_follow_settings()
+
+    def _saved_quote_kinds(self) -> set:
+        """標點要檢查哪幾種：沒記過時星號遮字關著（只能列出、書裡常有上百處），其餘都開。
+        「分隔線不一致」不是可以勾的類型（由「分隔線統一成」決定），一律開著。
+        記住的時候還沒有的檢查項目（之後才加的）照預設開著，不然舊設定的人永遠看不到新項目。"""
+        saved = self._ui_state.get("quote_kinds")
+        everything = set(PROBLEM_LABELS)
+        if not isinstance(saved, list):
+            return everything - DEFAULT_OFF
+        known = self._ui_state.get("quote_kinds_known")
+        known = set(known) if isinstance(known, list) else everything - _QUOTE_KINDS_ADDED_LATER
+        return (set(saved) | (everything - known - DEFAULT_OFF) | {SEPARATOR_KIND}) & everything
+
+    def _load_punct_settings(self):
+        self.punct_panel.set_settings(self._saved_quote_kinds())
+
+    def _on_punct_settings(self):
+        self._ui_state["quote_kinds"] = sorted(self.punct_panel.types)
+        self._ui_state["quote_kinds_known"] = sorted(PROBLEM_LABELS)
         self._checks_follow_settings()
 
     # ------------------------------------------------------------------ 校對標記、旁註欄

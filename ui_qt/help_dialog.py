@@ -48,6 +48,7 @@ class HelpDialog(QDialog):
             (f"<span style='{style}'>{name}</span>", detail)
             for style, name, detail in (
                 (f"color:{tokens.mark}; text-decoration:line-through", "紅筆", "勾選要刪、要改的字，理由在右側旁註"),
+                (f"color:{tokens.mark}", "紅色波浪線", "從這裡分段、接回上一行，或需手動處理的字"),
                 (f"color:{tokens.mark}", "紅色虛線", "找到、沒有勾選的字"),
                 (f"background-color:{tokens.hit}", "黃底", "清單目前這一筆"),
                 (f"color:{tokens.pencil}", "藍字", "不是原文：顯示中的章節標記、章節管理開關的預覽"),

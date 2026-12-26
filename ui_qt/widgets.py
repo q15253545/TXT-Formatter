@@ -3,8 +3,6 @@
 哪一種情況用哪一個元件見 DESIGN.md 的對照表。顏色在畫的時候才從 active_tokens() 取；換主題時
 refresh_theme(視窗) 會叫裡面每個有 refresh_theme 方法的元件重畫，元件不用自己記顏色。"""
 
-import difflib
-
 from PySide6.QtCore import (
     Property, QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation,
     Signal,
@@ -27,7 +25,7 @@ from . import i18n, icons
 from .background import note_input
 from .text_positions import PositionMap
 from .theme import (
-    BAR, CTL, CTL_SM, CTL_XS, FOCUS, ICON, IMAGE_PX, LINE, R_IN, R_SM, S4, S8, S12, S16, S24, SWITCH_H, SWITCH_W,
+    BAR, CTL, CTL_SM, CTL_XS, DOT, FOCUS, ICON, IMAGE_PX, LINE, R_IN, R_SM, S4, S8, S12, S16, S24, SWITCH_H, SWITCH_W,
     active_tokens,
 )
 
@@ -162,6 +160,7 @@ class ToggleSwitch(QCheckBox):
     def __init__(self, text="", parent=None, fill=True):
         super().__init__(text, parent)
         self._offset = 0.0
+        self._marked = False
         self._animation = QVariantAnimation(self)
         self._animation.setDuration(150)
         self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -170,6 +169,12 @@ class ToggleSwitch(QCheckBox):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         horizontal = QSizePolicy.Policy.Expanding if fill else QSizePolicy.Policy.Fixed
         self.setSizePolicy(horizontal, QSizePolicy.Policy.Fixed)
+
+    def set_marked(self, marked: bool):
+        """這一項改過，跟預設不同：前面加點、字半粗（同 MarkedLabel）。"""
+        if marked != self._marked:
+            self._marked = marked
+            self.update()
 
     def _set_offset(self, value):
         self._offset = float(value)
@@ -225,10 +230,16 @@ class ToggleSwitch(QCheckBox):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         track = QRectF(self._track())
+        left = 0
+        if self._marked:
+            _paint_dot(painter, self.height())
+            left = MARK_W
         painter.setPen(QColor(tokens.ink if enabled else tokens.faint))
-        painter.setFont(self.font())
-        text_rect = QRectF(0, 0, max(0.0, track.left() - _TOGGLE_GAP), self.height())
-        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, int(text_rect.width()))
+        font = QFont(self.font())
+        font.setWeight(QFont.Weight.DemiBold if self._marked else font.weight())
+        painter.setFont(font)
+        text_rect = QRectF(left, 0, max(0.0, track.left() - _TOGGLE_GAP - left), self.height())
+        text = painter.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, int(text_rect.width()))
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
         if not enabled:
             painter.setOpacity(0.5)
@@ -249,6 +260,42 @@ class ToggleSwitch(QCheckBox):
 def _mix(first: QColor, second: QColor, amount: float) -> QColor:
     """兩色之間的漸變（含透明度）；amount 0＝first、1＝second。"""
     return QColor(*(round(a + (b - a) * amount) for a, b in zip(first.getRgb(), second.getRgb())))
+
+
+MARK_W = 2 * DOT               # 點和它跟字之間的距離
+
+
+def _paint_dot(painter, height: int):
+    """改過的項目前面的點。"""
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(active_tokens().key))
+    painter.drawEllipse(QRectF(0, (height - DOT) / 2, DOT, DOT))
+
+
+class MarkedLabel(QLabel):
+    """設定的名稱：改過的前面加一個主色的點、字半粗。"""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self._marked = False
+
+    def set_marked(self, marked: bool):
+        if marked == self._marked:
+            return
+        self._marked = marked
+        self.setContentsMargins(MARK_W if marked else 0, 0, 0, 0)
+        self.setProperty("marked", marked)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def paintEvent(self, event):
+        if self._marked:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            _paint_dot(painter, self.height())
+            painter.end()
+        super().paintEvent(event)
 
 
 class CompactToggle(ToggleSwitch):
@@ -1021,7 +1068,7 @@ class IconTextButton(_ThemedIcon, QPushButton):
 
 
 class CardButton(_ThemedIcon, QPushButton):
-    """清單欄裡的一般按鈕（辨識章節、標點校對…）：圖示、文字靠左，上下好幾顆時圖示才對得齊。"""
+    """清單欄裡的一般按鈕（辨識章節、檢查章節）：圖示、文字靠左，上下好幾顆時圖示才對得齊。"""
 
     def __init__(self, icon_name: str, text: str, *, parent=None):
         super().__init__(text, parent)
@@ -1539,36 +1586,9 @@ class Segmented(QWidget):
         painter.end()
 
 
-DIFF_LIMIT = 400        # 前後相同的部分去掉後，中間超過這麼多字就不細比
-
-
-def char_opcodes(old: str, new: str, limit: int = DIFF_LIMIT) -> list:
-    """逐字比對的 difflib opcodes，但先去掉頭尾相同的部分（線性），只細比中間；
-    中間還是超過 limit 字就整段當成 replace。整段交給 SequenceMatcher 在上萬個
-    重複字的段落要好幾秒（C-16）；粗一點的標示只會涵蓋真的有改的中間那段。"""
-    shorter = min(len(old), len(new))
-    prefix = 0
-    while prefix < shorter and old[prefix] == new[prefix]:
-        prefix += 1
-    suffix = 0
-    while suffix < shorter - prefix and old[len(old) - 1 - suffix] == new[len(new) - 1 - suffix]:
-        suffix += 1
-    end_old, end_new = len(old) - suffix, len(new) - suffix
-    opcodes = [("equal", 0, prefix, 0, prefix)] if prefix else []
-    if end_old - prefix > limit or end_new - prefix > limit:
-        opcodes.append(("replace", prefix, end_old, prefix, end_new))
-    elif end_old > prefix or end_new > prefix:
-        middle = difflib.SequenceMatcher(None, old[prefix:end_old], new[prefix:end_new], autojunk=False)
-        opcodes += [(tag, a + prefix, b + prefix, c + prefix, d + prefix)
-                    for tag, a, b, c, d in middle.get_opcodes()]
-    if suffix:
-        opcodes.append(("equal", end_old, len(old), end_new, len(new)))
-    return opcodes
-
-
 class ContextPreview(QTextEdit):
     """工具視窗表格下面的「前後文」：選到的那幾行加上前後幾行。選到的那段加淡底色，
-    找到的部分照本文的字色標出來；可以修正的（標點校對）直接在同一行標出改動。沒有選取時藏起來。
+    找到的部分照本文的字色標出來。沒有選取時藏起來。
 
     選到的那段一律放在第二行：上面露出前一段的最後一行，往上捲還看得到更前面的內容
     （從最上面開始顯示的話，前面幾段很長時選到的那段會被擠到最下面、甚至看不到）。"""
@@ -1582,7 +1602,7 @@ class ContextPreview(QTextEdit):
         self.setReadOnly(True)
         self.setMinimumHeight(90)
         self._anchor = -1         # 選到的那段是第幾個段落（捲動定位用）
-        self._last_call = None    # 最後一次 show_rows／show_fix：換主題時照新顏色重畫
+        self._last_call = None    # 最後一次 show_rows：換主題時照新顏色重畫
         self.hide()
 
     def refresh_theme(self):
@@ -1701,52 +1721,6 @@ class ContextPreview(QTextEdit):
             self._cursor.insertText(lines[row], plain)
         self._finish()
 
-    def show_fix(self, lines, start: int, end: int, after_lines: list, changed_color: str):
-        """可以修正的問題：start～end 行（含）換成修正後的樣子，同一行標出改動——刪掉的字灰色加刪除線、
-        補上的字用 changed_color；接起來的兩行在接縫畫一個刪掉的「↵」。前後各帶 CONTEXT 行。"""
-        self._last_call = (self.show_fix, (lines, start, end, after_lines, changed_color))
-        start, end = max(0, start), min(len(lines) - 1, end)
-        before, after = self._context(lines, start, end)
-        plain, changed, faint, target = self._formats(changed_color)
-        changed.setFontWeight(QFont.Weight.Bold)
-        removed = QTextCharFormat(faint)
-        removed.setFontStrikeOut(True)
-        old, new = "\n".join(lines[start:end + 1]), "\n".join(after_lines)
-        self._begin()
-        for row in before:
-            self._block()
-            self._cursor.insertText(lines[row], plain)
-        self._anchor = len(before)
-        self._block(target)
-
-        def put(text, char_format, deleted=False):
-            for index, part in enumerate(text.split("\n")):
-                if index:
-                    if deleted:
-                        self._cursor.insertText("↵", char_format)
-                    else:
-                        self._block(target)
-                if part:
-                    self._cursor.insertText(part, char_format)
-
-        for tag, i1, i2, j1, j2 in char_opcodes(old, new):
-            if tag == "equal":
-                put(new[j1:j2], plain)
-                continue
-            if i2 > i1:
-                put(old[i1:i2], removed, deleted=True)
-            if j2 > j1:
-                put(new[j1:j2], changed)
-        for row in after:
-            self._block()
-            self._cursor.insertText(lines[row], plain)
-        self._finish()
-        self.show()
-        # 捲到選到的那幾行
-        block = self.document().findBlockByNumber(len(before))
-        self.setTextCursor(QTextCursor(block))
-        self.ensureCursorVisible()
-
 
 # ---------------------------------------------------------------- "+" snippet menus (find & replace, custom rules)
 # groups: (heading, ((label, text, hint), ...)). In the text, "‸" is where the caret ends up (a selection is wrapped
@@ -1801,9 +1775,9 @@ def snippet_menu(parent, line_edit: QLineEdit, groups) -> QMenu:
     return menu
 
 
-def snippet_button(parent, line_edit, groups, tooltip: str) -> IconButton:
+def snippet_button(parent, line_edit, groups, tooltip: str, ctl: str = "") -> IconButton:
     """The small "+" next to an input: a menu of building blocks inserted at the caret."""
-    button = IconButton("plus", tooltip)
+    button = IconButton("plus", tooltip, ctl=ctl)
     menu = snippet_menu(parent, line_edit, groups)
     # popup, not exec: nothing waits on the menu (it stays open while snippets are picked)
     button.clicked.connect(lambda: menu.popup(button.mapToGlobal(button.rect().bottomLeft())))
@@ -1905,54 +1879,6 @@ class StayOpenMenu(QMenu):
             action.trigger()
             return
         super().mouseReleaseEvent(event)
-
-
-class ChoiceMenuButton(MenuButton):
-    """一組多選（偵測類型、檢查項目）收成一顆下拉按鈕：按鈕寫「全部 8 項」「6／8 項」，
-    點開是一排可以連續勾的選項，最上面「全部」一次全選或全不選（不攤開一整片勾選框，表格多出高度）。
-    items：[(代號, 名稱, 說明)]；說明放在選項的滑鼠提示（選單裡的文字只放名稱）。"""
-
-    changed = Signal()
-
-    def __init__(self, items, checked=None, parent=None):
-        super().__init__(parent=parent)
-        self._menu = StayOpenMenu(self)
-        self._menu.setToolTipsVisible(True)
-        self._all = self._menu.addAction(i18n.T("全部"))
-        self._all.setCheckable(True)
-        self._all.triggered.connect(self._on_all)
-        self._menu.addSeparator()
-        self._actions = {}
-        for key, label, hint in items:
-            action = self._menu.addAction(i18n.T(label))
-            action.setCheckable(True)
-            action.setChecked(checked is None or key in checked)
-            if hint:
-                action.setToolTip(i18n.T(hint))
-            action.triggered.connect(self._on_item)
-            self._actions[key] = action
-        self.setMenu(self._menu)
-        self._refresh()
-
-    def checked(self) -> set:
-        return {key for key, action in self._actions.items() if action.isChecked()}
-
-    def _on_all(self):
-        everything = len(self.checked()) < len(self._actions)
-        for action in self._actions.values():
-            action.setChecked(everything)
-        self._refresh()
-        self.changed.emit()
-
-    def _on_item(self):
-        self._refresh()
-        self.changed.emit()
-
-    def _refresh(self):
-        count, total = len(self.checked()), len(self._actions)
-        self._all.setChecked(count == total)
-        text = f"全部 {total} 項" if count == total else ("未選" if not count else f"{count}／{total} 項")
-        i18n.set_text(self, text)
 
 
 class NoticeBar(QFrame):

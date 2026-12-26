@@ -1,4 +1,4 @@
-"""主視窗：工具視窗（字數、重複章節、標點校對、繁簡轉換、辨識章節（含可疑章節）、新增章節…）。
+"""主視窗：工具視窗（字數、重複章節、繁簡轉換、辨識章節（含可疑章節）、新增章節…）。
 
 工具視窗是非模式的：開著也能改本文，切回視窗時照文字版本決定要不要重算（_open_tool_dialog）。
 MainWindow 的一部分（mixin），只用 MainWindow 的屬性與方法。"""
@@ -16,7 +16,6 @@ from core.chapter_update import (
 )
 from core.encoding import smart_detect_encoding, strip_invisible_chars
 from core.persistence import ui_state_unread
-from core.quote_check import PROBLEM_LABELS
 from core.script_convert import (
     DEFAULT_VOCABULARY, convert_with_word_lists, opencc_available, parse_keep_words, parse_vocabulary,
 )
@@ -30,7 +29,6 @@ from .background import prefer_foreground, user_busy
 from .chapter_update_dialog import APPEND_ALL, OTHER_FILE, ChapterUpdateDialog
 from .duplicate_chapters_dialog import DuplicateChaptersDialog
 from .insert_title_dialog import InsertTitleDialog
-from .quote_check_dialog import QuoteCheckDialog
 from .script_convert_dialog import ScriptConvertDialog
 from .recognition_dialog import RecognitionDialog
 from .word_count_dialog import WordCountDialog
@@ -200,10 +198,6 @@ class ToolWindowsMixin:
         """目錄裡沒有子項目的（章、序章、番外…）各算一段：從標題下一行到下一個目錄項目之前。"""
         return chapter_word_counts(self.raw_lines, self._word_sections())
 
-    def _tool_scope(self):
-        spans = self._selected_section_spans()
-        return spans, len(self._selected_toc_items()) if spans else 0
-
     @action
     def open_duplicate_chapters_dialog(self):
         """相鄰、章號相同的章節一列一章，勾選要保留的（判斷規則見 core/duplicate_chapters.py）。"""
@@ -316,57 +310,6 @@ class ToolWindowsMixin:
         jump_cursor.setPosition(start_block.position())
         self.editor.setTextCursor(jump_cursor)
         self.editor.centerCursor()
-
-    @action
-    def open_quote_check_dialog(self):
-        """標點校對；勾選的項目可以自動修正，其餘開著對話框直接在本文改。"""
-        if not self.editor.toPlainText().strip():
-            return
-        self._sync_raw_lines()
-        toc_stale = self._toc_behind()
-        spans = self._selected_section_spans()
-        enabled = self._saved_quote_kinds()
-
-        def create():
-            # 逐行判斷還沒暖好（大檔剛開）：視窗先出來，它自己分批算好再檢查；
-            # 目錄還沒跟上本文（大檔剛改過）：背景辨識好、換成新的標題與範圍才檢查
-            dialog = QuoteCheckDialog(self.raw_lines, self, selected_ranges=spans,
-                                      selected_count=self._selected_chapter_count(),
-                                      enabled_kinds=enabled,
-                                      title_rows=set(self.chapter_raw_map.values()),
-                                      defer_scan=self._caches_cold(1), hold=toc_stale)
-            if toc_stale:
-                def ready():
-                    if shiboken6.isValid(dialog):
-                        reload(dialog)
-                        dialog._tool_version = self._text_version
-                        dialog.release()
-                self._when_toc_current(ready)
-            dialog.problemSelected.connect(self._jump_to_line)
-            dialog.fixesReady.connect(lambda lines, count, d=dialog: self._apply_quote_fixes(d, lines, count))
-            return dialog
-
-        def reload(dialog):
-            ranges, count = self._tool_scope()
-            dialog.reload(self.raw_lines, ranges, count, title_rows=set(self.chapter_raw_map.values()))
-
-        def on_closed(dialog, _accepted):
-            self._ui_state["quote_kinds"] = sorted(dialog.enabled_kinds())
-            self._ui_state["quote_kinds_known"] = sorted(PROBLEM_LABELS)
-            self._checks_follow_settings()
-
-        self._open_tool_dialog("quote_check", create, reload, on_closed)
-
-    @action
-    def _apply_quote_fixes(self, dialog, lines: list, count: int):
-        if self._refresh_tool_dialog(dialog):
-            dialogs.info(dialog, "本文已修改", "本文在檢查之後改過了，已經重新檢查，請確認勾選的項目後再按一次。")
-            return
-        self.editor.setExtraSelections([])
-        self._replace_text_from_tool(lines)
-        # 對話框不關：用修正後的本文重新檢查，剩下要手動處理的繼續列著。
-        self._refresh_tool_dialog(dialog)
-        self._notify_done(f"已修正 {count:,} 處標點問題")
 
     @action
     def open_script_convert_dialog(self):

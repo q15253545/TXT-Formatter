@@ -263,6 +263,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._position_map_version = -1
         self._plain_version = None          # 哪一版本文剛整份放進來、還沒套過任何標題格式
         self._done_step = None              # 本文上方「復原」對應的那一步
+        self._undo_reset = None             # 剛還原排版設定：怎麼換回來
         self._ad_scan_cache: list = []
         self._ad_scan_version = -1
         # 正文改過、還沒匯出：換檔案或關視窗前要先問過使用者。
@@ -1060,6 +1061,9 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
 
     @action
     def _undo(self):
+        if self._undo_reset is not None and self.body_notices.has(DONE):       # 剛做的是還原排版設定
+            self._undo_reset()
+            return
         self._restore_document_step(-1)
 
     @action
@@ -1997,6 +2001,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         """做完一個動作：本文上方說改了什麼、附「復原」，狀態文字也寫一份。要在存好復原步驟之後呼叫。
         text 裡的 {} 依序填 fields（章名這類書的內容，不轉繁簡）；action＝（按鈕文字, 做什麼）可以換掉「復原」。
         「復原」只退這一步：本文或目錄之後又變過，提示就收起來（_expire_edit_notices）。"""
+        self._undo_reset = None
         self._done_step = self._history[self._history_position] if undo and self._history_position > 0 else None
         if action is None and self._done_step is not None:
             action = ("復原", self._undo_done_step)
@@ -2612,7 +2617,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
     @action
     def one_click_format(self):
         """一鍵排版：照排版設定目前的樣子排整份（那裡就是一鍵排版的設定，改了自動記住；
-        第一次用是內建的常用組合，見 _default_one_click_options）。章節管理的預覽開關
+        第一次用是內建的常用組合，見 options_panel.default_options）。章節管理的預覽開關
         （自動合併標題、自動補齊卷號與卷名）開著時，目錄上看到的預覽先寫進本文，跟排版算同一步。
 
         排版前先檢查缺章與高信心廣告：排版會重排整份文字，事後比較難回頭
@@ -2647,21 +2652,23 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
                 self._restore_state(before)
             self._show_status("已取消一鍵排版")
 
-    def _default_one_click_options(self) -> FormatOptions:
-        """還沒有自己的一鍵排版設定時用的常用組合：段落之間不空行、標題前兩行後一行、段首兩個全形空格、
-        編號間隔用半形空格。"""
-        return FormatOptions(
-            remove_extra_empty=True,
-            add_empty=True,
-            auto_indent=True,
-            format_title=True,
-            sep_style="半形空格",
-            structure=self.structure_mode,
-        )
-
     def _save_one_click_settings(self):
         """排版設定改了任何一項：記下來（關程式前也會再存一次，見 _collect_ui_state）。"""
         self._ui_state["one_click_format"] = self.options_panel.options_state()
+        if self._undo_reset is not None:         # 還原之後又改過：「復原」會蓋掉剛改的
+            self._undo_reset = None
+            self.body_notices.drop(DONE)
+
+    def _on_options_reset(self, before: dict):
+        """「還原排版設定」：設定不在本文的復原步驟裡，提示列的「復原」、緊接著按 Ctrl+Z 都換回 before。"""
+        def undo():
+            self._undo_reset = None
+            self.body_notices.drop(DONE)
+            self.options_panel.restore_options_state(before)
+            self._save_one_click_settings()
+            self._show_status("已復原排版設定")
+        self._notify_done("已還原排版設定", undo=False, action=("復原", undo))
+        self._undo_reset = undo
 
     def _confirm_one_click_warnings(self, result) -> bool:
         """有缺章或高信心廣告時彈窗確認；沒有狀況就直接放行。
@@ -2838,6 +2845,10 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         cursor = self.editor.textCursor()
         positions = self._positions()
         return positions.to_python(cursor.selectionStart()), positions.to_python(cursor.selectionEnd())
+
+    def _find_chapter_at(self, start: int) -> str:
+        """第 start 個字在哪一章（完整的標題）。"""
+        return self._chapter_title_at(self.editor.document().findBlock(self._positions().to_qt(start)).blockNumber())
 
     def _find_on_select(self, start: int, end: int):
         positions = self._positions()

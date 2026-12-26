@@ -3,12 +3,14 @@
 參考網路上整理的純文字小說排版步驟（第 5～8 步）。檢查的部分只負責
 標出可疑的地方；自動修正只處理「正確寫法只有一種」的情況（見 plan_fix），
 看不出來的——例如一行裡引號亂成一團——留給使用者自己改。
+畫面要標出動到哪幾個字：changed_parts、split_points、doubtful_spans。
 
 參考資料附的正則在網頁上被吃掉了反斜線（`n` 其實是換行），不能直接照抄，判斷邏輯
 是自己寫的；引號配對沿用 core/reflow.py 的 QUOTE_PAIRS。
 """
 
 import re
+from bisect import bisect_right
 from functools import lru_cache
 
 from .pacing import paced
@@ -156,12 +158,12 @@ _SEPARATOR_LINE = re.compile(r"^\s*([" + re.escape("".join(sorted(_SEPARATOR_CHA
 
 def separator_styles(lines, line_ranges=None, title_rows=None) -> dict:
     """這本書（或選取的章節）用了哪些分隔線：{符號: 出現幾行}，多的在前。
-    給「分隔線不一致」的下拉選單列出可以統一成哪一種。"""
+    給「分隔線統一成」列出可以統一成哪一種。"""
     from collections import Counter
     if title_rows is None:
         title_rows = {row for row, line in enumerate(lines) if _is_title_row(line)}
     counts = Counter()
-    for start, end in _text_segments(len(lines), line_ranges, set(title_rows)):
+    for start, end in paced(_text_segments(len(lines), line_ranges, set(title_rows)), 16):
         # 整本每一行都要看：用 map 讓正則在 C 裡跑（條件跟 separator_char 一樣）
         counts.update(match.group(1) for match in map(_SEPARATOR_LINE.match, lines[start:end]) if match)
     return dict(counts.most_common())
@@ -311,12 +313,6 @@ def _strip_indent(line: str):
 def check_line(line: str) -> list:
     """單獨檢查一行，回傳這一行的問題種類（可能不只一個）。"""
     return list(_check_line(line))
-
-
-def warm_line_checks(lines):
-    """先把這幾行的逐行判斷算進快取（標點校對視窗在大檔冷快取時分批呼叫，見 QuoteCheckDialog）。"""
-    for line in lines:
-        _check_line(line)
 
 
 @lru_cache(maxsize=1 << 19)
@@ -573,12 +569,11 @@ _LINE_LOCAL_KINDS = frozenset({"separator_line", "repeated_punct", "dash_run", "
 
 
 def apply_fixes(lines, plans) -> tuple:
-    """套用多個修正計畫，回傳（新的行, 實際套用了幾個）。
+    """套用多個修正計畫，回傳（新的行, 新的每一行原本是第幾行, 實際套用了幾個）。
 
     兩個計畫改到同一行時只套用前面那一個（例如「對話中途斷行」與下一行的
-    「少了開引號」其實是同一件事，接一次就好）。由後往前套，前面的行號才
-    不會被改掉。只改一行裡的字的修正（重複標點、破折號…）例外：被擋下來的
-    那個照套完之後的那一行重新算一次，再套上去。"""
+    「少了開引號」其實是同一件事，接一次就好）。只改一行裡的字的修正
+    （重複標點、破折號…）例外：被擋下來的那個照套完之後的那一行重新算一次，再套上去。"""
     accepted, skipped, last_end = [], [], -1
     for plan in sorted(plans, key=lambda item: (item["start"], item["end"])):
         if plan["start"] < last_end:
@@ -586,21 +581,29 @@ def apply_fixes(lines, plans) -> tuple:
             continue
         accepted.append(plan)
         last_end = plan["end"]
-    result = list(lines)
-    for plan in reversed(accepted):
-        result[plan["start"]:plan["end"]] = plan["after"]
-    applied = len(accepted)
+    result, rows, placed, cursor = [], [], [], 0
+    for plan in accepted:
+        result += lines[cursor:plan["start"]]
+        rows += range(cursor, plan["start"])
+        placed.append(len(result))
+        result += plan["after"]
+        rows += [plan["start"]] * len(plan["after"])
+        cursor = plan["end"]
+    result += lines[cursor:]
+    rows += range(cursor, len(lines))
+    applied, starts = len(accepted), [plan["start"] for plan in accepted]
 
     def new_rows(row):
         """The lines an original row ended up in: one line, or every line of the block that replaced it
         (a line split into two dialogues, two lines joined into one)."""
-        shift = 0
-        for plan in accepted:
-            if plan["end"] <= row:
-                shift += len(plan["after"]) - (plan["end"] - plan["start"])
-            elif plan["start"] <= row:
-                return range(plan["start"] + shift, plan["start"] + shift + len(plan["after"]))
-        return range(row + shift, row + shift + 1)
+        index = bisect_right(starts, row) - 1
+        if index < 0:
+            return range(row, row + 1)
+        plan, first = accepted[index], placed[index]
+        if row < plan["end"]:
+            return range(first, first + len(plan["after"]))
+        now = first + len(plan["after"]) + row - plan["end"]
+        return range(now, now + 1)
 
     for plan in skipped:
         if plan.get("kind") not in _LINE_LOCAL_KINDS or "row" not in plan:
@@ -612,7 +615,75 @@ def apply_fixes(lines, plans) -> tuple:
                 result[again["start"]:again["end"]] = again["after"]
                 fixed_any = True
         applied += fixed_any
-    return result, applied
+    return result, rows, applied
+
+
+# ---------------------------------------------------------------- 動到哪幾個字（清單和本文上的標記）
+
+# 這兩種只會動到一串串的符號（和中間的空白），別的字照原樣：一串一串對，不用逐字比對
+_RUNS = {"repeated_punct": re.compile(r"([。…. 　]+)"), "dash_run": re.compile(f"([{_DASH_CHARS}－~～-]+)")}
+
+
+def changed_parts(before: str, after: str, kind: str) -> list:
+    """一行從 before 改成 after 動到哪幾段：[(起, 迄, 新字)]，由左到右、不重疊；起＝迄是補上去的字，新字是空的就是刪掉。
+    同一串符號整串算一處（「…………」改成「……」），看得出原本是什麼、改成什麼。"""
+    if kind in ("separator_line", "separator_style"):
+        return [(len(_strip_indent(before)[0]), len(before.rstrip()), after.strip())]
+    if kind == "homoglyph":              # 長得一樣，只標換掉的字母看不出差別：整個字算一處
+        return [(*match.span(), match.group().translate(_HOMOGLYPHS)) for match in _mixed_homoglyph_words(before)]
+    if kind == "noise_dot":
+        indent, text = _strip_indent(before)
+        return [(len(indent) + start, len(indent) + end, "") for start, end in sorted(set(_noise_dot_spans(text)))]
+    if kind in _RUNS:
+        old, new = _RUNS[kind].split(before), _RUNS[kind].split(after)
+        if old[::2] == new[::2]:         # 偶數格是符號之間的字
+            parts, start = [], 0
+            for old_run, new_run in zip(old, new):
+                if old_run != new_run:
+                    lead = len(old_run) - len(old_run.lstrip()) if old_run[:1] == new_run[:1] else 0
+                    parts.append((start + lead, start + len(old_run), new_run[lead:]))
+                start += len(old_run)
+            return parts
+    if len(before) == len(after):        # 引號顛倒：各換一個字
+        return [(index, index + 1, new) for index, (old, new) in enumerate(zip(before, after)) if old != new]
+    start, shorter = 0, min(len(before), len(after))
+    while start < shorter and before[start] == after[start]:
+        start += 1
+    tail = 0
+    while tail < shorter - start and before[-1 - tail] == after[-1 - tail]:
+        tail += 1
+    return [(start, len(before) - tail, after[start:len(after) - tail])]
+
+
+def split_points(line: str) -> list:
+    """「兩段對話黏在一起」從哪幾個字前面分開。"""
+    indent, text = _strip_indent(line)
+    return [len(indent) + position for position in _stuck_dialogue_positions(text)]
+
+
+def doubtful_spans(line: str, kind: str) -> list:
+    """只能列出來的問題，可疑的是哪幾個字：[(起, 迄)]；找不到就是整行。"""
+    indent, text = _strip_indent(line)
+    if kind == "leading_punct":
+        found = [(0, 1)]
+    elif kind == "empty_quote":
+        found = [match.span() for match in _EMPTY_QUOTE.finditer(text)]
+    elif kind == "masked":
+        found = [(start + bool(_HAN_CHAR.match(text[start])), end - bool(_HAN_CHAR.match(text[end - 1])))
+                 for start, end in (match.span() for match in _MASKED.finditer(text))]
+    elif kind in ("unclosed", "unpaired"):
+        stack, found = [], []
+        for match in _QUOTE_CHAR.finditer(text):
+            if match.group() in DIALOGUE_PAIRS:
+                stack.append((DIALOGUE_PAIRS[match.group()], match.span()))
+            elif stack and stack[-1][0] == match.group():
+                stack.pop()
+            else:
+                found.append(match.span())
+        found = sorted(found + [span for _closer, span in stack])
+    else:
+        found = []
+    return [(len(indent) + start, len(indent) + end) for start, end in found or [(0, len(text.rstrip()))]]
 
 
 def _is_title_row(line: str) -> bool:

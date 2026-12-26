@@ -16,7 +16,9 @@ from core.ad_scan import AD_CATEGORY_LABELS, changed_span, clip_candidates, scan
 from core.collection import scan_chapter_candidates, uncollected_headings
 from core.duplicate_chapters import REPOST, find_duplicate_groups, find_similar_groups, make_number_group
 from core.pacing import checkpoint, paced
-from core.quote_check import PROBLEM_LABELS, scan_quote_problems
+from core.quote_check import (
+    PROBLEM_LABELS, changed_parts, doubtful_spans, scan_quote_problems, separator_styles, split_points,
+)
 from core.word_count import chapter_word_counts
 
 from .line_map import LineMap
@@ -28,7 +30,11 @@ ORDER = (AD, CHAPTER, PUNCT)               # 計算的順序：非正文最先�
 AD_GROUPS = (("high", "高信心"), ("mid", "中信心"), ("low", "低信心"), ("repeat", "重複段落"))
 CHAPTER_GROUPS = (("gap", "缺章"), ("duplicate", "重複章節"), ("misplaced", "放錯位置"), ("words", "字數異常"),
                   ("missed", "可能漏掉"), ("typo", "章號可能打錯"), ("stray", "可能不是章節"))
-PUNCT_GROUPS = (*PROBLEM_LABELS.items(), ("manual", "需手動處理"))
+# 標點：能自動改的一種一組；不能的（空引號、星號遮字、配不起來的引號…）都在最後一組
+MANUAL = "manual"
+PUNCT_GROUPS = (*((key, PROBLEM_LABELS[key]) for key in (
+    "unclosed", "unpaired", "leading_punct", "missing_separator", "repeated_punct", "dash_run", "separator_line",
+    "separator_style", "homoglyph", "noise_dot")), (MANUAL, "需手動處理"))
 GROUPS = {CHAPTER: CHAPTER_GROUPS, AD: AD_GROUPS, PUNCT: PUNCT_GROUPS}
 # 標籤上的筆數算哪幾組：非正文只算高信心（中、低信心多半是正常的內文），其他全部
 COUNTED = {CHAPTER: {key for key, _name in CHAPTER_GROUPS}, AD: {"high"}, PUNCT: {key for key, _name in PUNCT_GROUPS}}
@@ -70,6 +76,7 @@ class Finding:
     auto: bool = False                 # 程式能不能自己處理
     span: tuple | None = None          # CUT、REPLACE 動到這一行的哪一段（起, 迄）
     fix: str | None = None             # REPLACE 的新字；其他方式是 None
+    parts: tuple = ()                  # 標點：動到、可疑的是哪幾段（起, 迄, 新字），一行可能好幾處；接行的是下一行的位置
     data: object = field(default=None, repr=False)     # core 掃描的原始結果，處理時交回給 core 的函式
 
     @cached_property
@@ -89,7 +96,7 @@ class CheckResult:
     kind: str
     stamp: object                      # 照哪一版本文、目錄、設定算的
     found: list                        # 找到的全部（Finding，照本文順序），包括「這本書不再提示」的
-    partial: bool = False              # 有些類型被使用者關掉：0 筆時不能說「完成」
+    partial: bool = False              # 有些沒有列出來（類型被關掉、固定斷行的書跨行的引號）：0 筆時不能說「完成」
     extra: dict = field(default_factory=dict)
     skipped: frozenset = frozenset()   # 不再提示的那幾筆（Finding.skip_key）
     moves: LineMap = field(default_factory=LineMap, repr=False)     # 算完之後本文又改過：當時的第幾行現在在第幾行
@@ -167,26 +174,42 @@ def _inside_line(before: str, after: str) -> tuple:
 
 # ---------------------------------------------------------------- 標點
 
-def find_punctuation(lines, title_rows, kinds) -> tuple:
-    """kinds：勾了哪幾種。不能自動改的都放在「需手動處理」。"""
-    problems = scan_quote_problems(lines, None, title_rows)
-    items = [_punct_item(lines, problem) for problem in problems if problem["kind"] in kinds]
-    return _sorted(items), {"wrapped": problems.wrapped, "hard_wrapped": problems.hard_wrapped}
+def find_punctuation(lines, title_rows, kinds, separator=None) -> tuple:
+    """kinds：勾了哪幾種。不能自動改的都放在「需手動處理」。separator：分隔線統一成哪個符號；書裡沒有的不算。"""
+    styles = separator_styles(lines, None, title_rows)
+    problems = scan_quote_problems(lines, None, title_rows, separator if separator in styles else None)
+    items, joins = [], set()
+    for problem in paced(problems):
+        if problem["kind"] not in kinds:
+            continue
+        item = _punct_item(lines, problem)
+        if item.how == JOIN:             # 前一行少了收尾、後一行少了開頭是同一處斷行：接一次就好，只列一筆
+            if (item.row, item.end) in joins:
+                continue
+            joins.add((item.row, item.end))
+        items.append(item)
+    return _sorted(items), {"wrapped": problems.wrapped, "hard_wrapped": problems.hard_wrapped, "separators": styles}
 
 
 def _punct_item(lines, problem: dict) -> Finding:
-    row, plan = problem["line"] - 1, problem["fix"]
-    item = Finding(PUNCT, problem["kind"] if plan else "manual", row, row, lines[row], problem["label"],
-                   types=(problem["kind"],), auto=bool(plan), data=problem)
+    row, kind, plan = problem["line"] - 1, problem["kind"], problem["fix"]
+    line = lines[row]
+    item = Finding(PUNCT, kind if plan else MANUAL, row, row, line, problem["label"], types=(kind,), auto=bool(plan), data=problem)
     if not plan:
-        return item
-    if plan["end"] - plan["start"] > len(plan["after"]):
+        item.parts = tuple((start, end, "") for start, end in doubtful_spans(line, kind))
+    elif plan["end"] - plan["start"] > len(plan["after"]):
         item.row, item.end, item.how = plan["start"], plan["end"] - 1, JOIN
         item.text = "\n".join(lines[plan["start"]:plan["end"]])
+        joined = lines[item.end]
+        first = len(joined) - len(joined.lstrip())
+        item.parts = ((first, first + 1, ""),)
     elif len(plan["after"]) > 1:
         item.how = SPLIT
+        item.parts = tuple((point, point + 1, "") for point in split_points(line))
     else:
-        item.span, item.how, item.fix = _inside_line(lines[row], plan["after"][0])
+        item.parts = tuple(changed_parts(line, plan["after"][0], kind))
+        item.span, item.fix = (item.parts[0][0], item.parts[-1][1]), "".join(new for _start, _end, new in item.parts)
+        item.how = REPLACE if item.fix else CUT
     return item
 
 
@@ -433,7 +456,7 @@ class Checks(QObject):
         if found is None:
             self._failed[kind] = stamp
         else:
-            self._results[kind] = CheckResult(kind, stamp, found[0], partial, found[1],
+            self._results[kind] = CheckResult(kind, stamp, found[0], partial or bool(found[1].get("wrapped")), found[1],
                                               frozenset(self._source.check_skipped(kind)))
         self.changed.emit(kind)
         self.wake()

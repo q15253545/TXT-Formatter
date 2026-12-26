@@ -1,35 +1,28 @@
-"""尋找／取代：左邊的一張清單（功能列「尋找」、Ctrl+F）。
+"""尋找與取代：左邊的一張清單（功能列「尋找」、Ctrl+F）。
 
 幾個刻意的設計：
 
-* 結果清單自己畫、只畫看得到的那幾列，並限制最多保留幾筆：每一筆一個元件的話，
-  上萬筆命中會讓程式卡死。
-* 預覽一律截斷成一行、關閉橫向捲軸：預覽只是用來確認「是不是這一筆」，
-  拖著橫向捲軸看完整行並不實用，而且捲動時會重畫整份清單。
+* 結果清單只畫看得到的那幾列（hit_list.HitList），並限制最多保留幾筆：每一筆一個元件的話，上萬筆命中會讓程式卡死。
+* 每一列從命中的字附近開始寫、截斷成一行：清單只是用來確認「是不是這一筆」，整段看右邊的本文。
 * 正則模式不邊打邊搜尋，要按 Enter 或「搜尋」。使用者寫的正則可能花上
   好幾秒（例如 (a+)+ 這種巢狀量詞），每打一個字就跑一次等於邊打邊當。
-* 取代／取代全部刻意用文字按鈕而不是圖示——這兩個動作的圖示很容易長得
-  差不多，使用者分不出哪個是「這一筆」哪個是「全部」。
+* 只取代這一筆是選取列上的小按鈕，全部取代在底列、一定要按按鈕：分不出哪個是「這一筆」哪個是「全部」的話後果差很多。
 """
 
 import re
 import time
+from html import escape
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFontMetrics
-from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
-    QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
-)
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
 
 from core import safe_regex
 from core.user_rules import RISKY_REGEX as _RISKY_REGEX
-from . import i18n
-from .theme import ROW, S4, S8, S12, S16, active_tokens
-from .widgets import Divider, IconButton, make_column_foot, make_column_header, snippet_button
+from . import i18n, icons
+from .hit_list import HitList
+from .theme import CTL_SM, CTL_XS, ICON, S4, S8, S12, S16, active_tokens
+from .widgets import IconButton, make_column_foot, make_column_header, snippet_button
 
-# 預覽在命中的字前面只留一小段前文：留太多會把命中的字擠出可視範圍。
-_PREVIEW_CONTEXT = 10
 # 結果清單一次最多列幾筆（一「頁」）。超過時在最後一筆按「下一個」會從那裡
 # 接著往下找下一頁，不會跳回第一筆；「全部取代」不受這個上限影響（它直接在
 # 整份文字上取代，不靠這份清單）。
@@ -39,9 +32,9 @@ MAX_MATCHES = 5000
 MAX_WRAP_PAGES = 200
 # 搜尋最久跑多久（秒）。純文字搜尋不會碰到，正則寫得不好才會。
 SEARCH_DEADLINE = 1.5
-_PREVIEW_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 # A regex search slower than this (seconds) is not rerun automatically after every edit.
 _AUTO_RESEARCH_LIMIT = 0.3
+_SLOW_SEARCH = 0.5         # 搜尋超過幾秒，在狀態文字說花了多久
 
 # Building blocks for the "+" menus next to the inputs (regex mode): (heading, ((label, text, hint), ...)).
 # They are inserted at the caret, so several can be combined. In the text, "‸" is where the caret ends up
@@ -81,7 +74,6 @@ REPLACE_SNIPPETS = (
         ("換行", r"\n", "取代成換行"),
     )),
 )
-_MARKER_DISPLAY = re.compile(r"[ \t　]*\[::[XxWwTt]?\]")
 
 
 # Many editors write group references as $1 / ${name}; accept those too (not when escaped as \$).
@@ -108,47 +100,38 @@ class _ShiftEnter(QObject):
         return False
 
 
-class _ResultDelegate(QStyledItemDelegate):
-    """自己畫結果列：一行、超出寬度就截斷，命中的字加底色。"""
+# 取代文字裡代入的寫法：$1、${name}、\1、\g<1>、\g<name>
+_REFERENCE = re.compile(r"(?<!\\)\$(?:(?P<a>\d+)|\{(?P<b>\w+)\})|(?<!\\)\\(?:(?P<c>[1-9]\d?)|g<(?P<d>\w+)>)")
 
-    def sizeHint(self, option, index):
-        metrics = QFontMetrics(option.font)
-        return QSize(0, max(ROW, metrics.height() + S8))
 
-    def paint(self, painter, option, index):
-        """命中的字一定要看得到：前文從左邊截斷、最多佔三分之一寬，剩下的
-        寬度留給命中的字與後文。整行只畫一行，不換行也不橫向捲動。"""
-        painter.save()
-        style = option.widget.style() if option.widget else None
-        if style is not None:
-            style.drawPrimitive(QStyle.PrimitiveElement.PE_PanelItemViewItem, option, painter, option.widget)
-        before, matched, after = index.data(_PREVIEW_ROLE) or ("", index.data() or "", "")
-        metrics = QFontMetrics(option.font)
-        rect = option.rect.adjusted(S8, 0, -S8, 0)
-        painter.setFont(option.font)
+class SearchInput(QLineEdit):
+    """輸入欄，小按鈕放在裡面的右邊。"""
 
-        before_width = min(metrics.horizontalAdvance(before), int(rect.width() * 0.34))
-        before_text = metrics.elidedText(before, Qt.TextElideMode.ElideLeft, before_width) if before else ""
-        offset = metrics.horizontalAdvance(before_text)
-        rest_text = metrics.elidedText(matched + after, Qt.TextElideMode.ElideRight,
-                                       max(0, rect.width() - offset))
+    def __init__(self, placeholder: str, parent=None):
+        super().__init__(parent)
+        self.setPlaceholderText(placeholder)
+        self.setAccessibleName(placeholder)
+        self._buttons: list = []
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, S4, 0)
+        row.setSpacing(S4)
+        row.addStretch(1)
 
-        match_width = min(metrics.horizontalAdvance(matched), max(0, rect.width() - offset))
-        if match_width > 0:
-            painter.fillRect(rect.left() + offset, rect.top() + S4, match_width, rect.height() - S8,
-                             QColor(active_tokens().find))
-        painter.setPen(QColor(active_tokens().ink))
-        flags = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-        if before_text:
-            painter.drawText(rect, flags, before_text)
-        painter.drawText(rect.adjusted(offset, 0, 0, 0), flags, rest_text)
-        painter.restore()
+    def add_button(self, button):
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._buttons.append(button)
+        self.layout().addWidget(button)
+        self.fit()
+
+    def fit(self):
+        """字不能跑到按鈕底下；按鈕藏起來、出現之後呼叫。"""
+        shown = sum(not button.isHidden() for button in self._buttons)
+        self.setTextMargins(0, 0, shown * (CTL_XS + S4), 0)
 
 
 class FindBar(QWidget):
     """不直接碰文件內容——每次搜尋都在呼叫端提供的純文字上重新比對，
     取代／取代全部才透過回呼請 MainWindow 動手修改編輯器內容。"""
-
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -168,8 +151,9 @@ class FindBar(QWidget):
         # 取代前再比對一次，才不會把「改之前算出來的位置」套到新的正文上。
         self._source_version: object = None
         # 目前這批結果是用哪個搜尋字串、哪種模式找出來的：字串改了但計時器還沒
-        # 重新搜尋的那一小段時間，按取代不能拿舊結果去改。
+        # 重新搜尋的那一小段時間，按取代不能拿舊結果去改。None＝還沒搜尋過。
         self._source_query: object = None
+        self._replace_failed = ""            # 全部取代沒有做成的原因；取代文字、搜尋文字一改就收掉
         self._research_timer = QTimer(self)
         self._research_timer.setSingleShot(True)
         self._research_timer.setInterval(250)
@@ -183,85 +167,95 @@ class FindBar(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        header, header_layout = make_column_header("尋找／取代")
-        self.regex_button = IconButton("regex", "正則表達式（開啟後按 Enter 或「搜尋」才執行）")
-        self.regex_button.setCheckable(True)
-        self.regex_button.toggled.connect(self._on_regex_toggled)
-        header_layout.addWidget(self.regex_button)
+        header, header_layout = make_column_header("尋找與取代")
+        self.replace_toggle = QPushButton("取代")
+        self.replace_toggle.setProperty("ctl", "sm")
+        self.replace_toggle.setCheckable(True)
+        self.replace_toggle.toggled.connect(self._on_replace_toggled)
+        self.replace_toggle.clicked.connect(
+            lambda on: (self.replace_input if on and self.find_input.text() else self.find_input).setFocus())
+        header_layout.addWidget(self.replace_toggle)
         outer.addWidget(header)
 
         root = QVBoxLayout()
-        root.setContentsMargins(S16, S12, S16, S12)
+        root.setContentsMargins(S16, 0, S16, S12)
         root.setSpacing(S8)
-        outer.addLayout(root, 1)
+        outer.addLayout(root)
 
-        self.find_input = QLineEdit()
-        self.find_input.setPlaceholderText("尋找…")
+        self.find_input = SearchInput("尋找")
         self.find_input.textChanged.connect(self._on_text_changed)
         self.find_input.returnPressed.connect(self._on_return_pressed)
         # 輸入框的 Shift+Enter 也會送出 returnPressed（變成下一個）：先攔下來改成上一個
         self._shift_enter = _ShiftEnter(self._on_shift_return_pressed, self)
         self.find_input.installEventFilter(self._shift_enter)
         self.find_snippet_button = self._snippet_button(self.find_input, REGEX_SNIPPETS, "插入正則寫法")
-        root.addLayout(self._input_row(self.find_input, self.find_snippet_button))
+        self.regex_button = QToolButton()
+        self.regex_button.setText(".*")
+        self.regex_button.setToolTip("正則表達式（按 Enter 或「搜尋」執行）")
+        self.regex_button.setAccessibleName("正則表達式")
+        self.regex_button.setCheckable(True)
+        self.regex_button.setProperty("filled", True)
+        self.regex_button.setProperty("ctl", "xs")
+        self.regex_button.setFixedSize(CTL_XS, CTL_XS)
+        self.regex_button.toggled.connect(self._on_regex_toggled)
+        self.find_input.add_button(self.regex_button)
+        root.addWidget(self.find_input)
 
-        nav_row = QHBoxLayout()
-        nav_row.setSpacing(S8)
-        self.match_label = QLabel("0/0")
-        self.match_label.setObjectName("fileLabel")
-        i18n.skip(self.match_label)
-        nav_row.addWidget(self.match_label)
-        nav_row.addStretch(1)
-        # 一般模式邊打邊搜，「搜尋」只在正則模式出現（正則不邊打邊跑）
-        self.search_button = QPushButton("搜尋")
-        self.search_button.clicked.connect(self._run_search)
-        self.search_button.setVisible(False)
-        nav_row.addWidget(self.search_button)
-        self.prev_button = IconButton("chevron-left", "上一個（Shift+Enter）")
-        self.prev_button.clicked.connect(self.find_previous)
-        self.next_button = IconButton("chevron-right", "下一個（Enter）")
-        self.next_button.clicked.connect(self.find_next)
-        nav_row.addWidget(self.prev_button)
-        nav_row.addWidget(self.next_button)
-        root.addLayout(nav_row)
-
-        self.replace_input = QLineEdit()
-        self.replace_input.setPlaceholderText("取代為…")
-        self.replace_input.setToolTip("正則模式可以用 \\1、\\2（或 $1、$2）代入搜尋時擷取的群組")
-        # Enter＝「取代」這一筆（接著到下一筆）；全部取代一定要按按鈕，不會誤按
-        self.replace_input.returnPressed.connect(self._on_replace_clicked)
+        self.replace_input = SearchInput("取代為")
+        # Enter＝取代這一筆（接著到下一筆）；全部取代一定要按按鈕，不會誤按
+        self.replace_input.returnPressed.connect(self.replace_one)
+        self.replace_input.textChanged.connect(self._on_replace_text_changed)
         self.replace_snippet_button = self._snippet_button(self.replace_input, REPLACE_SNIPPETS, "插入代入的寫法")
-        root.addLayout(self._input_row(self.replace_input, self.replace_snippet_button))
+        root.addWidget(self.replace_input)
 
-        replace_row = QHBoxLayout()
-        replace_row.setSpacing(S8)
-        self.replace_button = QPushButton("取代")
-        self.replace_button.clicked.connect(self._on_replace_clicked)
+        # 第幾筆／共幾筆，或為什麼沒有結果；右邊是「搜尋」（只在正則模式）、上一個、下一個
+        self._state_row = QWidget()
+        self._state_row.setMinimumHeight(CTL_SM)
+        row = QHBoxLayout(self._state_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(S8)
+        self._state_icon = QLabel()
+        row.addWidget(self._state_icon)
+        self.match_label = QLabel()
+        self.match_label.setObjectName("fileLabel")
+        self.match_label.setWordWrap(True)
+        row.addWidget(self.match_label, 1)
+        self.search_button = QPushButton("搜尋")
+        self.search_button.setProperty("ctl", "sm")
+        self.search_button.clicked.connect(self._run_search)
+        row.addWidget(self.search_button)
+        self.prev_button = IconButton("chevron-left", "上一個（Shift+Enter）", ctl="sm")
+        self.prev_button.clicked.connect(self.find_previous)
+        self.next_button = IconButton("chevron-right", "下一個（Enter）", ctl="sm")
+        self.next_button.clicked.connect(self.find_next)
+        row.addWidget(self.prev_button)
+        row.addWidget(self.next_button)
+        root.addWidget(self._state_row)
+
+        # 取代文字寫錯了：全部取代不能按
+        self._replace_row = QWidget()
+        row = QHBoxLayout(self._replace_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(S8)
+        self._replace_icon = QLabel()
+        row.addWidget(self._replace_icon)
+        self.replace_label = QLabel()
+        self.replace_label.setWordWrap(True)
+        row.addWidget(self.replace_label, 1)
+        root.addWidget(self._replace_row)
+
+        self.results_list = HitList()
+        self.results_list.moved.connect(self._go_to)
+        self.results_list.opened.connect(lambda: self._on_open_text())
+        self.results_list.act_requested.connect(self.replace_one)
+        outer.addWidget(self.results_list, 1)
+
+        self.foot, foot_layout = make_column_foot()
         self.replace_all_button = QPushButton("全部取代")
+        self.replace_all_button.setObjectName("strong")
+        self.replace_all_button.setProperty("ctl", "sm")
         self.replace_all_button.clicked.connect(self._on_replace_all_clicked)
-        replace_row.addWidget(self.replace_button)
-        replace_row.addWidget(self.replace_all_button)
-        root.addLayout(replace_row)
-
-        root.addWidget(Divider())
-
-        self.results_list = QListWidget()
-        self.results_list.setObjectName("findResults")
-        i18n.skip(self.results_list)   # 搜尋結果是本文內容，不轉換
-        self._delegate = _ResultDelegate(self.results_list)
-        self.results_list.setItemDelegate(self._delegate)
-        self.results_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.results_list.setUniformItemSizes(True)
-        self.results_list.setWordWrap(False)
-        self.results_list.itemClicked.connect(self._on_result_clicked)
-        root.addWidget(self.results_list, 1)
-
-        self.hint_label = QLabel("")
-        self.hint_label.setObjectName("fileLabel")
-        self.hint_label.setWordWrap(True)
-        self.hint_label.hide()
-        root.addWidget(self.hint_label)
-        self.foot, _foot_layout = make_column_foot()
+        foot_layout.addWidget(self.replace_all_button, 1)
         outer.addWidget(self.foot)
 
         self._get_text = lambda: ""
@@ -272,41 +266,36 @@ class FindBar(QWidget):
         self._get_version = lambda: None
         self._on_message = lambda text: None
         self._get_cursor = lambda: None
+        self._on_open_text = lambda: None
         # How long the last search took: after an edit a fast search is simply rerun, a slow regex waits
         # until the next "next / previous".
         self._last_elapsed = 0.0
+        self._on_replace_toggled(False)
 
-    def _snippet_button(self, line_edit: QLineEdit, groups, tooltip: str) -> IconButton:
-        button = snippet_button(self, line_edit, groups, tooltip)
+    def _snippet_button(self, line_edit: SearchInput, groups, tooltip: str) -> IconButton:
+        button = snippet_button(self, line_edit, groups, tooltip, ctl="xs")
         button.setVisible(False)          # only in regex mode
+        line_edit.add_button(button)
         return button
-
-    @staticmethod
-    def _input_row(line_edit: QLineEdit, button) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setSpacing(S8)
-        row.addWidget(line_edit, 1)
-        row.addWidget(button)
-        return row
 
     # ------------------------------------------------------------------
 
     def bind(self, get_text, on_select, on_replace_one, on_replace_all_text, on_matches_changed,
-             get_version=None, on_message=None, get_cursor=None):
+             get_version=None, on_message=None, get_cursor=None, chapter_at=None, on_open_text=None):
         """由 MainWindow 注入：怎麼取得目前文字與它的版本、選取一段範圍、
         取代單筆、用新的整份文字做全部取代、命中清單改變時怎麼畫反白。
-        get_cursor：本文目前的選取（起, 迄），Python 字元位置；下一個／上一個從這裡開始找。"""
+        get_cursor：本文目前的選取（起, 迄），Python 字元位置；下一個／上一個從這裡開始找。
+        chapter_at(位置)：那個字在哪一章；on_open_text：焦點到本文。"""
         self._get_text = get_text
         self._on_select = on_select
         self._on_replace_one = on_replace_one
         self._on_replace_all_text = on_replace_all_text
         self._on_matches_changed = on_matches_changed
-        if get_version is not None:
-            self._get_version = get_version
-        if on_message is not None:
-            self._on_message = on_message
-        if get_cursor is not None:
-            self._get_cursor = get_cursor
+        self._get_version = get_version or self._get_version
+        self._on_message = on_message or self._on_message
+        self._get_cursor = get_cursor or self._get_cursor
+        self.results_list.chapter_at = chapter_at or self.results_list.chapter_at
+        self._on_open_text = on_open_text or self._on_open_text
 
     def focus_target(self) -> QLineEdit:
         """打開清單、按 F6 時焦點放哪裡。"""
@@ -317,48 +306,80 @@ class FindBar(QWidget):
         self.find_input.selectAll()
 
     def focus_replace(self):
-        self.replace_input.setFocus()
-        self.replace_input.selectAll()
+        """Ctrl+H：展開取代。還沒打要找什麼時先到尋找欄。"""
+        self.set_replace_open(True)
+        target = self.replace_input if self.find_input.text() else self.find_input
+        target.setFocus()
+        target.selectAll()
 
     def refresh(self):
-        """Rerun the search (panel opened, theme changed) without moving the caret."""
-        self._run_search(select=False)
+        """Panel opened, theme changed: highlight the matches again (search again only if the text changed),
+        without moving the caret."""
+        if self._waiting():
+            self._show_state()
+        elif self._is_stale():
+            self._run_search(select=False)
+        else:
+            self._show_page(select=False)
 
     def spans(self) -> list[tuple[int, int]]:
         return [(match.start(), match.end()) for match in self._matches]
 
-    # ------------------------------------------------------------------
-    # 搜尋
+    # ------------------------------------------------------------------ 取代那一列（記住展開沒有）
 
-    def _pattern(self):
+    def replace_open(self) -> bool:
+        return self.replace_toggle.isChecked()
+
+    def set_replace_open(self, on: bool):
+        self.replace_toggle.setChecked(on)
+
+    def _on_replace_toggled(self, on: bool):
+        self.replace_input.setVisible(on)
+        self.results_list.set_action("只取代這筆" if on else "")
+        self._show_state()
+
+    def _on_replace_text_changed(self, _text):
+        self._replace_failed = ""
+        self._show_state()
+
+    # ------------------------------------------------------------------ 搜尋
+
+    def _compiled(self) -> tuple:
+        """（編好的搜尋字串, 錯誤）；沒打字是 (None, None)。"""
         text = self.find_input.text()
         if not text:
-            return None
+            return None, None
         if self.regex_button.isChecked():
             # 使用者寫的正則交給 safe_regex：寫法不好時能在期限內停下來，不會卡死介面。
             # MULTILINE: ^ and $ match at every line, like other editors (the text is a novel, one paragraph per line).
             try:
-                return safe_regex.compile(text, re.MULTILINE)
+                return safe_regex.compile(text, re.MULTILINE), None
             except safe_regex.errors as error:
-                self._set_hint(f"正則錯誤：{error}")
-                return None
-        return re.compile(re.escape(text))
+                return None, error
+        return re.compile(re.escape(text)), None
+
+    def _pattern(self):
+        return self._compiled()[0]
+
+    def _waiting(self) -> bool:
+        """正則打好了還沒執行。"""
+        return self.regex_button.isChecked() and bool(self.find_input.text()) and self._source_query != self._query_key()
 
     def _on_regex_toggled(self, checked: bool):
-        for button in (self.find_snippet_button, self.replace_snippet_button, self.search_button):
+        for button in (self.find_snippet_button, self.replace_snippet_button):
             button.setVisible(checked)
-        hint = "正則模式：按 Enter 或「搜尋」才執行"
-        if not safe_regex.HAS_TIMEOUT:
-            # 沒有 regex 套件就沒有逾時保護（打包版有附）：先講清楚，寫法不好的正則可能讓程式停住
-            hint += "。沒有安裝 regex 套件，寫法不好的正則可能讓程式停住很久（pip install regex）"
-        self._set_hint(hint if checked else "")
-        self._run_search()
+        self.find_input.fit()
+        self.replace_input.fit()
+        if checked:
+            self._clear_results()              # 按 Enter 或「搜尋」才執行
+        else:
+            self._run_search()
 
-    def _on_text_changed(self, text):
+    def _on_text_changed(self, _text):
+        self._replace_failed = ""
         if self.regex_button.isChecked():
             # 正則可能很慢，不邊打邊跑；先把舊結果清掉免得誤會。
             self._clear_results()
-            self._set_hint("按 Enter 或「搜尋」執行這個正則")
             return
         self._research_timer.start()
 
@@ -379,26 +400,31 @@ class FindBar(QWidget):
         下一個／上一個從游標的位置接著走。很慢的正則不自動重找，等按下一個／上一個再找。"""
         self._source_version = None
         self._on_matches_changed([], -1)          # the old positions would highlight the wrong text
-        if not (self.isVisible() and self.find_input.text()):
+        if not (self.isVisible() and self.find_input.text()) or self._waiting():
             return
-        if self.regex_button.isChecked() and self._last_elapsed > _AUTO_RESEARCH_LIMIT:
-            self._set_hint("本文改過了；按下一個／上一個會重新搜尋")
+        if self._too_slow():
+            self._show_state()
             return
         self._edit_timer.start()
+
+    def _too_slow(self) -> bool:
+        """這個正則跑得慢：本文改過之後不自動重找。"""
+        return self.regex_button.isChecked() and self._last_elapsed > _AUTO_RESEARCH_LIMIT
 
     def _research_after_edit(self):
         if self.isVisible() and self.find_input.text() and self._source_version != self._get_version():
             self._run_search(select=False)
 
     def _clear_results(self):
+        self._research_timer.stop()            # 剛才排著要重找的不能把還沒執行的正則跑掉
+        self._edit_timer.stop()
         self._matches = []
         self._current = -1
-        self._truncated = False
+        self._truncated = self._timed_out = False
+        self._source_query = None
         self._page_starts, self._page_bases = [0], [0]
         self._page_skips = [None]
-        self._update_label()
-        self.results_list.clear()
-        self._on_matches_changed([], -1)
+        self._show_page(select=False)
 
     def _query_key(self):
         return self.find_input.text(), self.regex_button.isChecked()
@@ -483,16 +509,15 @@ class FindBar(QWidget):
                                                        self._page_skips[-1])
         return True
 
-    def _show_page(self, content: str, select: bool = True):
+    def _show_page(self, select: bool = True):
         """換頁之後：編號、結果清單、本文反白、選取目前這一筆全部重畫。"""
-        self._update_label()
-        self._update_results_list(content)
+        self.results_list.set_matches(self._matches)
+        self._show_state()
         self._on_matches_changed(self.spans(), self._current)
-        if self._current >= 0:
-            if select:
-                self._select_current()
-            else:
-                self.results_list.setCurrentRow(self._current)
+        if select:
+            self._select_current()
+        else:
+            self.results_list.choose(self._current)
 
     def _cursor_start(self):
         cursor = self._get_cursor()
@@ -518,8 +543,6 @@ class FindBar(QWidget):
             self._page_starts, self._page_bases = [0], [0]
             self._page_skips = [None]
         else:
-            if self.regex_button.isChecked() and _RISKY_REGEX.search(self.find_input.text()):
-                self._set_hint("這個正則有巢狀量詞（例如 (a+)+），在長文字上可能要跑很久")
             started = time.monotonic()
             self._load_first_page(pattern, content)
             self._current = 0 if self._matches else -1
@@ -527,51 +550,93 @@ class FindBar(QWidget):
                 # 取代完第 5 筆應該停在下一筆，不是跳回整份文字的第一筆——
                 # 使用者刻意跳過的那幾筆又會被選到，一不注意就取代錯了。
                 self._seek(pattern, content, resume_at, forward=True, skip_empty=skip_empty)
-            elapsed = time.monotonic() - started
-            self._last_elapsed = elapsed
-            if self._timed_out:
-                self._set_hint(f"正則執行太久，已停止搜尋；只列出已找到的 {len(self._matches)} 筆")
-            elif elapsed > 0.5:
-                self._set_hint(f"這次搜尋花了 {elapsed:.1f} 秒")
-            elif not _RISKY_REGEX.search(self.find_input.text()):
-                self._set_hint("")
-        self._show_page(content, select)
+            self._last_elapsed = time.monotonic() - started
+            if self._last_elapsed > _SLOW_SEARCH and not self._timed_out:
+                self._on_message(f"搜尋花了 {self._last_elapsed:.1f} 秒")
+        self._show_page(select)
 
-    def _set_hint(self, text: str):
-        if text:
-            i18n.set_text(self.hint_label, text)
-        self.hint_label.setVisible(bool(text))
+    # ------------------------------------------------------------------ 狀態
 
-    def _update_label(self):
-        base = self._page_bases[-1] if self._page_bases else 0
-        total = base + len(self._matches)
-        shown = base + self._current + 1 if self._current >= 0 else 0
-        self.match_label.setText(f"{shown}/{total}{'+' if self._truncated else ''}")
-
-    def _update_results_list(self, content: str):
-        self.results_list.clear()
+    def _state(self) -> tuple:
+        """（要不要提醒圖示, 文字, 滑鼠提示）。"""
+        pattern, error = self._compiled()
+        if error is not None:
+            return True, "括號沒有成對，或寫法不完整", str(error)
+        if self._waiting():
+            if _RISKY_REGEX.search(self.find_input.text()):
+                return True, "這個寫法在長文字上可能很慢", ""
+            if not safe_regex.HAS_TIMEOUT:
+                # 沒有 regex 套件就沒有逾時保護（打包版有附）：寫法不好的正則可能讓程式停住
+                return True, "沒有安裝 regex 套件，太慢的寫法無法中途停止", "pip install regex"
+            return False, "按 Enter 或「搜尋」執行", ""
+        if self._timed_out:
+            return True, f"搜尋逾時，只列出前 {self._page_bases[-1] + len(self._matches):,} 筆", ""
+        if self._source_version != self._get_version() and self._too_slow():
+            return True, "本文已變更，請重新搜尋", ""
         if not self._matches:
-            return
-        for match in self._matches:
-            start, end = match.start(), match.end()
-            # 預覽跟本文一樣隱藏 [::] 這類行尾標記（只是顯示，不影響搜尋與取代）。
-            before = _MARKER_DISPLAY.sub("", content[max(0, start - _PREVIEW_CONTEXT):start]).replace("\n", " ")
-            matched = _MARKER_DISPLAY.sub("", content[start:end]).replace("\n", " ")
-            after = _MARKER_DISPLAY.sub("", content[end:end + _PREVIEW_CONTEXT * 8]).replace("\n", " ")
-            prefix = "…" if start - _PREVIEW_CONTEXT > 0 else ""
-            item = QListWidgetItem()
-            item.setData(_PREVIEW_ROLE, (prefix + before, matched, after))
-            item.setText(prefix + before + matched + after)   # 給無障礙工具與搜尋用
-            self.results_list.addItem(item)
+            return False, "找不到符合的文字", ""
+        base = self._page_bases[-1]
+        shown = f"{base + self._current + 1:,}" if self._current >= 0 else "–"
+        return False, f"{shown} / {base + len(self._matches):,}{'+' if self._truncated else ''}", ""
+
+    def _replace_problem(self) -> str:
+        """取代文字哪裡寫錯了；沒有是空字串。"""
+        if not (self.replace_open() and self.regex_button.isChecked() and self._matches):
+            return ""
+        replacement = self.replace_input.text()
+        try:
+            self._matches[0].expand(_dollar_groups(replacement))
+            return ""
+        except (IndexError, *safe_regex.errors):
+            pattern = self._matches[0].re
+            for found in _REFERENCE.finditer(replacement):
+                name = next(filter(None, found.groupdict().values()))
+                if int(name) > pattern.groups if name.isdigit() else name not in pattern.groupindex:
+                    return f"取代文字的 {found.group()} 沒有對應的括號"
+            return "取代文字的寫法不完整"
+
+    def _show_state(self):
+        typed, listed = bool(self.find_input.text()), bool(self._matches)
+        warn, text, tip = self._state()
+        self._state_row.setVisible(typed)
+        self._write(self._state_icon, self.match_label, warn, text)
+        self.match_label.setToolTip(escape(tip))
+        self.search_button.setVisible(self.regex_button.isChecked())
+        self.search_button.setEnabled(self._compiled()[1] is None)
+        for button in (self.prev_button, self.next_button):
+            button.setVisible(listed)
+        problem = self._replace_failed or self._replace_problem()
+        self._replace_row.setVisible(bool(problem))
+        self._write(self._replace_icon, self.replace_label, True, problem)
+        self.replace_all_button.setVisible(listed and self.replace_open())       # 底列一直在，三欄才連成一條
+        self.replace_all_button.setEnabled(not problem or bool(self._replace_failed))
+        i18n.set_text(self.replace_all_button, "全部取代" if self.replace_input.text() else "全部刪除")
+
+    @staticmethod
+    def _write(icon: QLabel, label: QLabel, warn: bool, text: str):
+        icon.setVisible(warn)
+        if warn:
+            icon.setPixmap(icons.make_icon("triangle-alert", active_tokens().warn, ICON).pixmap(ICON, ICON))
+        name = "stateWarn" if warn else "fileLabel"
+        if label.objectName() != name:
+            label.setObjectName(name)
+            label.style().unpolish(label)
+            label.style().polish(label)
+        i18n.set_text(label, text)
+
+    def refresh_theme(self):
+        self._show_state()
+
+    # ------------------------------------------------------------------ 上一個、下一個
 
     def _select_current(self):
         if 0 <= self._current < len(self._matches):
             match = self._matches[self._current]
             self._on_select(match.start(), match.end())
-            self.results_list.setCurrentRow(self._current)
+            self.results_list.choose(self._current)
 
     def _move_within_page(self):
-        self._update_label()
+        self._show_state()
         self._on_matches_changed(self.spans(), self._current)
         self._select_current()
 
@@ -626,7 +691,7 @@ class FindBar(QWidget):
         if pattern is None:
             return False
         self._seek(pattern, content, cursor[0], forward)
-        self._show_page(content)
+        self._show_page()
         return True
 
     def find_next(self):
@@ -643,7 +708,7 @@ class FindBar(QWidget):
         if not self._load_next_page(pattern, content) and len(self._page_starts) > 1:
             self._load_first_page(pattern, content)
         self._current = 0 if self._matches else -1
-        self._show_page(content)
+        self._show_page()
 
     def find_previous(self):
         if self._go_from_caret(False) or not self._matches:
@@ -661,30 +726,31 @@ class FindBar(QWidget):
                 if not self._load_next_page(pattern, content):
                     break
         self._current = len(self._matches) - 1 if self._matches else -1
-        self._show_page(content)
+        self._show_page()
 
-    def _on_result_clicked(self, item: QListWidgetItem):
-        self._current = self.results_list.row(item)
-        self._update_label()
-        self._on_matches_changed(self.spans(), self._current)
-        self._select_current()
+    def _go_to(self, row: int):
+        """點了清單、用方向鍵走到第 row 筆。本文剛改過的話位置對不上：重找，停在它後面最近的一筆。"""
+        if self._is_stale():
+            self._run_search(resume_at=self._matches[row].start())
+            return
+        self._current = row
+        self._move_within_page()
 
-    # ------------------------------------------------------------------
-    # 取代
+    # ------------------------------------------------------------------ 取代
 
     def _expand(self, match) -> str | None:
         """算出這一筆要換成什麼。正則模式支援 \\1、\\g<name> 這類群組代入；
-        純文字模式原樣取代，反斜線不特別處理。"""
+        純文字模式原樣取代，反斜線不特別處理。寫法有錯是 None（_replace_problem 會說）。"""
         replacement = self.replace_input.text()
         if not self.regex_button.isChecked():
             return replacement
         try:
             return match.expand(_dollar_groups(replacement))
-        except (IndexError, *safe_regex.errors) as error:
-            self._set_hint(f"取代字串錯誤：{error}")
+        except (IndexError, *safe_regex.errors):
             return None
 
-    def _on_replace_clicked(self):
+    def replace_one(self):
+        """選取列的「只取代這筆」、取代欄的 Enter：換掉目前這一筆，接著到下一筆。"""
         if self._is_stale():
             message = self._stale_message("取代")
             self._run_search()
@@ -720,10 +786,11 @@ class FindBar(QWidget):
             else:
                 new_content, count = pattern.subn(lambda _m: replacement, content)
         except safe_regex.RegexTimeout:
-            self._set_hint("正則執行太久，已停止；本文沒有被修改")
+            self._replace_failed = "取代逾時，本文沒有變更"
+            self._show_state()
             return
-        except (IndexError, *safe_regex.errors) as error:
-            self._set_hint(f"取代字串錯誤：{error}")
+        except (IndexError, *safe_regex.errors):
+            self._show_state()                 # _replace_problem 會說哪裡寫錯
             return
         if not count:
             return

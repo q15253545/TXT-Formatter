@@ -13,16 +13,12 @@ from core.quote_check import PROBLEM_LABELS
 
 from . import checks, i18n
 from .background import menu_open
+from .punct_panel import DEFAULT_OFF
 from .toc_tree import TocTree
 
 CHECK_DELAY_MS = 800           # 本文停止變動多久才重算
 CHECK_SOON_MS = 150            # 目錄剛重建（開檔、工具改完本文）：等畫面先畫出來
 _BUSY_AFTER_MS = 300           # 重算超過這麼久才轉圈：小書改一個字就閃一下很煩
-
-# 標點校對預設不勾的檢查項目（只能列出、數量常很多）
-QUOTE_DEFAULT_OFF = frozenset({"masked"})
-# 沒有記「當時有哪些項目」（quote_kinds_known）的舊設定：這些是那之後才加的
-_QUOTE_KINDS_ADDED_LATER = frozenset({"empty_quote"})
 
 
 class ChecksMixin:
@@ -46,7 +42,7 @@ class ChecksMixin:
         if kind == checks.AD:
             return (*base, frozenset(self._saved_ad_categories()), frozenset(self._saved_note_categories()),
                     self._saved_repeat_shown() and self._saved_repeat_settings())
-        return (*base, frozenset(self._saved_quote_kinds()))
+        return (*base, frozenset(self._saved_quote_kinds()), self.punct_panel.separator)
 
     def check_ready(self, kind: str) -> bool:
         """目錄要跟上本文（大檔在背景辨識），逐行快取要先利用空檔算好（_warm_step）：整本冷著掃，背景也會拖慢畫面。"""
@@ -73,7 +69,7 @@ class ChecksMixin:
         if kind == checks.AD:
             return (self._saved_ad_categories() | self._saved_note_categories()
                     != {key for key in (*AD_ONLY_CATEGORIES, *NOTE_CATEGORIES) if key != "repeat"})
-        return kind == checks.PUNCT and not self._saved_quote_kinds() >= set(PROBLEM_LABELS) - QUOTE_DEFAULT_OFF
+        return kind == checks.PUNCT and not self._saved_quote_kinds() >= set(PROBLEM_LABELS) - DEFAULT_OFF
 
     def check_work(self, kind: str):
         lines, title_rows = list(self.raw_lines), set(self.chapter_raw_map.values())
@@ -82,7 +78,7 @@ class ChecksMixin:
                            self._saved_note_categories(),
                            self._saved_repeat_settings() if self._saved_repeat_shown() else None)
         if kind == checks.PUNCT:
-            return partial(checks.find_punctuation, lines, title_rows, self._saved_quote_kinds())
+            return partial(checks.find_punctuation, lines, title_rows, self._saved_quote_kinds(), self.punct_panel.separator)
         # 只帶一般的值進背景：nodes、group 裡有目錄項目（Qt 物件），不能在別的執行緒用、也不能在那裡釋放
         reports = [{**{key: value for key, value in report.items() if key != "group"},
                     "nodes": [node[:2] for node in report["nodes"]]}
@@ -90,18 +86,6 @@ class ChecksMixin:
         return partial(checks.find_chapter_problems, checks.ChapterInput(
             lines, title_rows, self._handled_title_rows(), reports, self._word_sections(), self._title_check(),
             self._chapters_by_rule(), list(self.user_chapter_rules), self.max_title_length))
-
-    def _saved_quote_kinds(self) -> set:
-        """標點要檢查哪幾種：沒記過時星號遮字關著（只能列出、書裡常有上百處），其餘都開。
-        「分隔線不一致」不是勾選框（由視窗裡的下拉決定），一律開著。
-        記住的時候還沒有的檢查項目（之後才加的）照預設開著，不然舊設定的人永遠看不到新項目。"""
-        saved = self._ui_state.get("quote_kinds")
-        everything = set(PROBLEM_LABELS)
-        if not isinstance(saved, list):
-            return everything - QUOTE_DEFAULT_OFF
-        known = self._ui_state.get("quote_kinds_known")
-        known = set(known) if isinstance(known, list) else everything - _QUOTE_KINDS_ADDED_LATER
-        return (set(saved) | (everything - known - QUOTE_DEFAULT_OFF) | {"separator_style"}) & everything
 
     def _chapters_by_rule(self) -> bool:
         return any(record.get("source") == "rule" for record in self.chapter_records.values())

@@ -1,9 +1,11 @@
 """一張檢查清單（左欄）：標題列與「選項」、目前的篩選、說明行、列表、底列的動作與上一筆／下一筆，還有哪幾筆勾著。
 
-各種檢查共用（非正文 ad_panel.AdPanel…）：每一種只寫自己的分類、每一列寫什麼、怎麼處理。
+各種檢查共用（非正文 ad_panel.AdPanel、標點 punct_panel.PunctPanel…）：每一種只寫自己的分類、每一列寫什麼、怎麼處理。
 檢查結果由主視窗（window_findings.py）從 self.checks 拿來給 show_result；這裡不改本文，要處理哪幾筆用 process_requested 送出去。
 
 本文上的標記（proof_marks.ProofMarks）也問這裡：marks_on(行號)。"""
+
+from bisect import bisect_left, bisect_right
 
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QSpinBox, QVBoxLayout, QWidget
@@ -26,7 +28,7 @@ class Ticks:
     - 同樣的字、還在原本那個位置（本文改過就換算）：照舊；
     - 剛才處理掉又復原回來的：照處理之前；
     - 其他同樣的字：看過的每一筆都勾著才勾；
-    - 沒看過的：照這一種檢查一開始的規則。"""
+    - 沒看過的：照這一種檢查一開始的規則。但是同一行有一筆同組的沒勾（那一行因為別的修正變了）、整組都取消過的，還是不勾。"""
 
     def __init__(self):
         self.on: set = set()
@@ -62,15 +64,36 @@ class Ticks:
             for item in old:
                 seen[item.content] = seen.get(item.content, True) and item in self.on
         on = {match for item, match in pairs.items() if item in self.on}
+        refused = self._refused(old, moves) if places else None
         for place, item in places.items():
             known = self._gone_places.get(place)
             if known is None:
                 known = seen.get(item.content, self._gone.get(item.content))
-            if at_first(item, on) if known is None else known:
+            if at_first(item, on) and not refused(item) if known is None else known:
                 on.add(item)
         self.drop(lost)
         self.on = on
         return pairs
+
+    def _refused(self, old, moves):
+        """回傳「這一筆是不是使用者不要的」：原本那幾行有同組的沒勾，或那一組一筆都沒勾。"""
+        rows, wanted = {}, set()           # 組 → 沒勾的在第幾行（掃描時的）；有勾的組
+        for item in old:
+            if item in self.on:
+                wanted.add(item.group)
+            else:
+                rows.setdefault(item.group, []).append(item.row)
+        for each in rows.values():
+            each.sort()
+
+        def refused(item) -> bool:
+            unticked = rows.get(item.group)
+            if unticked is None:
+                return False
+            first, last = moves.origin(item.row)
+            index = bisect_left(unticked, first)
+            return item.group not in wanted or index < len(unticked) and unticked[index] <= last
+        return refused
 
 
 class ConditionSpin(QSpinBox):
@@ -146,6 +169,7 @@ class FindingPanel(QWidget):
         self._result = None            # 列著的是哪一份結果（可能剛過期）
         self._whole: list = []         # 這份結果還在的每一筆（處理掉的已經拿掉）
         self._cut: dict = {}           # 跨出範圍、切過的 → 原本那一筆
+        self._displaced: list = []     # 沒勾、但是那一行因為別筆的處理變了：重新檢查好之前不列，那時也不能變成勾好
         self._items: list = []         # 列在清單上的
         self._by_row: dict | None = None         # 掃描時的行號 → 那一行的幾筆；用到才建
         self._counts: dict = {}        # 組 → （能勾的, 勾了的）
@@ -243,7 +267,7 @@ class FindingPanel(QWidget):
         i18n.skip(self.position_label)
         for widget in (self.previous_button, self.position_label, self.next_button):
             steps.addWidget(widget)
-        foot.addWidget(self._steps)
+        foot.addWidget(self._steps, 0, Qt.AlignmentFlag.AlignRight)       # 沒有主要按鈕時照樣靠右
         outer.addWidget(self.foot)
         self._rebuild()
 
@@ -258,8 +282,9 @@ class FindingPanel(QWidget):
         return item.auto
 
     def clip(self, items, spans) -> list:
-        """只檢查選取的章：spans 裡的留下（同一個物件），跨出去的切成新的。"""
-        return [item for item in items if any(start <= item.row and item.end < end for start, end in spans)]
+        """只檢查選取的章：spans（排好、不重疊）裡的留下（同一個物件），跨出去的切成新的。"""
+        starts = [start for start, _end in spans]
+        return [item for item in items if (index := bisect_right(starts, item.row) - 1) >= 0 and item.end < spans[index][1]]
 
     def sort_key(self, item):
         """「選項」的排序不是本文順序時，照什麼排（同樣的再照本文順序）。"""
@@ -285,9 +310,17 @@ class FindingPanel(QWidget):
         """（旁註的字, 旁註按鈕的字, 紅章的一個字）。"""
         return item.label, "", ""
 
+    def note_row(self, item) -> int:
+        """旁註寫在哪一行，選到這一筆時本文也跳到這一行（掃描時的行號）。"""
+        return item.row
+
     def mark_style(self, item) -> str:
         """勾選的那一筆在本文上怎麼畫（proof_marks 的樣式）。"""
         return Mark.CUT
+
+    def mark_spans(self, item) -> tuple:
+        """標在那一行的哪幾段（起, 迄）；空的是整行。"""
+        return (item.span,) if item.span else ()
 
     def filters(self) -> list:
         """目前不是預設的篩選：（文字, 怎麼取消）。"""
@@ -320,8 +353,10 @@ class FindingPanel(QWidget):
 
     def show_result(self, result, scope: tuple | None = None):
         """換成這份結果、這個範圍（scope：（行的範圍, 幾章），None＝整本）；勾選、選到的那一筆、捲到的位置都對回去。"""
-        old = self._whole + list(self._cut)
+        old = self._whole + list(self._cut) + self._displaced
         moves = (self._result or result).moves
+        if result is not self._result:
+            self._displaced = []
         self._result, self._scope, self.failed = result, scope, False
         self._whole, self._cut = result.items, {}
         if result.moves.changed():         # 已經過期的（剛改過不再提示的）：處理掉的不能又冒出來
@@ -362,7 +397,7 @@ class FindingPanel(QWidget):
         """關檔、換書：上一本的都不要了。"""
         self.ticks = Ticks()
         self._result, self._scope, self.failed = None, None, False
-        self._whole, self._cut, self._items, self._pairs = [], {}, [], {}
+        self._whole, self._cut, self._items, self._pairs, self._displaced = [], {}, [], {}, []
         self._rebuild()
 
     def show_failed(self):
@@ -377,6 +412,7 @@ class FindingPanel(QWidget):
         done.update(self._cut[item] for item in items if item in self._cut)
         gone = [item for item in self._whole + list(self._cut) if item in done or not self._still_there(item)]
         first = next((index for index, item in enumerate(order) if item in done), 0)
+        self._displaced += [item for item in gone if item not in done and item not in self.ticks.on]
         self.ticks.drop(gone)
         lost = set(gone)
         self._whole = [item for item in self._whole if item not in lost]
@@ -404,7 +440,8 @@ class FindingPanel(QWidget):
         return self._result.moves.now(item.row)
 
     def row_near(self, item) -> int:
-        return self._result.moves.near(item.row)
+        """這一筆現在在本文的哪一行（note_row）；那一行不見了就是前面最近的。"""
+        return self._result.moves.near(self.note_row(item))
 
     # ------------------------------------------------------------------ 分組、筆數
 
@@ -653,8 +690,8 @@ class FindingPanel(QWidget):
             menu.addAction(i18n.T(f"重新列出不再提示的 {skipped:,} {self.UNIT}")).triggered.connect(lambda: self.unskip_requested.emit())
 
     @staticmethod
-    def add_choices(menu: QMenu, choices, current, choose):
-        """只能選一個的一組：選了別的，打勾跟著換（選單不關）。"""
+    def add_choices(menu: QMenu, choices, current, choose) -> list:
+        """只能選一個的一組：選了別的，打勾跟著換（選單不關）。回傳那幾個項目。"""
         actions = {}
 
         def pick(key):
@@ -668,11 +705,12 @@ class FindingPanel(QWidget):
             action.setChecked(key == current())
             action.triggered.connect(lambda _checked=False, key=key: pick(key))
             actions[key] = action
+        return list(actions.values())
 
     @staticmethod
     def add_types(menu: QMenu, choices, checked, changed):
-        """可以勾好幾個的類型，最上面「全部」一次全選或全不選。choices：（代號, 名稱, 說明）；checked()：勾了哪幾個；
-        changed(集合)：使用者改了。"""
+        """可以勾好幾個的類型，最上面「全部」一次全選或全不選。choices：（代號, 名稱, 說明），只給字的是中間的小標題；
+        checked()：勾了哪幾個；changed(集合)：使用者改了。"""
         actions = {}
         everything = menu.addAction(i18n.T("全部"))
         everything.setCheckable(True)
@@ -693,7 +731,11 @@ class FindingPanel(QWidget):
             show()
 
         everything.triggered.connect(lambda: flip())
-        for key, name, hint in choices:
+        for choice in choices:
+            if isinstance(choice, str):
+                menu_heading(menu, i18n.T(choice))
+                continue
+            key, name, hint = choice
             action = menu.addAction(i18n.T(name))
             action.setCheckable(True)
             action.setToolTip(i18n.T(hint))
@@ -750,12 +792,26 @@ class FindingPanel(QWidget):
             return [(" ".join(line.split())[:_LINE_CHARS], "")]
         return self.near(item.text, *item.span, (item.text[slice(*item.span)][:_LINE_CHARS], CUT), (item.fix or "", NEW))
 
-    @staticmethod
-    def near(line: str, start: int, end: int, *changed) -> list:
+    @classmethod
+    def near(cls, line: str, start: int, end: int, *changed) -> list:
         """行裡 start～end 換成 changed 那幾段；改動離行首太遠時前面截掉。"""
+        return cls.near_all(line, [(start, end, changed)])
+
+    @staticmethod
+    def near_all(line: str, places: list) -> list:
+        """行裡好幾處一起寫：places 是 [(起, 迄, 換成哪幾段)]，由左到右。只有第一處前面會截掉。"""
+        start = places[0][0]
         lead = min(start, len(line) - len(line.lstrip()))
         first = start - _BEFORE if start > lead + _NEAR else lead
-        pieces = [(("…" if first > lead else "") + line[first:start], ""), *changed, (line[end:end + _LINE_CHARS], "")]
+        pieces, cursor = [("…", "")] if first > lead else [], first
+        for start, end, changed in places:
+            if start > first + _LINE_CHARS:
+                break
+            pieces += [(line[cursor:start], ""), *changed]
+            cursor = end
+        pieces.append((line[cursor:cursor + _LINE_CHARS], ""))
+        if pieces[0] == ("…", ""):
+            pieces[:2] = [("…" + pieces[1][0], "")]
         return [(text.replace("\n", " ↵ ").replace("\t", " "), kind) for text, kind in pieces if text] or [("", "")]
 
     def row_meta(self, item) -> str:
@@ -784,13 +840,14 @@ class FindingPanel(QWidget):
                 for each in range(item.row, item.end + 1):
                     self._by_row.setdefault(each, []).append(item)
         then = self._result.moves.then(row)
-        return [self._mark(item, then) for item in self._by_row.get(then, ())]
+        return [mark for item in self._by_row.get(then, ()) if (mark := self._mark(item, then)) is not None]
 
-    def _mark(self, item, row: int) -> Mark:
+    def _mark(self, item, row: int) -> Mark | None:
+        """這一筆在第 row 行（掃描時的行號）怎麼標；那一行不用標是 None。"""
         on = item in self.ticks.on or not self.can_tick(item)
-        text, button, stamp = self.note(item) if row == item.row else ("", "", "")
+        text, button, stamp = self.note(item) if row == self.note_row(item) else ("", "", "")
         return Mark(self, item, item.text.split("\n")[row - item.row], self.mark_style(item) if on else Mark.MAYBE,
-                    item.span, on, item is self.list.current(), text, button, stamp)
+                    self.mark_spans(item), on, item is self.list.current(), text, button, stamp)
 
     # ------------------------------------------------------------------ 主題、繁簡
 

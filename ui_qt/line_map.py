@@ -38,6 +38,17 @@ class LineMap:
         old, new, size = self._runs[index]
         return old + row - new if row - new < size else None
 
+    def origin(self, row: int) -> tuple:
+        """現在的第 row 行是原本哪幾行來的：（第一行, 最後一行）。改過的行跟它前後一起改過的算一整塊；
+        憑空多出來的一行，最後一行會比第一行小。"""
+        found = self.then(row)
+        if found is not None:
+            return found, found
+        index = bisect_right(self._new, row) - 1
+        first = self._runs[index][0] + self._runs[index][2] if index >= 0 else 0
+        last = self._runs[index + 1][0] - 1 if index + 1 < len(self._runs) else _ENDLESS
+        return first, last
+
     def near(self, row: int) -> int:
         """跟 now 一樣，不見了就給它前面最近的那一行。"""
         found = self.now(row)

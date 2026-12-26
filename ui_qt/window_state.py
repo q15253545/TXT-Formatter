@@ -12,6 +12,7 @@ from core.persistence import load_window_state
 
 from . import i18n, icons
 from .columns import LIST, NARROW, TOC
+from .options_panel import default_options
 from .theme import THEMES
 from .window_common import DEFAULT_WINDOW_SIZE, EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN
 
@@ -125,6 +126,7 @@ class WindowStateMixin:
             "title_tail_allowed": self.title_tail_allowed,
             "title_tail_custom": self.title_tail_custom,
             "find_regex": self.find_bar.regex_button.isChecked(),
+            "find_replace_open": self.find_bar.replace_open(),
             "finding_lists": {kind: panel.state() for kind, panel in self.finding_panels.items()},
             "show_proof_marks": self.proof_action.isChecked(),
             # 取消預覽只暫停這本書：記住的是原本的開關
@@ -169,7 +171,7 @@ class WindowStateMixin:
         if isinstance(state.get("one_click_format"), dict):
             self.options_panel.restore_options_state(state["one_click_format"])
         else:
-            self.options_panel.set_options(self._default_one_click_options())
+            self.options_panel.set_options(default_options())
         mode = state.get("missing_mode")
         if isinstance(mode, str) and self.chapter_panel.missing_mode_combo.findText(mode) >= 0:
             i18n.set_combo_value(self.chapter_panel.missing_mode_combo, mode)
@@ -187,6 +189,7 @@ class WindowStateMixin:
         self.columns.fit()
         if state.get("find_regex"):
             self.find_bar.regex_button.setChecked(True)
+        self.find_bar.set_replace_open(bool(state.get("find_replace_open")))
         # 清單要等有檔案才能開（沒有檔案時功能列是停用的）。
         panel = state.get("side_panel")
         self._pending_side_panel = _REMEMBERED_PANELS.get(panel) if isinstance(panel, str) else None
@@ -207,6 +210,7 @@ class WindowStateMixin:
         if state.get("filename_script") in SCRIPT_CHOICES:
             self.filename_script, self._filename_script_chosen = state["filename_script"], True
         self._load_ad_settings()
+        self._load_punct_settings()
         lists = state.get("finding_lists")
         for kind, panel in self.finding_panels.items():
             panel.restore(lists.get(kind) if isinstance(lists, dict) else None)
