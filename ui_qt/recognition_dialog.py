@@ -1284,19 +1284,19 @@ class RecognitionDialog(QDialog):
             self.tabs.setCurrentIndex(0 if page.level == 2 else 1)
             page.combo_list.setCurrentRow(next(index for index, entry in enumerate(page.entries()) if entry is rule))
             if problem:
-                dialogs.error(self, "規則寫錯了", f"「{rule['name']}」：{problem}")
+                dialogs.tell(self, "辨識章節", "規則的寫法有誤", problem, file=rule["name"])
                 return False
-            if not dialogs.confirm(self, "正則可能很慢", f"「{rule['name']}」{RISKY_WARNING}。\n\n仍要使用嗎？"):
+            if not dialogs.confirm(self, "辨識章節", "這條規則可能很慢", f"{RISKY_WARNING[2:]}。", file=rule["name"], yes="仍要保存"):
                 return False
         return True
 
     def _commit(self):
         if not self._check_written_rules():
             return
-        rules = save_user_chapter_rules([dict(rule) for rule in self._plain] + self.managed_rules())
-        if rules is None:
-            dialogs.error(self, "無法保存", "章節規則無法寫入設定檔。")
-            return
+        while (rules := save_user_chapter_rules([dict(rule) for rule in self._plain] + self.managed_rules())) is None:
+            if dialogs.ask(self, "辨識章節", "無法保存章節規則", "設定檔可能正被其他程式使用，或是沒有權限。原有的規則沒有更動。",
+                           buttons=[(dialogs.RETRY, "再試一次")]) != dialogs.RETRY:
+                return
         self.result_rules = rules
         self.result_disabled_words = frozenset(self.disabled)
         self.result_special_levels = dict(self.special_levels)

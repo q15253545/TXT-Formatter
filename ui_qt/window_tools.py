@@ -9,12 +9,12 @@ import os
 import shiboken6
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QColor, QTextCursor, QTextFormat
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QTableWidget, QTextEdit
+from PySide6.QtWidgets import QApplication, QDialog, QTableWidget, QTextEdit
 
 from core.chapter_update import (
     LONGER, MISSING, NEW, append_all, apply_update, dominant_script, plan_update, toc_entries,
 )
-from core.encoding import smart_detect_encoding, strip_invisible_chars
+from core.encoding import strip_invisible_chars
 from core.persistence import ui_state_unread
 from core.script_convert import (
     DEFAULT_VOCABULARY, convert_with_word_lists, opencc_available, parse_keep_words, parse_vocabulary,
@@ -23,15 +23,17 @@ from core.structure_builder import build_document_structure
 from core.insert_suggestions import get_insert_suggestions
 
 from . import dialogs, i18n
-from .app_log import action, native_dialog
+from .app_log import action
 from .background import prefer_foreground, user_busy
 from .chapter_update_dialog import APPEND_ALL, OTHER_FILE, ChapterUpdateDialog
 from .insert_title_dialog import InsertTitleDialog
+from .progress import Progress
 from .script_convert_dialog import ScriptConvertDialog
 from .recognition_dialog import RecognitionDialog
 from .window_common import (
-    AUTO_TOC_REFRESH_SECONDS, OPEN_FILE_FILTER, _chapter_line_mapper, packaged_encoding, remember_line_rows, same_row,
+    AUTO_TOC_REFRESH_SECONDS, _chapter_line_mapper, remember_line_rows, same_row,
 )
+from .window_files import UPDATE
 
 
 class ToolWindowsMixin:
@@ -48,7 +50,7 @@ class ToolWindowsMixin:
 
         dialog = InsertTitleDialog(suggestions, default_kind, self)
         try:
-            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            accepted = dialogs.run(dialog) == QDialog.DialogCode.Accepted
             generated = dialog.result_text
         finally:
             dialog.deleteLater()
@@ -291,8 +293,7 @@ class ToolWindowsMixin:
         if not self.editor.toPlainText().strip():
             return
         if not opencc_available():
-            dialogs.info(self, "需要 OpenCC",
-                         "繁簡轉換需要 OpenCC 套件，目前的執行環境沒有安裝。\n\n"
+            dialogs.tell(self, "繁簡轉換", "需要安裝 OpenCC 套件",
                          "安裝指令：pip install opencc-python-reimplemented")
             return
         self._close_tool_dialogs()
@@ -307,7 +308,7 @@ class ToolWindowsMixin:
                                      vocabulary=vocabulary_text if isinstance(vocabulary_text, str)
                                      else DEFAULT_VOCABULARY)
         try:
-            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            accepted = dialogs.run(dialog) == QDialog.DialogCode.Accepted
             # 詞表按取消也記住（改到一半關掉不會不見）
             self._ui_state["script_keep_words"] = dialog.keep_words_text()
             self._ui_state["script_vocabulary"] = dialog.vocabulary_text()
@@ -351,36 +352,25 @@ class ToolWindowsMixin:
 
     def _convert_lines_with_progress(self, lines: list, rows, mode: str, keep_words=(),
                                      vocabulary=()) -> list:
-        """逐塊做繁簡轉換，中間更新狀態文字。
+        """逐塊做繁簡轉換，中間寫轉到第幾行。
 
-        OpenCC 是逐字轉換，2.6 MB 實測要 6 秒、5.8 MB 的檔案十幾秒；
-        一口氣轉完的話視窗整個沒反應，看起來就像當掉（卡死監看也會記一筆）。
-        分塊之間讓 Qt 重畫一次，並在轉換期間停用視窗，避免中途又按了別的功能。
+        OpenCC 是逐字轉換，2.6 MB 實測要 6 秒、5.8 MB 的檔案十幾秒；一口氣轉完的話視窗整個沒反應，看起來就像當掉
+        （卡死監看也會記一筆）。這段期間不能取消、不能關閉程式，其他操作由進行中的視窗擋住。
 
         OpenCC 不會增減換行，所以把一塊接起來轉、再切回去，行數仍然 1:1。
         """
         rows = list(rows)
         total = len(rows)
         chunk_size = 2000
-        self.setEnabled(False)
-        self._long_task_running = True
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
+        with Progress(self, "繁簡轉換", i18n.T(mode), cancellable=False) as progress:
             for index in range(0, total, chunk_size):
                 block = rows[index:index + chunk_size]
                 converted = convert_with_word_lists("\n".join(lines[row] for row in block), mode,
                                                     keep_words, vocabulary)
                 for row, text in zip(block, converted.split("\n")):
                     lines[row] = text
-                if total > chunk_size:
-                    self._show_status(
-                        i18n.T("繁簡轉換中…") + f" {min(index + chunk_size, total)} / {total}",
-                        translated=True)
-                    QApplication.processEvents()
-        finally:
-            QApplication.restoreOverrideCursor()
-            self._long_task_running = False
-            self.setEnabled(True)
+                done = min(index + chunk_size, total)
+                progress.step(done, total, f"已轉換 {done:,}／{total:,} 行，完成後才能關閉程式")
         return lines
 
     # ------------------------------------------------------------------ 接續更新章節
@@ -393,23 +383,22 @@ class ToolWindowsMixin:
             return
         while True:
             if path is None:
-                with native_dialog():
-                    path, _ = QFileDialog.getOpenFileName(
-                        self, i18n.T("接續更新章節"), self._remembered_dir("last_open_dir"),
-                        i18n.T(OPEN_FILE_FILTER))
+                path = self._pick_file(UPDATE)
                 if not path:
                     return
-                self._ui_state["last_open_dir"] = os.path.dirname(path)
             loaded = self._load_update_source(path)
             if loaded is None:
                 return
+            if loaded == dialogs.OTHER_FILE:
+                path = None
+                continue
             new_lines, new_entries, plan, convert_mode = loaded
             convert_label = None
             if convert_mode:
                 convert_label = "加入時轉成繁體" if convert_mode != "繁體轉簡體" else "加入時轉成簡體"
             dialog = ChapterUpdateDialog(os.path.basename(path), plan, new_lines,
                                          [entry["row"] for entry in new_entries], convert_label, self)
-            dialog.exec()
+            dialogs.run(dialog)
             if dialog.choice == OTHER_FILE:
                 path = None
                 continue
@@ -424,16 +413,12 @@ class ToolWindowsMixin:
 
     def _load_update_source(self, path: str):
         """讀新檔、辨識章節（照目前的辨識設定）、跟本文比對：回傳（新檔的行, 目錄項目, 比對結果, 繁簡轉換）；
-        沒有讀成（讀不到、使用者取消）回傳 None。"""
-        try:
-            content, _damaged, _encoding = self._read_document(
-                path, packaged_encoding(path) or smart_detect_encoding(path))
-        except OSError as error:
-            self._report_read_failure(path, error)
-            return None
-        if content is None:
-            return None
-        content, _boms, _zero_width, _breaks = strip_invisible_chars(content)
+        沒有讀成（讀不到、使用者取消）回傳 None，要換一個檔案回傳 dialogs.OTHER_FILE。"""
+        with Progress(self, "接續更新章節", os.path.basename(path)) as progress:
+            read = self._read_or_ask(path, None, UPDATE, progress)
+        if read is None or read == dialogs.OTHER_FILE:
+            return read
+        content, _boms, _zero_width, _breaks = strip_invisible_chars(read[0])
         new_lines = content.split("\n")
         self._sync_raw_lines()
         self._ensure_toc_current()

@@ -20,6 +20,7 @@ from .index_tabs import TOC as TOC_TAB, IndexTabs
 from .metadata_bar import MetadataBar
 from .notices import BodyNotices
 from .options_panel import OptionsPanel
+from .pages import StatePage
 from .punct_panel import PunctPanel
 from .theme import BAR, BODY_TOP, CTL, LINE, NARROW_BELOW, S8, S12, THEMES, WINDOW_MIN
 from .toc_tree import TocTree
@@ -85,13 +86,13 @@ class WindowLayoutMixin:
 
         # 已經開著檔案時拖檔案進來：蓋一層放置區，放在哪一區就做哪一件
         self.drop_overlay = DropOverlay([
-            ("open", "開啟新檔", "換成這個檔案"),
-            ("update", "接續更新章節", "跟本文比對，只加入本文沒有的章節"),
+            ("open", "開啟檔案", "換掉目前的檔案；多個檔案會合併成一份"),
+            ("update", "接續更新章節", "只加入本文沒有的章節"),
         ], central)
         self.drop_overlay.dropped.connect(self._on_overlay_dropped)
         # 還沒開檔時只有一區：拖進來一樣看得到放置區，知道放下去會做什麼
         self.empty_drop_overlay = DropOverlay([
-            ("open", "開啟檔案", "放一個檔直接開啟；一次放好幾個檔會合併成一份（每章一個檔時）"),
+            ("open", "開啟檔案", "多個檔案會合併成一份"),
         ], central)
         self.empty_drop_overlay.dropped.connect(self._on_overlay_dropped)
         self.editor.file_drag_entered.connect(self._show_drop_overlay)
@@ -401,7 +402,7 @@ class WindowLayoutMixin:
         body.addWidget(self.tree, 1)
         layout.addLayout(body, 1)
 
-        foot, foot_layout = make_column_foot()
+        self.toc_foot, foot_layout = make_column_foot()
         self.toc_count_label = ElidedLabel("")
         self.toc_count_label.setObjectName("footerLabel")
         i18n.skip(self.toc_count_label)
@@ -413,7 +414,7 @@ class WindowLayoutMixin:
         self.toc_bottom_button.clicked.connect(lambda: self._jump_to_document_end(True))
         foot_layout.addWidget(self.toc_top_button)
         foot_layout.addWidget(self.toc_bottom_button)
-        layout.addWidget(foot)
+        layout.addWidget(self.toc_foot)
         return column
 
     @staticmethod
@@ -435,10 +436,10 @@ class WindowLayoutMixin:
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        header = QWidget()
-        header.setObjectName("columnHeader")
-        header.setFixedHeight(BAR)
-        self._body_header_layout = QHBoxLayout(header)
+        self._body_header = QWidget()
+        self._body_header.setObjectName("columnHeader")
+        self._body_header.setFixedHeight(BAR)
+        self._body_header_layout = QHBoxLayout(self._body_header)
         self._body_header_layout.setSpacing(S12)
         self.place_bar = PlaceBar()
         self.place_bar.locate_requested.connect(self._reveal_current_chapter)
@@ -461,7 +462,7 @@ class WindowLayoutMixin:
         self.markers_action.setCheckable(True)
         self.markers_action.toggled.connect(self._on_markers_toggled)
         self._body_header_layout.addWidget(self.view_button)
-        layout.addWidget(header)
+        layout.addWidget(self._body_header)
 
         self.body_notices = BodyNotices()
         layout.addWidget(self.body_notices)
@@ -470,7 +471,6 @@ class WindowLayoutMixin:
         self.editor.set_first_line_gap(BODY_TOP)
         self.editor.setObjectName("bodyText")
         self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-        self.editor.setPlaceholderText("開啟或把 TXT 檔案拖曳到這裡，也可以直接貼上文字（Ctrl+O）")
         self.editor.setAccessibleName("本文")
         self.editor.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.editor.customContextMenuRequested.connect(self._show_editor_context_menu)
@@ -484,9 +484,34 @@ class WindowLayoutMixin:
         self.editor.textChanged.connect(self._on_editor_text_changed)
         self.editor.verticalScrollBar().valueChanged.connect(self._on_body_scrolled)
         layout.addWidget(self.editor, 1)
-        layout.addWidget(self._build_body_foot())
+        self._body_foot = self._build_body_foot()
+        layout.addWidget(self._body_foot)
         self._fit_body(column.width())
+        self._build_state_page(column)
         return column
+
+    def _build_state_page(self, column: Column):
+        """還沒有本文時蓋在本文欄上的那一頁（pages.StatePage）；本文區在它底下，焦點也在那裡，可以直接貼上、打字。"""
+        self.state_page = StatePage(column)
+        self.state_page.open_requested.connect(self.open_file)
+        self.state_page.reload_requested.connect(self._on_page_reload)
+        self.state_page.lossy_requested.connect(self._on_page_lossy)
+        self.state_page.cancelled.connect(self._on_page_cancelled)
+        self.state_page.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)       # 按右鍵照樣可以貼上
+        self.state_page.customContextMenuRequested.connect(
+            lambda _pos: self._show_editor_context_menu(self.editor.viewport().rect().center()))
+        self.editor.composing.connect(self._fit_state_page)
+        self.editor.blank_confirmed.connect(self.open_file)
+
+    def _fit_state_page(self, composing: bool = False):
+        """整頁的狀態要不要出現：沒有本文才出現；正在用輸入法組字時先讓開，看得到打了什麼。"""
+        blank = self._on_page() and not composing
+        self.editor.set_blank(blank)
+        if self.state_page.isHidden() == blank:
+            self.state_page.setVisible(blank)
+            self.state_page.raise_()
+        for widget in (self._body_header, self._body_foot, self.toc_foot):
+            widget.setVisible(not blank)
 
     def _build_body_foot(self) -> QWidget:
         """本文的底列：行欄位、選取字數、狀態文字（中間，放不下就截）、讀取編碼、縮放。"""
@@ -540,6 +565,7 @@ class WindowLayoutMixin:
                        *self.index_tabs.buttons.values()):
             widget.setEnabled(enabled)
         self.metadata_bar.set_document(enabled)
+        self._fit_state_page()
         if not enabled:
             if self._panel_key not in (None, "find"):
                 self._pending_side_panel = self._panel_key       # 下一次開檔照樣打開
@@ -673,10 +699,13 @@ class WindowLayoutMixin:
     # ---- Esc
 
     def _on_escape(self):
-        """Esc 一次收一樣，由近到遠：取消剪下 → 收起尋找取代 → 清掉本文上的跳轉底色（從視窗點一列跳過來的）
-        → 從本文回到檢查清單 → 清單的多選 → 目前這一筆 → 收起開著的清單（窄視窗是切到目錄，清單不關）。"""
+        """Esc 一次收一樣，由近到遠：整頁的「正在開啟」「編碼不符」 → 取消剪下 → 收起尋找取代 →
+        清掉本文上的跳轉底色（從視窗點一列跳過來的） → 從本文回到檢查清單 → 清單的多選 → 目前這一筆 →
+        收起開著的清單（窄視窗是切到目錄，清單不關）。"""
         listing = self.finding_panels.get(self._panel_visible())
-        if self._cut_state is not None:
+        if self.state_page.on_escape():
+            pass
+        elif self._cut_state is not None:
             self.cancel_cut()
         elif self._panel_visible() == "find":
             self.close_find_bar()

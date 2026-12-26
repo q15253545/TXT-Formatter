@@ -1,5 +1,5 @@
-"""PySide6 主視窗：開檔／存檔、目錄樹、排版、搜尋取代、復原重做。畫面的組成與寬窄切換在 window_layout，
-工具視窗、右鍵操作、介面狀態在 window_tools／window_toc_edit／window_state（都是 mixin）。
+"""PySide6 主視窗：目錄樹、排版、搜尋取代、復原重做。開檔、匯出、換檔前的詢問在 window_files，畫面的組成與寬窄切換在
+window_layout，工具視窗、右鍵操作、介面狀態在 window_tools／window_toc_edit／window_state（都是 mixin）。
 
 章節辨識與排版邏輯完全交給 core.structure_builder，這裡只負責畫面與把使用者
 的操作轉成呼叫 core 純函式的參數。
@@ -20,39 +20,19 @@ import sys
 import time
 from collections import Counter
 
-from PySide6.QtCore import QBuffer, QIODevice, QItemSelectionModel, QPoint, QProcess, QRect, QTimer, Qt, QUrl
-from PySide6.QtGui import (
-    QColor, QDesktopServices, QFont, QImage, QPainter, QTextCharFormat, QTextCursor, QTextFormat,
-)
-from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QMainWindow, QMessageBox, QProgressDialog, QTextEdit, QTreeWidget,
-    QTreeWidgetItem,
-)
+from PySide6.QtCore import QItemSelectionModel, QPoint, QProcess, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QTextCharFormat, QTextCursor, QTextFormat
+from PySide6.QtWidgets import QApplication, QMainWindow, QTextEdit, QTreeWidget, QTreeWidgetItem
 
-from core.chapter_parse import (
-    DEFAULT_TITLE_TAIL_ALLOWED, MAX_TITLE_LENGTH, build_title_check, compact_number_ranges,
-    extract_author_from_intro,
-)
-from core.ad_scan import AD_CATEGORY_LABELS, FIX_CATEGORIES, scan_ad_candidates
+from core.chapter_parse import DEFAULT_TITLE_TAIL_ALLOWED, MAX_TITLE_LENGTH, build_title_check
 from core.user_rules import pop_timed_out_rules
 from core.collection import (
     chapter_gap_report, group_formal_chapters, missed_middle_chapters, missed_tail_chapters, missed_volumes,
     scan_chapter_candidates,
 )
-from core.docx_reader import DocxError, is_docx, read_docx_text
-from core.pdf_reader import PdfError, PdfPasswordError, is_pdf, read_pdf_text
-from core.epub_reader import EpubError, is_epub, read_epub
-from core.epub_writer import EpubSection, build_epub
-from core.file_merge import merge_texts, natural_key
-from core.file_split import section_filenames, split_sections
-from core.chapter_update import dominant_script
-from core.encoding import detect_line_ending, looks_misdecoded, smart_detect_encoding, strip_invisible_chars
+from core.export_records import ExportRecords
 from core.reflow import looks_hard_wrapped
-from core.file_io import describe_file_error, read_text, read_text_cut_tail, read_text_lossy, write_text_atomic
-from core.filename_meta import (
-    DEFAULT_COMPLETED_TEMPLATE, DEFAULT_ONGOING_TEMPLATE, build_smart_filename, extract_filename_metadata,
-    filename_fields, filename_number, filename_template_for, missing_text, same_book_files,
-)
+from core.filename_meta import DEFAULT_COMPLETED_TEMPLATE, DEFAULT_ONGOING_TEMPLATE
 from core.format_options import FormatOptions
 from core.script_convert import SCRIPT_SIMP, SCRIPT_TRAD, convert_script
 from core.scan_cache import WARM_PHASES, clear_line_caches, freeze_line_caches
@@ -62,17 +42,12 @@ from core.persistence import (
     save_ui_state, save_user_chapter_rules, save_window_state, settings_problem,
 )
 from core.title_blocks import TEMPLATE_LABELS, TEMPLATES, block_rule, template
-from core.title_markers import strip_export_markers, strip_persistent_title_marker
 
-from . import app_log, dialogs, i18n, icons, toc_ops
-from .app_log import action, log, native_dialog, timed
+from . import app_log, checks, dialogs, i18n, icons, toc_ops
+from .app_log import action, timed
 from .background import BackgroundJobs, menu_open
 from .help_dialog import HelpDialog
-from .merge_files_dialog import MergeFilesDialog
-from .filename_dialog import FilenameDialog
-from . import old_files_dialog
-from .old_files_dialog import OldFilesDialog
-from .notices import DONE, fill
+from .notices import DONE, HINT, fill
 from .options_panel import describe_options
 from .text_positions import PositionMap
 from .theme import (
@@ -80,19 +55,18 @@ from .theme import (
     font_css, set_active_tokens, theme_tokens,
 )
 from .toc_tree import TocTree
-from .widgets import AppWidgetPolisher, dropped_paths, refresh_theme
+from .widgets import AppWidgetPolisher, refresh_theme
 from .window_common import (
     AUTO_TOC_REFRESH_SECONDS, DEFAULT_STRUCTURE_MODE, EDITOR_BASE_FONT_PX, EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN,
-    ENCODING_CODECS, EPUB_ENCODING, MARKER_GUIDE, MAX_HIGHLIGHT_SPANS, MAX_HISTORY_CHARS,
-    MAX_HISTORY_STEPS, MERGE_WARN_BYTES, MIN_HISTORY_STEPS, NOT_OPENABLE_MESSAGE, OPEN_FILE_FILTER, PDF_ENCODING,
-    PENDING_LINE_MAP_LIMIT, TYPING_CHECKPOINT_DELAY_MS, WARM_CHUNK_LINES, WARM_NOW_LINES, WARM_START_DELAY_MS,
-    WORD_ENCODING, _MARKER_REGEX,
+    MARKER_GUIDE, MAX_HIGHLIGHT_SPANS, MAX_HISTORY_CHARS, MAX_HISTORY_STEPS, MIN_HISTORY_STEPS, PENDING_LINE_MAP_LIMIT,
+    TYPING_CHECKPOINT_DELAY_MS, WARM_CHUNK_LINES, WARM_NOW_LINES, WARM_START_DELAY_MS, _MARKER_REGEX,
     _ToolDialogWatcher, _chapter_line_mapper, _diff_line_mapper, _format_line_mapper, _line_opcodes, _tree_depth,
-    openable, packaged_encoding, same_row, short_toc_label,
+    encoding_label, same_row, short_toc_label,
 )
 from .window_checks import CHECK_DELAY_MS, ChecksMixin
+from .window_files import QUIT, RESTORE, FilesMixin
 from .window_findings import FindingsMixin
-from .window_layout import NO_FILE_TOC, WindowLayoutMixin
+from .window_layout import WindowLayoutMixin
 from .window_place import PlaceMixin
 from .window_state import WindowStateMixin
 from .window_tools import ToolWindowsMixin
@@ -101,20 +75,14 @@ from .window_toc_edit import TocEditMixin
 
 # 本文上方跟檔案有關的提醒（notices 的代號；FILE_NOTICE 也是設定檔裡「不再提示」記錄的一部分，不能改）
 FILE_NOTICE, WRAP_NOTICE = "file", "wrap"
-
-
-def _file_size(path: str) -> int:
-    """檔案大小；檔案不見了、讀不到算 0（真的去讀的時候再說明原因）。"""
-    try:
-        return os.path.getsize(path)
-    except OSError:
-        return 0
+_GAPS_SPELLED = 5           # 一鍵排版的提示：缺口在這之內就寫出是哪幾章，再多只寫幾章
 
 
 _OWN_NUMBERS = re.compile(r"（([^（）]+)）$")      # group_formal_chapters 替自己一組編號的節、特殊標題加的名稱
 
 
-class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
+class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, FilesMixin, WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin,
+                 TocEditMixin, QMainWindow):
     @property
     def tokens(self):
         """目前主題的配色。"""
@@ -259,18 +227,17 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._plain_version = None          # 哪一版本文剛整份放進來、還沒套過任何標題格式
         self._done_step = None              # 本文上方「復原」對應的那一步
         self._undo_reset = None             # 剛還原排版設定：怎麼換回來
-        self._ad_scan_cache: list = []
-        self._ad_scan_version = -1
-        # 正文改過、還沒匯出：換檔案或關視窗前要先問過使用者。
-        # 旗標只代表「可能改過」，真正要問之前會再跟已存檔的內容比對一次，
-        # 使用者把所有修改都復原掉時就不該再問。
-        self._dirty = False
-        self._exported_version = None       # 最近一次匯出時的本文版本（任何一種匯出）
-        self._saved_text_hash = None
+        # 這份本文在磁碟上有哪幾份：沒有跟現在一樣的完整一份，換檔案、關視窗前要先問（window_files）
+        self.export_records = ExportRecords()
+        self.progress = None               # 正在讀檔、轉換（progress.Progress）：這段期間不能關閉、不收拖進來的檔案
+        self._restarting = False           # 還原預設：正在重新開啟程式
+        self._settings_reset = False       # 還原預設後沒能自己重開
+        self._mismatched = ("", "")        # 整頁的「編碼不符」是哪一個檔、用哪一種編碼讀的
         # 有一份文件在整理：開了檔、合併了檔，或在空白的本文區打字、貼上（未命名的新文件）
         self._document_open = False
 
         app_log.set_error_callback(self._show_unhandled_error)
+        QApplication.instance().commitDataRequest.connect(self._on_session_ending)
 
         self._widget_polisher = AppWidgetPolisher(self)
         QApplication.instance().installEventFilter(self._widget_polisher)
@@ -290,6 +257,8 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         QTimer.singleShot(300, self, lambda: convert_script("檔名", self.filename_script))
         if self._settings_notice:
             self._show_status(self._settings_notice)
+            self.state_page.show_notice(self._settings_notice)
+        self.editor.setFocus()                  # 一打開就可以貼上、打字
 
     # ------------------------------------------------------------------
     # 主題
@@ -329,354 +298,42 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
             self.find_bar.refresh()
 
     # ------------------------------------------------------------------
-    # 關閉視窗、換檔前確認未匯出的修改
+    # 關閉
     # ------------------------------------------------------------------
 
-
-    @property
-    def _document_dirty(self) -> bool:
-        return self._dirty
-
-    @_document_dirty.setter
-    def _document_dirty(self, dirty: bool):
-        """改過、還沒存成完整的 TXT：關閉、換檔前要先問。匯出檔名旁的「未匯出」跟著這個旗標，
-        但任何一種匯出（EPUB、每章一個檔、移除過標記的）之後就先收起來，再改過才出現。"""
-        self._dirty = dirty
-        self.export_name.set_dirty(dirty and self._text_version != self._exported_version)
-
-    def _mark_exported(self):
-        """匯出成功：這一版的本文已經有一份檔案了。"""
-        self._exported_version = self._text_version
-        self._document_dirty = self._dirty
-
-    def _settle_dirty(self, text: str):
-        """打字停下來、復原或重做之後：內容跟存過的一樣就不算改過。"""
-        if self._dirty and self._saved_text_hash is not None and hash(text) == self._saved_text_hash:
-            self._document_dirty = False
-
-    def _confirm_discard_changes(self) -> bool:
-        """換掉目前這份正文之前先問過：可以先匯出、直接捨棄或取消。
-
-        回傳 True 代表可以繼續（已匯出或使用者選擇捨棄）。只看正文有沒有
-        改過；標題粗體這種純顯示的格式不算。"""
-        if not self._document_dirty:
-            return True
-        if self._saved_text_hash is not None and hash(self.editor.toPlainText()) == self._saved_text_hash:
-            self._document_dirty = False     # 改過又全部復原，等於沒改
-            return True
-        box = QMessageBox(QMessageBox.Icon.Warning, i18n.T("尚未匯出"),
-                          i18n.T("目前的修改還沒有匯出，繼續下去會遺失。要先匯出嗎？"), parent=self)
-        save_button = box.addButton(i18n.T(f"匯出 {self.export_format}"), QMessageBox.ButtonRole.AcceptRole)
-        discard_button = box.addButton(i18n.T("不匯出，直接繼續"), QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton(i18n.T("取消"), QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(save_button)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked is save_button:
-            partial = self.export_format == "EPUB" or self.export_split
-            if not self.save_file_as():
-                return False                # 沒匯出（取消或失敗）：留在原地
-            if not self._document_dirty:
-                return True
-            return self._confirm_stripped_export(partial)
-        return clicked is discard_button
-
-    def _confirm_stripped_export(self, partial: bool = False) -> bool:
-        """匯出時移除了章節標記：寫出去的檔案重新開啟時沒有手動調整過的目錄，
-        工作狀態其實沒有保存下來。不能直接放行（會把這些調整一起丟掉），
-        讓使用者決定要不要另存一份保留標記的檔案。"""
-        # partial：剛才匯出的是 EPUB 或每章一個檔，沒有一份完整的 TXT；另存時固定存成一個 TXT
-        # （照匯出設定再匯出一次的話還是 EPUB，這個詢問永遠過不去）
-        if partial:
-            box = QMessageBox(QMessageBox.Icon.Warning, i18n.T("尚未存成 TXT"),
-                              i18n.T("剛才匯出的不是完整的 TXT，之後要繼續整理需要另存一份。\n\n"
-                                     "要另存一份 TXT（保留章節標記）嗎？"), parent=self)
-        else:
-            box = QMessageBox(QMessageBox.Icon.Warning, i18n.T("章節標記沒有保存"),
-                              i18n.T("剛才匯出的檔案已移除章節標記，重新開啟時不會保留手動調整過的目錄。\n\n"
-                                     "要另外存一份保留標記的檔案嗎？"), parent=self)
-        keep_button = box.addButton(i18n.T("另存 TXT" if partial else "另存保留標記的檔案"),
-                                    QMessageBox.ButtonRole.AcceptRole)
-        discard_button = box.addButton(i18n.T("不保存，直接繼續"), QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton(i18n.T("取消"), QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(keep_button)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked is keep_button:
-            return bool(self.save_file_as(strip_markers=False, whole_txt=True)) and not self._document_dirty
-        return clicked is discard_button
-
     def closeEvent(self, event):
-        # 繁簡轉換為了更新進度會讓 Qt 處理事件，這時按右上角關閉會在轉換到
-        # 一半跳出「尚未匯出」詢問；轉換期間直接擋掉，完成後再關。
-        if getattr(self, "_long_task_running", False):
+        # 讀檔、繁簡轉換為了更新進度會讓 Qt 處理事件，這時關閉會在做到一半時把視窗拆掉：能取消的先停下來再關
+        if self.progress is not None:
             event.ignore()
-            self._show_status("轉換進行中，完成後再關閉")
+            if self.progress.cancellable:
+                self.progress.cancel()
+                QTimer.singleShot(50, self, self.close)
+            else:
+                self._show_status("轉換進行中，完成後再關閉")
             return
-        if getattr(self, "_restarting", False):
+        if self._restarting:
             self._background.stop()
             event.accept()
             return
-        if not self._confirm_discard_changes():
+        if not self._confirm_discard_changes(QUIT):
             event.ignore()
             return
-        if getattr(self, "_settings_reset", False):     # 還原預設後沒能自己重開：不寫回舊設定
+        if self._settings_reset:        # 不寫回舊設定
             self._background.stop()
             event.accept()
             return
         self._close_tool_dialogs()      # 工具視窗的勾選在它關閉時才記下來
-        geometry = self.normalGeometry() if self.isMaximized() else self.geometry()
-        save_window_state(geometry.x(), geometry.y(), geometry.width(), geometry.height(),
-                          self.isMaximized())
-        save_ui_state(self._collect_ui_state())
+        self._save_settings()
         self._warm_timer.stop()
         self.checks.clear()
         self._background.stop()        # 正在算的停掉、等它離開：還在跑就把視窗拆掉會崩潰
         event.accept()
 
-    # ------------------------------------------------------------------
-    # 開檔
-    # ------------------------------------------------------------------
-
-
-    @action
-    def open_file(self):
-        if not self._confirm_discard_changes():
-            return
-        with native_dialog():
-            path, _ = QFileDialog.getOpenFileName(
-                self, i18n.T("開啟 TXT 檔案"), self._remembered_dir("last_open_dir"), i18n.T(OPEN_FILE_FILTER))
-        if not path:
-            return
-        self._ui_state["last_open_dir"] = os.path.dirname(path)
-        self.load_file_path(path)
-
-    def _remembered_dir(self, key: str) -> str:
-        """上次開檔／匯出的資料夾；已經不在了（隨身碟拔掉、改名）就不用。"""
-        folder = self._ui_state.get(key)
-        return folder if isinstance(folder, str) and folder and os.path.isdir(folder) else ""
-
-    @action
-    def _open_dropped_file(self, paths: list):
-        """拖曳到本文（還沒開檔、放置區沒有出現時）：跟拖到視窗其他地方一樣。一次好幾個檔就是合併。"""
-        usable = [path for path in paths if openable(path)]
-        if not usable:
-            dialogs.error(self, "無法載入", NOT_OPENABLE_MESSAGE)
-            return
-        if len(usable) > 1:
-            self.merge_files(usable)
-            return
-        if self._confirm_discard_changes():
-            self.load_file_path(usable[0])
-
-    def _has_document(self) -> bool:
-        return not self.editor.document().isEmpty()
-
-    def _show_drop_overlay(self):
-        """拖檔案進來：放置區蓋上來，接下來的拖曳都由它處理（沒開檔時只有「開啟檔案」一區）。"""
-        (self.drop_overlay if self._has_document() else self.empty_drop_overlay).cover()
-
-    @action
-    def _on_overlay_dropped(self, zone: str, paths: list):
-        usable = [path for path in paths if openable(path)]
-        if not usable:
-            dialogs.error(self, "無法載入", NOT_OPENABLE_MESSAGE)
-        elif zone == "update":
-            if len(usable) > 1:
-                dialogs.info(self, "一次一個檔案", "接續更新章節一次比對一個檔案；好幾個章節檔請先合併成一份再比對。")
-                return
-            self.import_chapter_update(usable[0])
-        elif len(usable) > 1:
-            self.merge_files(usable)
-        elif self._confirm_discard_changes():
-            self.load_file_path(usable[0])
-
-    @action
-    def merge_files(self, paths: list | None = None):
-        """合併多個檔案（每章一個檔）成一份新的本文：照檔名裡的數字排序，可以在視窗裡調整（core/file_merge.py）。"""
-        if paths is None:
-            with native_dialog():
-                paths, _ = QFileDialog.getOpenFileNames(
-                    self, i18n.T("合併多個檔案"), self._remembered_dir("last_open_dir"), i18n.T(OPEN_FILE_FILTER))
-            if not paths:
-                return
-            self._ui_state["last_open_dir"] = os.path.dirname(paths[0])
-        paths = sorted((path for path in paths if openable(path)), key=natural_key)
-        if len(paths) < 2:
-            if paths and self._confirm_discard_changes():
-                self.load_file_path(paths[0])
-            return
-        # 合計很大時先問：合成一份之後排版、檢查都跟著變慢（24 MB 的書一鍵排版約 4 秒）
-        total = sum(_file_size(path) for path in paths)
-        if total > MERGE_WARN_BYTES and not dialogs.confirm(
-                self, "檔案很大",
-                f"這 {len(paths)} 個檔合計 {total / 1e6:.0f} MB。合併成一份之後，排版、檢查都會很慢，"
-                "記憶體也會用很多。確定要合併嗎？"):
-            return
-        parts, skipped = self._read_merge_parts(paths)
-        if parts is None:
-            self._show_status("已取消合併")
-            return
-        if len(parts) < 2:
-            names = "\n".join(f"{name}（{reason}）" for name, reason in skipped[:10])
-            dialogs.error(self, "無法合併", f"只讀到 {len(parts)} 個檔，沒辦法合併：\n\n{names}")
-            return
-        dialog = MergeFilesDialog(parts, bool(self._ui_state.get("merge_title_from_name", True)), self, skipped)
-        if dialog.exec() != QDialog.DialogCode.Accepted or not self._confirm_discard_changes():
-            return
-        self._ui_state["merge_title_from_name"] = dialog.result_title_from_name
-        text = merge_texts(dialog.result_parts, dialog.result_title_from_name)
-        folder = os.path.basename(os.path.dirname(os.path.abspath(dialog.result_parts[0][0])))
-        title = extract_filename_metadata(folder)[0] if folder else ""
-        self.load_file_path("", merged=(text, i18n.T(f"合併 {len(parts)} 個檔案"), title))
-
-    def _read_merge_parts(self, paths):
-        """一個一個讀要合併的檔，有進度條、可以取消（取消時回傳 (None, 略過的)）。讀不到的檔略過、記下原因，
-        不整批放棄；編碼不符的詢問可以「後面的檔案也這樣處理」。回傳（[(路徑, 文字)], [(檔名, 原因)]）。"""
-        parts, skipped = [], []
-        remember: dict = {}
-        progress = QProgressDialog(i18n.T("讀取檔案…"), i18n.T("取消"), 0, len(paths), self)
-        progress.setWindowTitle(i18n.T("合併多個檔案"))
-        progress.setWindowModality(Qt.WindowModality.WindowModal)
-        progress.setMinimumDuration(400)          # 很快讀完的（幾十個小檔）不閃一下進度條
-        progress.setAutoClose(False)
-        try:
-            for index, path in enumerate(paths):
-                name = os.path.basename(path)
-                progress.setLabelText(i18n.T(f"讀取第 {index + 1}／{len(paths)} 個檔：") + name)
-                progress.setValue(index)
-                if progress.wasCanceled():
-                    return None, skipped
-                remember.pop("error", None)
-                try:
-                    encoding = packaged_encoding(path) or smart_detect_encoding(path)
-                    content, _damaged, _encoding = self._read_document(path, encoding, remember)
-                except OSError as error:
-                    log.warning("開啟 %s 失敗：%r", path, error)
-                    skipped.append((name, i18n.T("讀取失敗") + "：" + i18n.T(describe_file_error(error))))
-                    continue
-                if content is None:
-                    # 原因只留第一句（完整的說明是給單獨開檔時的訊息框用的）
-                    reason = (i18n.T("讀取失敗") + "：" + remember["error"].splitlines()[0]
-                              if "error" in remember else i18n.T("編碼不符，已略過"))
-                    skipped.append((name, reason))
-                    continue
-                content, _boms, _zero_width, _breaks = strip_invisible_chars(content)
-                parts.append((path, content))
-            progress.setValue(len(paths))
-        finally:
-            progress.close()
-            progress.deleteLater()
-        return parts, skipped
-
-    def dragEnterEvent(self, event):
-        if dropped_paths(event):
-            event.acceptProposedAction()
-            self._show_drop_overlay()
-
-    def dropEvent(self, event):
-        paths = dropped_paths(event)
-        if paths:
-            event.acceptProposedAction()
-            self._open_dropped_file(paths)
-
-    @action
-    def load_file_path(self, path: str, encoding: str | None = None, merged: tuple | None = None):
-        """merged＝（合併好的文字, 顯示的名稱, 書名）：合併多個檔案（merge_files），path 傳空字串。"""
-        packaged = bool(packaged_encoding(path))       # 沒有文字編碼可選（讀出來就是 Unicode）
-        if merged is not None:
-            # 每個檔讀的時候已經各自解碼、移除過 BOM 與零寬字元
-            content, damaged, encoding = merged[0], 0, "utf-8"
-            removed_boms = removed_zero_width = line_breaks = 0
-        else:
-            encoding = packaged_encoding(path) or encoding or smart_detect_encoding(path)
-            self._cut_tail_read = False
-            try:
-                content, damaged, encoding = self._read_document(path, encoding)
-            except OSError as error:
-                self._report_read_failure(path, error)
-                return
-            if content is None:
-                return
-            content, removed_boms, removed_zero_width, line_breaks = strip_invisible_chars(content)
-
-        self.close_find_bar()
-        self._forget_checks()
-        self._drop_line_caches()
-        self._resume_previews()
-        self.input_file = path
-        self.detected_encoding = encoding
-        self.raw_lines = content.split("\n")
-        self.auto_titles = {}
-        self.force_lv1_chapters = set()
-        self.force_lv2_chapters = set()
-        self._set_structure(DEFAULT_STRUCTURE_MODE)
-        self.toc_full_labels = {}
-        self.chapter_raw_map = {}
-        self._pending_line_maps = []
-        self._cut_state = None
-        self._show_cut_notice()
-
-        self.metadata_bar.reset()
-
-        self._history = []
-        self._history_position = -1
-        self._document_open = True
-        self._set_editor_text(content)
-        # 換過整份內容之後游標會留在最後一行，剛開檔卻應該從頭看起。
-        self.editor.moveCursor(QTextCursor.MoveOperation.Start)
-
-        self._mark_synced(content)
-        self._rebuild_toc()
-        if merged is not None:
-            self.metadata_bar.set_title_if_empty(merged[2])
-        else:
-            self._autofill_book_metadata()
-        if is_epub(path):
-            self._fill_epub_metadata()
-        try:
-            size_mb = os.path.getsize(path) / (1024 * 1024)
-        except OSError:      # 讀完之後檔案被移走或改名（合併的沒有檔案）
-            size_mb = len(content.encode("utf-8" if packaged else encoding, "replace")) / (1024 * 1024)
-        display_name = merged[1] if merged is not None else os.path.basename(path)
-        self.metadata_bar.set_filename(display_name, f"{size_mb:.2f} MB")
-        if packaged:
-            self._show_encoding("", "這種檔案沒有編碼可以換")
-        elif merged is not None:
-            self._show_encoding("LF", "合併的文件沒有編碼可以換")
-        else:
-            self._show_encoding(detect_line_ending(path))
-        status = i18n.T("已載入：") + display_name
-        if self._settings_notice:
-            status += "；" + i18n.T(self._settings_notice)
-            self._settings_notice = ""
-        # 會掉字的問題放在本文上方的提示列（狀態文字一閃就過）；其餘只是告知做了什麼，寫在狀態文字
-        self._show_file_notices(damaged=damaged, cut_tail=merged is None and self._cut_tail_read,
-                                garbled=not packaged and looks_misdecoded(content),
-                                hard_wrapped=self._wrap_worth_fixing())
-        if removed_boms:
-            status += i18n.T(f"；已移除 {removed_boms} 個 BOM 字元")
-        if removed_zero_width:
-            status += i18n.T(f"；已移除 {removed_zero_width} 個零寬字元")
-        if line_breaks:
-            status += i18n.T(f"；已將 {line_breaks} 個特殊換行字元換成一般換行")
-        self._show_status(status, translated=True)
-        log.info("載入 %s：%.2f MB、編碼 %s、%d 行、目錄 %d 項（推定卷 %d）、移除 BOM %d 個、零寬字元 %d 個、換行字元 %d 個",
-                 display_name, size_mb, encoding, len(self.raw_lines), len(self.chapter_raw_map),
-                 len(self.virtual_volume_items), removed_boms, removed_zero_width, line_breaks)
-        self._set_document_actions_enabled(True)
-        if self._pending_side_panel:
-            self._open_pending_side_panel()
-        self._checkpoint_document()   # 建立復原歷史的第一步（載入後的初始狀態）
-        # 合併出來的本文還沒有檔案：關閉前要提醒匯出
-        self._document_dirty = merged is not None
-        self._saved_text_hash = hash(content) if merged is None else None
-        # 書名欄還在編輯的話先離開：編輯中不換列，新檔案的書名會擠在舊的排法裡
-        if self.metadata_bar.is_editing():
-            self.editor.setFocus()
-        # 檔名現在就算好：等下一輪再算的話，上方會先排一次、又換一次列
-        self._refresh_export_name()
-        self._warm_scan_caches()
+    def _save_settings(self):
+        geometry = self.normalGeometry() if self.isMaximized() else self.geometry()
+        save_window_state(geometry.x(), geometry.y(), geometry.width(), geometry.height(),
+                          self.isMaximized())
+        save_ui_state(self._collect_ui_state())
 
     def _warm_scan_caches(self):
         """利用空檔分批先算好各種掃描的逐行判斷（core/scan_cache.py），第一次檢查才不會卡。
@@ -729,171 +386,12 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._warm_position = end
         self._warm_timer.start(0)
 
-    def _fill_epub_metadata(self):
-        """EPUB 裡寫的書名、作者比檔名可靠：有寫就用它蓋掉從檔名猜的（狀態還是照檔名）。"""
-        info = self._epub_info or {}
-        if info.get("title"):
-            self.metadata_bar.title_input.fill(info["title"])
-        if info.get("author"):
-            self.metadata_bar.author_input.fill(info["author"])
-
-    def _report_read_failure(self, path: str, error: OSError):
-        """讀不到檔（被別的程式佔用、沒有權限、檔案不見了）：說原因和下一步，目前的本文不動。"""
-        log.warning("開啟 %s 失敗：%r", path, error)
-        dialogs.error(self, "讀取失敗", f"無法開啟檔案：\n{path}\n\n{describe_file_error(error)}")
-
-    def _read_document(self, path: str, encoding: str, remember: dict | None = None):
-        """remember：合併好幾個檔時給一個 dict——讀不了的 EPUB、Word 不跳錯誤（記在 remember["error"]，
-        呼叫端略過這個檔、最後一起列出），編碼不符的詢問可以「後面的檔案也這樣處理」。"""
-        self._epub_info = None
-        if is_pdf(path):
-            return self._read_pdf_document(path, remember)
-        if is_epub(path) or is_docx(path):
-            kind = "EPUB" if is_epub(path) else "Word 檔"
-            try:
-                if is_epub(path):
-                    text, self._epub_info = read_epub(path)
-                    return text, 0, EPUB_ENCODING
-                return read_docx_text(path), 0, WORD_ENCODING
-            except (EpubError, DocxError) as error:
-                log.warning("讀取%s失敗：%s（%r）", kind, error, error.__cause__)
-                if remember is not None:
-                    remember["error"] = str(error)
-                else:
-                    dialogs.error(self, "讀取失敗", f"無法讀取這個 {kind}：\n{path}\n\n{error}")
-                return None, 0, encoding
-        return self._read_text_document(path, encoding, remember)
-
-    def _read_pdf_document(self, path: str, remember: dict | None = None):
-        """要密碼的 PDF 跳輸入框，打錯可以再試。合併好幾個檔時不問密碼（一個一個問會打斷整批），
-        記成讀不了、最後一起列出。"""
-        password = ""
-        while True:
-            try:
-                text = self._read_pdf_pages(path, password, with_progress=remember is None)
-            except PdfPasswordError:
-                if remember is not None:
-                    remember["error"] = i18n.T("需要密碼，請先單獨開啟這個檔")
-                    return None, 0, PDF_ENCODING
-                password = dialogs.ask_password(self, os.path.basename(path), wrong=bool(password))
-                if password is None:
-                    self._show_status("已取消開啟：沒有輸入密碼")
-                    return None, 0, PDF_ENCODING
-                continue
-            except PdfError as error:
-                log.warning("讀取 PDF 失敗：%s（%r）", error, error.__cause__)
-                if remember is not None:
-                    remember["error"] = str(error)
-                else:
-                    dialogs.error(self, "讀取失敗", f"無法讀取這個 PDF：\n{path}\n\n{error}")
-                return None, 0, PDF_ENCODING
-            if text is None:
-                self._show_status("已取消開啟")
-            return text, 0, PDF_ENCODING
-
-    def _read_pdf_pages(self, path: str, password: str, with_progress: bool):
-        """PDF 一頁一頁取文字，慢（幾十頁就要幾秒）：有進度條、可以取消（取消回傳 None）。
-        合併時外面已經有一個進度條，不再疊一個。"""
-        if not with_progress:
-            return read_pdf_text(path, password)
-        progress = QProgressDialog(i18n.T("讀取 PDF…"), i18n.T("取消"), 0, 0, self)
-        progress.setWindowTitle(i18n.T("開啟檔案"))
-        progress.setWindowModality(Qt.WindowModality.WindowModal)
-        progress.setMinimumDuration(400)          # 很快讀完的不閃一下進度條
-        progress.setAutoClose(False)
-
-        def report(done: int, total: int) -> bool:
-            progress.setMaximum(total)
-            progress.setValue(done)
-            return progress.wasCanceled()
-
-        try:
-            return read_pdf_text(path, password, report)
-        finally:
-            progress.close()
-            progress.deleteLater()
-
-    def _read_text_document(self, path: str, encoding: str, remember: dict | None = None):
-        """先嚴格解碼；編碼不符時問過使用者才容錯開啟。
-
-        不預設容錯：解不開的位元組會變成「�」，一旦照這樣編輯、匯出，原本
-        的字就真的沒了，而且使用者不一定看得出來。回傳（內容, 壞掉的字元數），
-        內容為 None 代表使用者選擇不開啟。回傳（內容, 壞字數, 實際用的編碼）：
-        解碼失敗時可以直接換一種編碼重讀同一個檔。"""
-        while True:
-            try:
-                return read_text(path, encoding), 0, encoding
-            except (UnicodeError, LookupError) as error:
-                log.warning("以 %s 嚴格解碼失敗：%s", encoding, error)
-                cut_tail = None if isinstance(error, LookupError) else read_text_cut_tail(path, encoding)
-            if cut_tail is not None:
-                log.warning("檔案結尾有 %d 個位元組不成字，已略過", cut_tail[1])
-                self._cut_tail_read = True
-                return cut_tail[0], 0, encoding
-            choices = [label for label, codec in ENCODING_CODECS.items() if codec != encoding]
-            saved = remember.get("decode") if remember is not None else None
-            if saved is not None and not (saved.get("action") == "retry"
-                                          and ENCODING_CODECS.get(saved.get("label")) == encoding):
-                choice, label = saved.get("action"), saved.get("label")      # 前面的檔勾了「後面也這樣處理」
-            else:
-                decided = {} if remember is not None else None
-                choice, label = dialogs.decode_failure(self, os.path.basename(path), encoding, choices, decided)
-                if decided:
-                    remember["decode"] = decided
-            if choice == "retry" and label in ENCODING_CODECS:
-                encoding = ENCODING_CODECS[label]
-                continue
-            if choice != "lossy":
-                self._show_status("已取消開啟：編碼可能不符")
-                return None, 0, encoding
-            try:
-                content, damaged = read_text_lossy(path, encoding)
-                return content, damaged, encoding
-            except (UnicodeError, LookupError) as error:
-                dialogs.error(self, "讀取失敗", f"無法以 {encoding.upper()} 讀取檔案：\n{error}")
-                return None, 0, encoding
-
-    def _autofill_book_metadata(self):
-        """書名／作者／狀態只在還沒填過時才自動帶入，不覆蓋使用者已輸入的值。"""
-        if self.metadata_bar.book_title():
-            return
-        filename_title, filename_author, filename_status = extract_filename_metadata(self.input_file)
-        self.metadata_bar.set_title_if_empty(filename_title)
-        self.metadata_bar.set_author_if_empty(filename_author)
-        if not self.metadata_bar.author():
-            intro_author = extract_author_from_intro(self.raw_lines)
-            self.metadata_bar.set_author_if_empty(intro_author)
-        self.metadata_bar.set_status(filename_status)
-
     def _set_structure(self, value: str):
         """這本書的結構（單本、合集）；換書、關檔回到自動判斷，開著的辨識章節視窗也跟著改。"""
         self.structure_mode = self.format_options.structure = value
         dialog = self._tool_dialogs.get("recognition")
         if dialog is not None:
             dialog.set_structure(value)
-
-    @action
-    def _on_encoding_changed(self, choice: str):
-        """換編碼＝整份重新讀檔，會丟掉目前的修改，所以要先問過。"""
-        if not self.input_file:
-            return
-        if self._confirm_discard_changes():
-            encoding = smart_detect_encoding(self.input_file) if choice == "自動" else ENCODING_CODECS[choice]
-            self.load_file_path(self.input_file, encoding=encoding)
-        # 沒有換成（使用者取消、檔案讀不到、編碼不符選了不開）：選單要轉回原本的編碼，
-        # 不然打勾的跟實際讀的不一致。有換成時這裡得到的就是新的編碼。
-        self.encoding_button.set_choice(self._encoding_name("自動"))
-
-    def _encoding_name(self, fallback: str) -> str:
-        """目前這個檔的編碼在選單上的名稱；選單裡沒有的（Word、EPUB…）回傳 fallback。"""
-        return next((name for name, codec in ENCODING_CODECS.items() if codec == self.detected_encoding), fallback)
-
-    def _show_encoding(self, line_ending: str, fixed: str = ""):
-        """本文下緣的讀取編碼。line_ending 是空的＝Word、EPUB、PDF，讀出來就是 Unicode；
-        fixed：不能換編碼的原因，寫在滑鼠提示。"""
-        self.encoding_button.set_choice(self._encoding_name("自動"))
-        self.encoding_button.show_encoding(self._encoding_name(self.detected_encoding.upper()), line_ending,
-                                           changeable=not fixed, reason=fixed)
 
     @timed
     def _set_editor_text(self, text: str, map_row=None):
@@ -960,9 +458,11 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         if self._applying_formats:
             return          # 只是套標題粗體／隱藏標記，正文一個字都沒變
         self._text_version += 1
-        self._document_dirty = True
+        self.export_name.set_dirty(True)              # 跟匯出過的一樣的話，停下來存成一步時收起來（_checkpoint_document）
         self.checks.schedule(CHECK_DELAY_MS)
         self._expire_edit_notices()
+        if not self._document_open:
+            self._fit_state_page()
         if not self._document_open and not self._restoring_history:
             # 等這次輸入結束再建立：建目錄會套標題格式，不能在文字變動的通知裡改文件
             QTimer.singleShot(0, self._start_untitled_document)
@@ -974,42 +474,6 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._typing_checkpoint_timer.start(TYPING_CHECKPOINT_DELAY_MS)
         self._update_history_buttons()
 
-    def _start_untitled_document(self):
-        """沒開檔時在本文區打字或貼上：當成未命名的新文件（跟記事本、Word 一樣），目錄、排版、匯出都能用。
-        跟合併出來的本文一樣沒有原檔路徑，關閉前會提醒匯出。"""
-        if self._document_open or not self._has_document():
-            return
-        self._document_open = True
-        self.input_file = ""
-        self.detected_encoding = "utf-8"
-        self._epub_info = None
-        self._cut_tail_read = False
-        # 從網頁貼來的文字常帶 BOM、零寬字元：跟開檔一樣先拿掉
-        text = self.editor.toPlainText()
-        clean, removed_boms, removed_zero_width, _breaks = strip_invisible_chars(text)
-        if clean != text:
-            self._set_editor_text(clean)
-            self.editor.moveCursor(QTextCursor.MoveOperation.End)
-        self._sync_raw_lines()
-        self._rebuild_toc()
-        self._autofill_book_metadata()
-        self.metadata_bar.set_filename(i18n.T("未命名"))
-        self._show_encoding("LF", "未命名的文件沒有編碼可以換")
-        self._show_file_notices()
-        status = i18n.T("已建立新文件")
-        if removed_boms:
-            status += i18n.T(f"；已移除 {removed_boms} 個 BOM 字元")
-        if removed_zero_width:
-            status += i18n.T(f"；已移除 {removed_zero_width} 個零寬字元")
-        self._show_status(status, translated=True)
-        self._set_document_actions_enabled(True)
-        if self._pending_side_panel:
-            self._open_pending_side_panel()
-        self._document_dirty = True
-        self._saved_text_hash = None
-        self._refresh_export_name()
-        self._warm_scan_caches()
-
     @timed
     def _checkpoint_document(self):
         """把目前的正文與章節結構存成一步；跟最新一步完全相同就不重複存。"""
@@ -1020,7 +484,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         # 先把「記在第幾行」的章節狀態對到目前的文字，否則快照會是「新的文字
         # 配舊的行號」，復原之後強制層級、自動標題記錄會落在別行。
         state = self._document_state()
-        self._settle_dirty(state[0])
+        self._show_unexported(state[0])
         if self._history_position >= 0 and self._history[self._history_position] == state:
             self._update_history_buttons()
             return
@@ -1089,7 +553,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
             return
         self._restore_state(self._history[target])
         self._history_position = target
-        self._settle_dirty(self._history[target][0])
+        self._show_unexported(self._history[target][0])
         self._update_history_buttons()
         self._show_status("已復原" if direction < 0 else "已重做")
 
@@ -1206,6 +670,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._update_toc_count()
         self._retranslate_gap_rows()
         self.body_notices.refresh_language()
+        self.state_page.refresh_language()
         for panel in self.finding_panels.values():
             panel.refresh_language()
         self._style_virtual_volumes()
@@ -1219,339 +684,14 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
 
     def _show_unhandled_error(self, summary: str):
         """程式內部錯誤：記錄檔已經寫好了，這裡只告訴使用者去哪裡找。"""
-        box = QMessageBox(QMessageBox.Icon.Critical, i18n.T("發生未預期的錯誤"),
-                          i18n.T("剛才的操作沒有完成，詳細內容已寫入記錄檔：\n")
-                          + f"{app_log.LOG_FILE}\n\n{summary}", parent=self)
-        open_button = box.addButton(i18n.T("開啟記錄檔資料夾"), QMessageBox.ButtonRole.ActionRole)
-        # 沒有「取消」類的按鈕時 Qt 不知道 Esc、✕ 要按哪一顆，兩個都會沒反應
-        box.setEscapeButton(box.addButton(i18n.T("確定"), QMessageBox.ButtonRole.AcceptRole))
-        box.exec()
-        if box.clickedButton() is open_button:
+        if self.progress is not None:
+            self.progress.pause()             # 不然它會擋住這個視窗
+        if dialogs.crashed(QApplication.activeModalWidget() or self, summary):
             self.open_log_folder()
 
     def _show_status(self, message: str, *, translated: bool = False):
         """本文下緣的狀態文字，一律經過這裡才會跟著介面切換繁簡。新的一句蓋掉舊的，太長的截掉、完整的在滑鼠提示。"""
         self.status_label.setText(message if translated else i18n.T(message))
-
-    @action
-    def save_file_as(self, *, strip_markers: bool | None = None, whole_txt: bool = False):
-        """匯出 TXT（匯出設定選 EPUB 時匯出 EPUB）。strip_markers 為 None 時照「匯出時移除章節標記」的設定。
-        只能用名稱傳：按鈕的 clicked 會帶一個 checked=False 進來，當成位置參數就蓋掉設定了。"""
-        content = self.editor.toPlainText()
-        if not content.strip():
-            return False
-        if self.export_format == "EPUB" and not whole_txt:
-            return self._export_epub()
-        if self.export_split and not whole_txt:
-            return self._export_split(strip_markers)
-        default_name = self._suggest_export_filename()
-        # 上次匯出的資料夾；還沒匯出過就放在原檔旁邊
-        folder = (self._remembered_dir("last_export_dir")
-                  or (os.path.dirname(self.input_file) if self.input_file else "")
-                  or self._remembered_dir("last_open_dir"))
-        with native_dialog():
-            path, _ = QFileDialog.getSaveFileName(self, i18n.T("另存新檔"),
-                                                  os.path.join(folder, default_name) if folder else default_name,
-                                                  i18n.T("文字檔 (*.txt)"))
-        if not path:
-            return False
-        stripped = 0
-        if self._strip_markers_on_export if strip_markers is None else strip_markers:
-            content, stripped = strip_export_markers(content)
-        try:
-            # 寫暫存檔、成功才取代目標檔：中途失敗時原本的檔案不會被清空。
-            # 加 BOM：沒有 BOM 的 UTF-8，Windows 檔案總管的預覽、舊版記事本會當成系統編碼（Big5）顯示成亂碼
-            write_text_atomic(path, content, encoding="utf-8-sig")
-        except (OSError, UnicodeError) as error:
-            log.warning("寫入 %s 失敗：%r", path, error)
-            dialogs.error(self, "存檔失敗", f"無法寫入檔案：\n{path}\n\n"
-                          f"{describe_file_error(error, writing=True)}\n\n原本的檔案沒有被更動。")
-            return False
-        self._ui_state["last_export_dir"] = os.path.dirname(path)
-        self._mark_exported()
-        if stripped:
-            # 寫出去的內容跟編輯器裡的不一樣（少了標記），所以這次不算「已存檔」：
-            # 關閉前還是會提醒一次，要留住目錄狀態的話可以再存一份沒移除的。
-            note = i18n.T("（已移除 %d 個章節標記，這份檔案重新開啟時不會保留手動調整過的"
-                          "目錄；本文仍算未存檔）")
-            self._show_status(i18n.T("已匯出：") + path + note % stripped + self._offer_old_file_cleanup(path),
-                              translated=True)
-            return True
-        self._document_dirty = False
-        self._saved_text_hash = hash(content)
-        self._show_status(i18n.T("已匯出：") + path + self._offer_old_file_cleanup(path), translated=True)
-        return True
-
-    def _set_export_format(self, export_format):
-        """匯出設定的「匯出格式」；上方的匯出按鈕跟著寫「匯出 TXT／匯出 EPUB」。"""
-        self.export_format = export_format if export_format in ("TXT", "EPUB") else "TXT"
-        if self.export_format != "TXT":
-            self.export_split = False
-        i18n.set_text(self.save_button, f"匯出 {self.export_format}")
-
-    def _epub_sections(self):
-        """目錄的每一項一段：（EpubSection 清單, 第一個目錄項目之前的行）。卷底下的章縮一層。"""
-        def depth_of(item):
-            depth, parent = 0, item.parent()
-            while parent is not None:
-                depth += 1
-                parent = parent.parent()
-            return depth
-
-        # 卷和它的第一章寫在同一行時兩個節點同一個行號：卷排前面、正文歸給章，
-        # 標題各用目錄上的名稱（整行原文是「卷＋章」，兩段都寫它就重複了）
-        entries = sorted(((row, depth_of(item), item) for item, row in self.chapter_raw_map.items()
-                          if 0 <= row < len(self.raw_lines)), key=lambda entry: entry[:2])
-        shared = {row for row, count in Counter(entry[0] for entry in entries).items() if count > 1}
-        sections = []
-        for position, (row, depth, item) in enumerate(entries):
-            end = entries[position + 1][0] if position + 1 < len(entries) else len(self.raw_lines)
-            title = "" if row in shared else strip_persistent_title_marker(self.raw_lines[row].strip())[0]
-            body, _count = strip_export_markers("\n".join(self.raw_lines[row + 1:end]))
-            sections.append(EpubSection(title or self.toc_full_labels.get(item, item.text(0)), depth,
-                                        body.split("\n") if end > row else []))
-        front_end = entries[0][0] if entries else len(self.raw_lines)
-        front, _count = strip_export_markers("\n".join(self.raw_lines[:front_end]))
-        return sections, front.split("\n")
-
-    def _epub_cover_png(self, title: str, author: str) -> bytes:
-        """沒有封面圖時的文字封面：書名、作者置中。"""
-        image = QImage(900, 1200, QImage.Format.Format_RGB32)
-        image.fill(QColor("#F4F4F2"))
-        painter = QPainter(image)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        family = self.font().family()
-        painter.setPen(QColor("#222222"))
-        painter.setFont(QFont(family, 60, QFont.Weight.Bold))
-        flags = int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter) | int(Qt.TextFlag.TextWordWrap)
-        painter.drawText(QRect(90, 260, 720, 460), flags, title)
-        if author:
-            painter.setPen(QColor("#555555"))
-            painter.setFont(QFont(family, 30))
-            painter.drawText(QRect(90, 780, 720, 160), flags, author)
-        painter.end()
-        buffer = QBuffer()
-        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-        image.save(buffer, "PNG")
-        return bytes(buffer.data())
-
-    def _export_epub(self) -> bool:
-        """匯出 EPUB：目錄照本程式的目錄，書名、作者照書籍資料，封面是文字封面（core/epub_writer.py）。
-        不算「已存檔」：本文還是 TXT 的形式，關閉前照常提醒。"""
-        self._sync_raw_lines()
-        self._ensure_toc_current()
-        default_name = self._export_name()
-        folder = (self._remembered_dir("last_export_dir")
-                  or (os.path.dirname(self.input_file) if self.input_file else "")
-                  or self._remembered_dir("last_open_dir"))
-        with native_dialog():
-            path, _ = QFileDialog.getSaveFileName(self, i18n.T("另存新檔"),
-                                                  os.path.join(folder, default_name) if folder else default_name,
-                                                  i18n.T("EPUB 電子書 (*.epub)"))
-        if not path:
-            return False
-        if not path.lower().endswith(".epub"):
-            path += ".epub"
-        sections, front = self._epub_sections()
-        title = self.metadata_bar.book_title() or os.path.splitext(os.path.basename(path))[0]
-        author = self.metadata_bar.author()
-        language = "zh-Hans" if dominant_script(self.raw_lines) == "simp" else "zh-Hant"
-        try:
-            build_epub(path, title, author, sections, front, self._epub_cover_png(title, author), language)
-        except OSError as error:
-            log.warning("寫入 %s 失敗：%r", path, error)
-            dialogs.error(self, "存檔失敗", f"無法寫入檔案：\n{path}\n\n"
-                          f"{describe_file_error(error, writing=True)}\n\n原本的檔案沒有被更動。")
-            return False
-        self._ui_state["last_export_dir"] = os.path.dirname(path)
-        self._mark_exported()
-        self._show_status(i18n.T("已匯出：") + path + i18n.T(f"（EPUB，目錄 {len(sections)} 項）"), translated=True)
-        return True
-
-    def _export_split(self, strip_markers: bool | None = None) -> bool:
-        """匯出方式「每章一個檔」：目錄的每一項存成一個 TXT，放進一個以匯出檔名命名的資料夾
-        （core/file_split.py）。不算「已存檔」，也不問要不要移除舊檔。"""
-        self._sync_raw_lines()
-        self._ensure_toc_current()
-        start = (self._remembered_dir("last_export_dir")
-                 or (os.path.dirname(self.input_file) if self.input_file else "")
-                 or self._remembered_dir("last_open_dir"))
-        with native_dialog():
-            parent = QFileDialog.getExistingDirectory(self, i18n.T("選擇要放資料夾的位置"), start)
-        if not parent:
-            return False
-        folder = os.path.join(parent, self._export_name())
-        sections = split_sections(self.raw_lines, self.chapter_raw_map.values())
-        names = section_filenames([title for title, _body in sections])
-        existing = [name for name in names if os.path.exists(os.path.join(folder, name))]
-        if existing and not dialogs.confirm(
-                self, "資料夾裡已經有同名的檔案",
-                f"「{os.path.basename(folder)}」裡已經有 {len(existing)} 個同名的檔案，要取代嗎？"):
-            return False
-        strip = self._strip_markers_on_export if strip_markers is None else strip_markers
-        try:
-            os.makedirs(folder, exist_ok=True)
-            for name, (_title, body) in zip(names, sections):
-                content = "\n".join(body)
-                if strip:
-                    content, _count = strip_export_markers(content)
-                write_text_atomic(os.path.join(folder, name), content, encoding="utf-8-sig")
-        except (OSError, UnicodeError) as error:
-            log.warning("寫入 %s 失敗：%r", folder, error)
-            dialogs.error(self, "存檔失敗", f"無法寫入檔案：\n{folder}\n\n{describe_file_error(error, writing=True)}")
-            return False
-        self._ui_state["last_export_dir"] = parent
-        self._mark_exported()
-        self._show_status(i18n.T(f"已匯出 {len(names)} 個檔案到：") + folder, translated=True)
-        return True
-
-    def _offer_old_file_cleanup(self, new_path: str) -> str:
-        """匯出後：資料夾裡同一本書的舊檔（檔名的書名、作者一樣）、剛才開啟的檔案，問過才移到資源回收筒。
-        回傳要接在狀態文字後面的說明（沒做什麼就是空字串）。"""
-        if not self._ask_old_files_on_export:
-            return ""
-        title, author, _status = extract_filename_metadata(new_path)
-        title = self.metadata_bar.book_title() or title
-        author = self.metadata_bar.author() or author
-        opened = self.input_file if self.input_file and os.path.isfile(self.input_file) else None
-        same_path = lambda a, b: os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
-        files = []
-        for path, same_author in same_book_files(os.path.dirname(new_path), title, author, exclude=[new_path]):
-            is_opened = opened is not None and same_path(path, opened)
-            files.append((path, "剛才開啟的檔案" if is_opened else "", same_author))
-        # 只看匯出的資料夾：開的檔案在別的地方（下載資料夾的原檔）不問，不然每次匯出到別的資料夾都會跳出來
-        if not files:
-            return ""
-        dialog = OldFilesDialog(os.path.basename(new_path), files, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return ""
-        moved, failed = [], []
-        for path in dialog.chosen():
-            (moved if old_files_dialog.move_to_trash(path) else failed).append(path)
-        if opened and any(same_path(path, opened) for path in moved):
-            # 開的那個檔已經丟進資源回收筒：之後就當成開的是剛匯出的新檔
-            self.input_file = new_path
-            try:
-                size_mb = os.path.getsize(new_path) / (1024 * 1024)
-            except OSError:
-                size_mb = 0.0
-            self.metadata_bar.set_filename(os.path.basename(new_path), f"{size_mb:.2f} MB")
-        if failed:
-            dialogs.error(self, "無法移到資源回收筒", "這些檔案沒有移動：\n" + "\n".join(failed))
-        return i18n.T(f"；已把 {len(moved)} 個舊檔移到資源回收筒") if moved else ""
-
-    def _filename_fields(self, refresh: bool = True) -> dict:
-        """匯出檔名的變數：書籍資料的欄位，加上目錄裡的卷數與番外章數
-        （章名有「番外」、或放在名稱有「番外」的卷底下的章都算）。refresh=False：目錄落後本文時不先更新。"""
-        if refresh:
-            self._current_toc()
-        extra, volumes, missing = self._toc_name_parts()
-        bar = self.metadata_bar
-        return filename_fields(bar.book_title(), bar.author(), bar.status(), bar.last_vol_text(),
-                               bar.last_ch_text(), extra, volumes, missing)
-
-    def _toc_name_parts(self) -> tuple:
-        """匯出檔名裡照目錄算的部分：（番外章數, 卷數, 缺章）。目錄沒重建、檢查方式沒換就沿用
-        （改書名時每打一個字都會更新檔名）。"""
-        key = (self._toc_serial, self.chapter_panel.missing_mode())
-        if self._name_parts_cache[0] == key:
-            return self._name_parts_cache[1]
-        extra = volumes = 0
-        for item, record in self.chapter_records.items():
-            if record.get("kind") == "volume":
-                volumes += 1
-            elif record.get("kind") == "chapter":
-                parent = item.parent()
-                parent_title = self.chapter_records.get(parent, {}).get("title", "") if parent is not None else ""
-                if record.get("prefix") == "番外" or "番外" in record.get("title", "") or "番外" in parent_title:
-                    extra += 1
-        self._name_parts_cache = (key, (extra, volumes, self._filename_missing()))
-        return self._name_parts_cache[1]
-
-    def _filename_missing(self) -> str:
-        """檔名的缺章：跟章節問題清單同一份結果（照「選項」的章號檢查方式）。合集不寫（分不清是哪一部）；
-        節、自訂特殊標題各自的編號不算。每卷重新數的書帶卷號，章號全書不重複的只寫章號。"""
-        reports = self._find_collection_missing_from_toc()
-        if any(report["group"]["work"] is not None for report in reports):
-            return ""
-        found, seen, repeated = [], set(), False
-        for report in reports:
-            group = report["group"]
-            record = self.chapter_records[group["nodes"][0]]
-            if record.get("special") or group["label"].endswith("（節）"):
-                continue
-            repeated = repeated or not seen.isdisjoint(group["numbers"])
-            seen.update(group["numbers"])
-            if report["missing_ranges"]:
-                found.append((self._filename_volume(group), report["missing_ranges"]))
-        return missing_text([(volume if repeated else "", ranges) for volume, ranges in found])
-
-    @staticmethod
-    def _filename_volume(group) -> str:
-        """缺章前面的卷：「第二卷 山路」「卷二」都寫成「第2卷」（單位照原本的）；卷沒有號碼（上卷）就照原字寫。"""
-        if group["label"] == "全書":
-            return ""
-        name = (group["label"].split(" / ")[-1].split() or [""])[0]
-        number = filename_number(name)
-        if not number.isdigit():
-            return name
-        return f"第{number}{next((char for char in name if char in '卷部篇集季'), '卷')}"
-
-    def _export_name(self, refresh: bool = True) -> str:
-        """實際匯出時用的名稱：TXT、EPUB 是檔名，每章一個檔是資料夾名稱。上方看到的也是這一個。"""
-        name = self._suggest_export_filename(refresh)
-        if self.export_format == "EPUB":
-            return os.path.splitext(name)[0] + ".epub"
-        return os.path.splitext(name)[0] if self.export_split else name
-
-    def _refresh_export_name(self):
-        """上方的匯出檔名。大檔打字之後目錄還沒更新時先照舊的目錄寫（改書名的每個字都會來這裡，不能每次等目錄）；
-        真的匯出前會更新目錄，目錄一更新這裡就跟著重寫。"""
-        self._export_name_timer.stop()
-        if self._document_open:
-            self.export_name.set_name(self._export_name(refresh=False), folder=self.export_split)
-        else:
-            self.export_name.set_name(None)
-
-    def _suggest_export_filename(self, refresh: bool = True) -> str:
-        if not self.metadata_bar.book_title():
-            if not self.input_file:
-                return "未命名.txt"
-            # 開的是 Word 檔也存成 TXT
-            return os.path.splitext(os.path.basename(self.input_file))[0] + ".txt"
-        template = filename_template_for(self.metadata_bar.status(), self.filename_ongoing, self.filename_completed)
-        return convert_script(build_smart_filename(self._filename_fields(refresh), template), self.filename_script)
-
-    def _current_toc(self):
-        """大檔打字後目錄不會自己更新：要拿目錄算東西（檔名的最新章、缺章）之前先更新。"""
-        if self.raw_lines:
-            self._sync_raw_lines()
-            self._ensure_toc_current()
-
-    @action
-    def open_filename_dialog(self):
-        dialog = FilenameDialog(self.filename_ongoing, self.filename_completed, self.filename_script,
-                                self._filename_fields(), self.metadata_bar.status(), self,
-                                strip_markers=self._strip_markers_on_export,
-                                ask_old_files=self._ask_old_files_on_export, export_format=self.export_format,
-                                split_chapters=self.export_split)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        self._ask_old_files_on_export = dialog.result_ask_old_files
-        self.filename_ongoing, self.filename_completed = dialog.result_ongoing, dialog.result_completed
-        if dialog.result_script != self.filename_script:
-            self.filename_script, self._filename_script_chosen = dialog.result_script, True
-        self._strip_markers_on_export = dialog.result_strip_markers
-        self._set_export_format(dialog.result_format)
-        self.export_split = dialog.result_split
-        self._refresh_export_name()
-        name = self._export_name()
-        if self.export_split:
-            name = i18n.T("資料夾「") + name + i18n.T("」，每章一個檔")
-        self._show_status(i18n.T(f"匯出格式：{self.export_format}；") + i18n.T("匯出檔名：") + name
-                          + i18n.T("；匯出時移除章節標記" if self._strip_markers_on_export else "；匯出時保留章節標記"),
-                          translated=True)
 
     # ------------------------------------------------------------------
     # 目錄樹
@@ -1569,55 +709,6 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         finally:
             self._force_last_found = False
         self._show_status("已重新掃描目錄")
-
-    @action
-    def clear_all(self):
-        """關閉檔案（開啟檔案旁的箭頭）：清掉目前的本文與所有章節標記狀態，回到剛啟動時的樣子。
-
-        復原歷史整個重設（不是疊加一筆「關閉後」的快照）：
-        關閉之後不能復原，這是刻意的——關閉前的內容已經
-        用「另存新檔」或原始檔案保住了，不需要靠復原堆疊撐著。
-        """
-        if not self._document_open and not self.editor.toPlainText().strip():
-            return
-        if self._document_dirty:
-            if not self._confirm_discard_changes():
-                return
-        elif not dialogs.confirm(self, "關閉檔案", "確定要關閉目前的檔案嗎？本文與目錄都會清掉，不能復原。"):
-            return
-        self.close_find_bar()
-        self._document_open = False
-        self._forget_checks()
-        self._drop_line_caches()
-        self.body_notices.clear()
-        self.input_file = ""
-        self.raw_lines = [""]
-        self.auto_titles = {}
-        self.force_lv1_chapters = set()
-        self.force_lv2_chapters = set()
-        self._set_structure(DEFAULT_STRUCTURE_MODE)
-        self._drop_toc_items()
-        self.tree.clear()
-        self.tree.set_empty_text(NO_FILE_TOC)
-        self._cut_state = None
-        self._toc_serial += 1
-        self._mark_synced("")
-        self.merged_titles = {}
-        self.absorbed_titles = {}
-        self._set_editor_text("")
-        self._pending_line_maps = []
-        self.metadata_bar.reset()
-        self.place_bar.set_place([], "")
-        self.encoding_button.show_encoding("", "", changeable=False)
-        self._update_toc_count()
-        self._history = []
-        self._history_position = -1
-        self._checkpoint_document()
-        self._document_dirty = False
-        self._saved_text_hash = hash("")
-        self._set_document_actions_enabled(False)
-        self._show_cut_notice()
-        self._show_status("已關閉檔案，可以重新開啟檔案")
 
     def _title_check(self):
         return build_title_check(self.title_tail_allowed, self.title_tail_custom, self.max_title_length)
@@ -1936,11 +1027,11 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
                            hard_wrapped: bool = False):
         """開檔後的提醒（沒有就收起來）。按 ✕ 之後同一本書、同樣的提醒不再顯示：記的是 mark 那一串，
         跟畫面上的字分開，改了用詞也不會把已經略過的又叫出來。"""
-        codec = self.detected_encoding.upper()
+        codec = self.detected_encoding
         found = []                     # （記錄用的字, 畫面上的字）
         if damaged:
-            found.append((f"有 {damaged} 個字元無法以 {codec} 解碼（顯示為 �），存檔會永久遺失。",
-                          f"有 {damaged:,} 個字無法以 {codec} 讀取，顯示為 �，匯出後無法復原"))
+            found.append((f"有 {damaged} 個字元無法以 {codec.upper()} 解碼（顯示為 �），存檔會永久遺失。",
+                          f"有 {damaged:,} 個字無法以 {encoding_label(codec)} 讀取，顯示為 �，匯出後無法復原"))
         if cut_tail:
             found.append(("檔案結尾的最後一個字不完整，已略過；檔案可能沒有下載完整。",
                           "檔案結尾不完整，可能沒有下載完；已略過最後一個字"))
@@ -1971,15 +1062,22 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._open_panel("options")
         self.options_panel.show_option("reflow_paragraphs")
 
-    def _notify_done(self, text: str, *fields, undo: bool = True, action: tuple | None = None):
+    def _notify_done(self, text: str, *fields, undo: bool = True, action: tuple | None = None, more: tuple | None = None):
         """做完一個動作：本文上方說改了什麼、附「復原」，狀態文字也寫一份。要在存好復原步驟之後呼叫。
-        text 裡的 {} 依序填 fields（章名這類書的內容，不轉繁簡）；action＝（按鈕文字, 做什麼）可以換掉「復原」。
+        text 裡的 {} 依序填 fields（章名這類書的內容，不轉繁簡）；action＝（按鈕文字, 做什麼）可以換掉「復原」，
+        more 是放在它前面的另一顆（「查看」「開啟資料夾」）。
         「復原」只退這一步：本文或目錄之後又變過，提示就收起來（_expire_edit_notices）。"""
         self._undo_reset = None
+        self.body_notices.drop(HINT)
         self._done_step = self._history[self._history_position] if undo and self._history_position > 0 else None
         if action is None and self._done_step is not None:
             action = ("復原", self._undo_done_step)
-        self.body_notices.post(DONE, text, action=action, fields=fields)
+        self.body_notices.post(DONE, text, action=action, more=more, fields=fields)
+        self._show_status(fill(text, fields), translated=True)
+
+    def _hint(self, text: str, *fields, action: tuple | None = None):
+        """現在做不到、要先做別的（沒選章節、排版設定都沒開…）：寫在本文上方，不擋操作。做了別的事就收起來。"""
+        self.body_notices.post(HINT, text, action=action, warn=True, fields=fields)
         self._show_status(fill(text, fields), translated=True)
 
     def _undo_done_step(self):
@@ -1993,6 +1091,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
     def _expire_edit_notices(self):
         """本文又改過：做完的提示收起來（它的「復原」退的會是別的步驟），剪下的範圍也對不上了。"""
         self.body_notices.drop(DONE)
+        self.body_notices.drop(HINT)
         if self._cut_state is not None:
             self._cut_state = None
             self._cut_expired = True
@@ -2252,10 +1351,13 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
     def restore_defaults(self, parent=None):
         """說明視窗的「還原預設」：刪掉設定檔（組合規則、介面狀態、視窗大小），重新開啟程式；
         開著的檔案一起帶過去。一項一項改回預設很容易漏，重開最保險。"""
-        if not dialogs.confirm(parent or self, "還原預設",
-                               "辨識章節的組合、排版設定、開關、視窗大小都會還原成預設，程式會重新開啟。"):
+        parent = parent or self
+        if not dialogs.ask(parent, "還原預設", "所有設定回到預設值，並重新開啟程式",
+                           "包括辨識章節的寫法、排版設定、篩選與顯示、視窗大小，無法復原。"
+                           "目前的檔案會重新開啟；有修改沒有匯出時會先詢問。",
+                           buttons=[("restore", "還原並重新開啟")], safe=True):
             return
-        if not self._confirm_discard_changes():
+        if not self._confirm_discard_changes(RESTORE, parent):
             return
         for path in (RULES_FILE, UI_STATE_FILE, WINDOW_FILE):
             try:
@@ -2266,19 +1368,24 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
             program, arguments = sys.executable, []
         else:
             program, arguments = sys.executable, ["-m", "ui_qt"]
-        if self.input_file:
-            arguments.append(self.input_file)
+        # 剛匯出成別的檔名的話，重新開的是那一份，不是改之前的原檔
+        current = self.export_records.full_path(self._text_version, self.editor.toPlainText) or self.input_file
+        if current:
+            arguments.append(current)
         started, _pid = QProcess.startDetached(program, arguments, os.getcwd())
         if not started:
-            # 視窗留著讓使用者存檔：關閉時照樣問要不要存，但不把舊設定寫回去
+            # 視窗留著讓使用者存檔：關閉時照樣問要不要匯出，但不把舊設定寫回去
             self._settings_reset = True
             app_log.log.warning("還原預設：無法重新開啟 %s %s", program, arguments)
-            dialogs.error(parent or self, "還原預設",
-                          "設定已還原成預設，但程式沒辦法自己重新開啟。\n請先存好檔案，關閉程式後再重新打開。")
+            if dialogs.ask(parent, "還原預設", "設定已還原，程式沒有重新開啟", "請關閉程式，再重新打開一次。",
+                           buttons=[("quit", "關閉程式")], cancel="稍後"):
+                if parent is not self:
+                    parent.reject()
+                self.close()
             return
         # 關閉時不再把目前的設定寫回去（剛刪掉的檔案會又出現）
         self._restarting = True
-        if parent is not None:
+        if parent is not self:
             parent.reject()
         self.close()
 
@@ -2286,7 +1393,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         """「更多」的說明（F1）：章節標記、校對標記、設定檔位置。"""
         dialog = HelpDialog(self.tokens, [(mark, i18n.T(detail)) for mark, detail in MARKER_GUIDE],
                             APP_DATA_DIR, self, on_restore=self.restore_defaults)
-        dialog.exec()
+        dialogs.run(dialog)
         dialog.deleteLater()
 
     def _hide_title_markers(self, cursor: QTextCursor):
@@ -2398,8 +1505,8 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
                           "where": where, "target": target_row, "destination": destination, "now": now, "to": to})
         return moves
 
-    def _missing_problems_from_structure(self, result) -> list:
-        """直接用 core 的結構結果算缺章，不需要先把目錄畫出來。"""
+    def _gap_reports_from_structure(self, result) -> list:
+        """直接用 core 的結構結果算缺章、重複、放錯位置，不需要先把目錄畫出來。"""
         tree = result.tree
         groups = group_formal_chapters(
             result.chapter_records, lambda node: tree.parent(node) or None,
@@ -2411,26 +1518,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
                                         group["titles"])
             results.append(report)
             previous[group["work"]] = report["last"]
-        return self._missing_chapter_problems(results)
-
-    @staticmethod
-    def _missing_chapter_problems(results) -> list:
-        problems = []
-        for result in results:
-            details = []
-            if result["missing_ranges"]:
-                # 寫成「缺第 89 章」：只寫「章號缺口 89」會被讀成少了 89 章
-                details.append("缺第 " + "、".join(
-                    str(a) if a == b else f"{a}–{b}" for a, b in result["missing_ranges"]) + " 章")
-            if result["duplicates"]:
-                details.append("第 " + compact_number_ranges(result["duplicates"]) + " 章重複")
-            if result.get("misplaced"):
-                details.append("第 " + compact_number_ranges(
-                    sorted(int(number) for _index, number, _where, _target in result["misplaced"])) + " 章放錯位置")
-            if details:
-                prefix = "" if result["label"] == "全書" else f"{result['label']}："
-                problems.append(prefix + "、".join(details))
-        return problems
+        return results
 
     def _on_missing_mode_changed(self):
         """章號檢查方式換了：檢查結果、目錄的缺章列重算，匯出檔名的缺章也跟著換。"""
@@ -2497,23 +1585,20 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         第一次用是內建的常用組合，見 options_panel.default_options）。章節問題「選項」的預覽開關
         （自動合併標題、自動補齊卷號與卷名）開著時，目錄上看到的預覽先寫進本文，跟排版算同一步。
 
-        排版前先檢查缺章與高信心廣告：排版會重排整份文字，事後比較難回頭
-        確認原本的問題，所以有狀況時先問過再動手。"""
+        直接做、附「復原」；本文還有缺章、重複、放錯位置的章，或高信心的非正文內容時，寫在做完的提示裡。"""
         if not self.editor.toPlainText().strip():
             return
         options = self.options_panel.current_options(self.structure_mode)
         applies_preview = self._merge_titles or self._infer_volumes
         if not describe_options(options) and not applies_preview:
-            dialogs.info(self, "沒有開啟任何項目",
-                         "排版設定目前沒有開啟任何項目，先打開要套用的開關或選擇下拉選項。")
+            self._hint_no_options()
             return
         self._sync_raw_lines()
-        # 選項的預覽先寫進本文，跟排版算同一步；取消時整個退回
+        ads = self._high_confidence_ads()
+        # 選項的預覽先寫進本文，跟排版算同一步
         preview = self._toc_preview_lines() if applies_preview else None
-        before = None
         message = "已套用一鍵排版"
         if preview is not None:
-            before = self._document_state()
             self._set_editor_text("\n".join(preview[0]), "diff")
             # the replacement restarts the typing timer: stopped here, the sync below would save the
             # preview as a step of its own (typed text was already saved by _set_editor_text)
@@ -2521,13 +1606,10 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
             self._sync_raw_lines()
             self._ensure_toc_current()
             message = "已套用一鍵排版（" + "、".join(preview[1]) + "）"
-        # 排版前的檢查直接用排版那一次的辨識結果，不另外再建一次結構（大檔每次要好幾秒）。
-        applied = self._apply_format_options(
-            options, message, confirm=self._confirm_one_click_warnings)
-        if not applied:
-            if before is not None:
-                self._restore_state(before)
-            self._show_status("已取消一鍵排版")
+        self._apply_format_options(options, message, ads=ads, previewed=preview is not None)
+
+    def _hint_no_options(self):
+        self._hint("排版設定沒有開啟任何項目", action=("排版設定", lambda: self._open_next_panel("options")))
 
     def _save_one_click_settings(self):
         """排版設定改了任何一項：記下來（關程式前也會再存一次，見 _collect_ui_state）。"""
@@ -2547,44 +1629,45 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._notify_done("已還原排版設定", undo=False, action=("復原", undo))
         self._undo_reset = undo
 
-    def _confirm_one_click_warnings(self, result) -> bool:
-        """有缺章或高信心廣告時彈窗確認；沒有狀況就直接放行。
-
-        result 是排版那一次的辨識結果，直接拿來算缺章。"""
-        warnings = []
-        problems = self._missing_problems_from_structure(result)
-        if problems:
-            warnings.append("缺章：" + "；".join(problems))
-        ads = self._high_confidence_ads()
+    def _format_remarks(self, result, ads: int) -> tuple:
+        """排版之後還要使用者確認的：（接在提示後面的字, 「查看」打開哪一張清單）；沒有是 ("", None)。
+        result 是排版那一次的辨識結果，直接拿來算缺章，不另外再建一次結構（大檔每次要好幾秒）。"""
+        reports = self._gap_reports_from_structure(result)
+        gaps = [pair for report in reports for pair in report["missing_ranges"]]
+        remarks = []
+        if gaps:
+            one_series = sum(bool(report["missing_ranges"]) for report in reports) == 1
+            if one_series and len(gaps) <= _GAPS_SPELLED:
+                remarks.append("缺第 " + "、".join(str(a) if a == b else f"{a}–{b}" for a, b in gaps) + " 章")
+            else:
+                remarks.append(f"缺 {sum(b - a + 1 for a, b in gaps):,} 章")
+        for key, what in (("duplicates", "重複"), ("misplaced", "放錯位置")):
+            count = sum(len(report.get(key) or ()) for report in reports)
+            if count:
+                remarks.append(f"{count:,} 章{what}")
+        panel = "chapter" if remarks else "ad" if ads else None
         if ads:
-            warnings.append(f"高信心廣告：{len(ads)} 處（可先在「非正文」清單處理）")
-        if not warnings:
-            return True
-        return dialogs.confirm(
-            self, "一鍵排版前確認",
-            "排版前發現以下狀況：\n\n" + "\n".join(f"• {w}" for w in warnings)
-            + "\n\n仍要繼續一鍵排版嗎？")
+            remarks.append(f"高信心非正文內容 {ads:,} 筆")
+        return ("；待確認：" + "、".join(remarks) if remarks else ""), panel
 
-    def _high_confidence_ads(self) -> list:
-        """高信心廣告候選；同一份文字只掃一次（掃描本身在大檔要好幾秒）。"""
-        if self._ad_scan_version != self._text_version:
-            self._ad_scan_cache = [candidate for candidate in scan_ad_candidates(
-                self.raw_lines, set(AD_CATEGORY_LABELS) - FIX_CATEGORIES,
-                title_rows=set(self.chapter_raw_map.values()))
-                                   if candidate["confidence"] == "高"]
-            self._ad_scan_version = self._text_version
-        return self._ad_scan_cache
+    def _high_confidence_ads(self) -> int:
+        """現在這一版本文有幾筆高信心的非正文內容；還沒檢查好就不算（大檔要好幾秒，標籤上的筆數馬上會有）。"""
+        result = self.checks.result(checks.AD)
+        return result.count if result is not None else 0
 
     @timed
-    def _apply_format_options(self, options: FormatOptions, status_message: str, confirm=None) -> bool:
-        """套用格式；confirm 會拿到這一次的辨識結果，回傳 False 就整個取消。"""
+    def _apply_format_options(self, options: FormatOptions, message: str, *, ads: int = 0, previewed: bool = False):
+        """一鍵排版。previewed：預覽的內容剛寫進本文，還沒存成一步。"""
         self.format_options = options
         ctx = self._build_context()
         result = build_document_structure(ctx, apply_format=True, write_text=True)
-        if confirm is not None and not confirm(result):
-            return False
+        remarks, panel = self._format_remarks(result, ads)
+        more = ("查看", lambda: self._open_next_panel(panel)) if panel else None
 
         generated = "\n".join(result.processed_render_lines)
+        if not previewed and generated == "\n".join(self.raw_lines):       # 沒有改到字：不多存一步，也不算修改
+            self._notify_done("本文已符合排版設定" + remarks, undo=False, action=more)
+            return
         auto_titles = {
             result.chapter_index_map[node] - 1: dict(record)
             for node, record in result.chapter_records.items()
@@ -2609,8 +1692,7 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         # 新文字重新辨識一次。
         self._rebuild_toc()
         self._checkpoint_document()
-        self._notify_done(status_message)
-        return True
+        self._notify_done(message + remarks, more=more)
 
     @action
     def format_selected_chapters(self):
@@ -2626,13 +1708,12 @@ class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, Wind
         self._ensure_toc_current()
         spans = self._selected_section_spans()
         if not spans:
-            dialogs.info(self, "尚未選取章節", "請先在目錄選取要排版的章節。")
+            self._hint("沒有選取章節：先在目錄選取要排版的章節")
             return
         options = self.options_panel.current_options(self.structure_mode)
         items = describe_options(options)
         if not items:
-            dialogs.info(self, "沒有開啟任何項目",
-                         "排版設定目前沒有開啟任何項目，先打開要套用的開關或選擇下拉選項。")
+            self._hint_no_options()
             return
         chapter_count = self._selected_chapter_count()
         self.format_options = options

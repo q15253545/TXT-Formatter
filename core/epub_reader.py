@@ -14,7 +14,6 @@ import xml.etree.ElementTree as ElementTree
 from html.parser import HTMLParser
 from urllib.parse import unquote
 
-from .file_io import describe_file_error
 
 _CONTAINER = "{urn:oasis:names:tc:opendocument:xmlns:container}"
 _OPF = "{http://www.idpf.org/2007/opf}"
@@ -147,7 +146,7 @@ def _decode(data: bytes, href: str) -> str:
         if data.startswith((b"\xff\xfe", b"\xfe\xff")):
             return data.decode("utf-16")
     except UnicodeDecodeError as error:
-        raise EpubError(f"章節檔 {href} 有解不開的字元") from error
+        raise EpubError(f"章節檔 {href} 有無法讀取的字。") from error
     head = data[:200].decode("ascii", "replace")
     declared = re.search(r"encoding=[\"']([\w.-]+)", head)
     for codec in ((declared.group(1), "utf-8") if declared else ("utf-8",)):
@@ -155,14 +154,14 @@ def _decode(data: bytes, href: str) -> str:
             return data.decode(codec)
         except (LookupError, UnicodeDecodeError):
             continue
-    raise EpubError(f"章節檔 {href} 有解不開的字元")
+    raise EpubError(f"章節檔 {href} 有無法讀取的字。")
 
 
 def _opf_path(archive: zipfile.ZipFile) -> str:
     try:
         container = ElementTree.fromstring(archive.read("META-INF/container.xml"))
     except (ElementTree.ParseError, *_DAMAGED) as error:
-        raise EpubError("書的設定檔（container.xml）損壞。請重新下載這本書，或用其他工具修復後再試。") from error
+        raise EpubError("書的設定檔（container.xml）損壞。請重新下載這本書，或用其他工具修復。") from error
     except KeyError:
         names = [name for name in archive.namelist() if name.lower().endswith(".opf")]
         if not names:
@@ -170,7 +169,7 @@ def _opf_path(archive: zipfile.ZipFile) -> str:
         return names[0]
     rootfile = container.find(f".//{_CONTAINER}rootfile")
     if rootfile is None or not rootfile.get("full-path"):
-        raise EpubError("container.xml 沒有指到 OPF")
+        raise EpubError("書的設定檔（container.xml）沒有寫目錄檔在哪裡。請重新下載這本書。")
     return rootfile.get("full-path")
 
 
@@ -195,16 +194,14 @@ def read_epub(path: str) -> tuple:
     """回傳（整本的文字（一行一段）, {"title", "author"}）。"""
     try:
         archive = zipfile.ZipFile(path)
-    except zipfile.BadZipFile as error:
-        raise EpubError("檔案已損壞，或不是真正的 EPUB 檔（可能只是改了副檔名）。請重新下載這本書再試。") from error
-    except OSError as error:
-        raise EpubError(describe_file_error(error)) from error
+    except zipfile.BadZipFile as error:         # 找不到檔、沒有權限（OSError）交給呼叫端：可以再試一次
+        raise EpubError("檔案已損壞，或不是有效的 EPUB 檔（可能只是改了副檔名）。請重新下載這本書。") from error
     with archive:
         opf_path = _opf_path(archive)
         try:
             opf = ElementTree.fromstring(archive.read(opf_path))
         except (KeyError, ElementTree.ParseError, *_DAMAGED) as error:
-            raise EpubError("書的目錄檔（OPF）不見了或損壞，讀不出章節順序。請重新下載這本書再試。") from error
+            raise EpubError("書的目錄檔（OPF）不見了或損壞，讀不出章節順序。請重新下載這本書。") from error
         base = posixpath.dirname(opf_path)
         metadata = opf.find(f"{_OPF}metadata")
         info = {"title": "", "author": ""}
@@ -229,19 +226,19 @@ def read_epub(path: str) -> tuple:
         # 讀進來就是一整頁章名清單，每個章名在本文裡多出現一次。整本只有導覽頁的才照讀。
         documents = [href for href, is_nav in readable if not is_nav] or [href for href, _nav in readable]
         if not documents:
-            raise EpubError("書裡沒有可以讀的章節檔")
+            raise EpubError("書裡沒有可以讀的章節檔。")
         encrypted = _encrypted_documents(archive)
         if any(href in encrypted for href in documents):
-            raise EpubError("這本 EPUB 有加密（DRM），讀不出文字")
+            raise EpubError("這本 EPUB 有加密（DRM），無法讀取文字。")
         lines = []
         for href in documents:
             try:
                 data = archive.read(href)
             except KeyError as error:
                 # 目錄（spine）列了卻不在檔案裡：略過的話會變成少章的書卻顯示匯入成功
-                raise EpubError(f"缺少章節檔：{href}") from error
+                raise EpubError(f"書裡缺少章節檔 {href}。請重新下載這本書。") from error
             except _DAMAGED as error:
-                raise EpubError(f"章節檔 {href} 損壞。請重新下載這本書再試。") from error
+                raise EpubError(f"章節檔 {href} 損壞。請重新下載這本書。") from error
             markup = _decode(data, href)
             chunk = _document_lines(markup)
             if chunk:

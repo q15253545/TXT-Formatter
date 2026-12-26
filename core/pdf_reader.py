@@ -118,9 +118,8 @@ def read_pdf_text(path: str, password: str = "", progress=None):
     except (PyPdfError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError,
             AssertionError, NotImplementedError, OverflowError, UnicodeError, MemoryError) as error:
         # 壞掉的 PDF 在 pypdf 裡什麼例外都丟得出來（缺物件、型別不對、迴圈參照…）
-        raise PdfError("檔案已損壞，或不是真正的 PDF。") from error
+        raise PdfError("檔案已損壞，或不是有效的 PDF。") from error
     text = clean_pages(pages)
     if not text.strip():
-        raise PdfError("這個 PDF 裡沒有可以取出的文字，可能每一頁都是掃描的圖片。\n"
-                       "本程式不做文字辨識（OCR），請先用其他工具轉成文字。")
+        raise PdfError("PDF 裡沒有文字，可能是掃描的圖片。請先用其他工具轉成文字。")
     return text

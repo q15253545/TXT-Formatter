@@ -99,8 +99,8 @@ class FilenameDialog(QDialog):
         self.strip_markers_toggle = ToggleSwitch("匯出時移除章節標記", fill=False)
         self.strip_markers_toggle.setChecked(strip_markers)
         root.addWidget(self.strip_markers_toggle)
-        # 接續更新章節之後檔名會換（更新至第20章 → 第30章），舊檔留在旁邊：匯出後問要不要移到資源回收筒
-        self.ask_old_files_toggle = ToggleSwitch("匯出後詢問是否移除同一本書的舊檔", fill=False)
+        # 接續更新章節之後檔名會換（更新至第20章 → 第30章），舊檔留在旁邊：匯出後的提示列多一顆檢視
+        self.ask_old_files_toggle = ToggleSwitch("匯出後檢查同一本書的舊檔", fill=False)
         self.ask_old_files_toggle.setChecked(ask_old_files)
         root.addWidget(self.ask_old_files_toggle)
 

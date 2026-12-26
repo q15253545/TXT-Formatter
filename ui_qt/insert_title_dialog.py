@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
 
 from core.insert_suggestions import INSERTABLE_KINDS, NUMERIC_KINDS, build_inserted_title
 from .widgets import dialog_frame, keep_on_screen
-from . import dialogs, i18n
+from . import i18n
 from .theme import S8, S12
 
 
@@ -58,10 +58,10 @@ class InsertTitleDialog(QDialog):
 
         buttons = QDialogButtonBox()
         cancel_button = buttons.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
-        insert_button = buttons.addButton("插入", QDialogButtonBox.ButtonRole.AcceptRole)
-        insert_button.setObjectName("primary")
+        self.insert_button = buttons.addButton("插入", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.insert_button.setObjectName("primary")
         cancel_button.clicked.connect(self.reject)
-        insert_button.clicked.connect(self._try_accept)
+        self.insert_button.clicked.connect(self._insert)
         footer.addWidget(buttons)
 
         self.kind_combo.currentIndexChanged.connect(self._on_kind_changed)
@@ -91,17 +91,16 @@ class InsertTitleDialog(QDialog):
         try:
             preview = build_inserted_title(kind, self.number_input.text(), self.title_input.text(),
                                             data.get("reference", ""))
-        except ValueError:
-            preview = i18n.T("請輸入有效編號")
+            problem = ""
+        except ValueError as error:
+            problem = str(error)
+            preview = i18n.T(problem)
+        self.insert_button.setEnabled(not problem)
         # 預覽的是要插進本文的標題（內容），只轉換前面的說明字。
         self.preview_label.setText(i18n.T("預覽｜") + preview)
 
-    def _try_accept(self):
+    def _insert(self):
         kind, data = self._current_data()
-        try:
-            self.result_text = build_inserted_title(
-                kind, self.number_input.text(), self.title_input.text(), data.get("reference", ""))
-        except ValueError as error:
-            dialogs.error(self, "無法新增", str(error))
-            return
+        self.result_text = build_inserted_title(
+            kind, self.number_input.text(), self.title_input.text(), data.get("reference", ""))
         self.accept()

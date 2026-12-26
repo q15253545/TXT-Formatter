@@ -386,11 +386,11 @@ class TocEditMixin:
             return
         if self._cut_state["text_version"] != self._text_version:
             self.cancel_cut()
-            dialogs.info(self, "無法貼上", "剪下之後本文有變動，原本的範圍已經對不上，請重新剪下。")
+            self._hint("無法貼上：本文已變更，請重新剪下")
             return
         target = self._paste_target(item)
         if target is None:
-            dialogs.info(self, "無法貼上", "不能貼到剪下的章節自己（或它底下的章節）旁邊。")
+            self._hint("無法貼上：選到的是剪下的章節，請選其他章節")
             return
         spans = self._cut_state["spans"]
         insert_at = target[0] if before else target[1]
@@ -483,7 +483,7 @@ class TocEditMixin:
         self._ensure_toc_current()
         nodes = [node for node in self._selected_toc_items() if node in self.chapter_index_map]
         if len(nodes) < 2:
-            dialogs.info(self, "合併章節", "請先用 Ctrl 點選或 Shift 連續選取兩個以上的章節。")
+            self._hint("合併章節：先在目錄選取兩個以上的章節")
             return
 
         lines = self.editor.toPlainText().split("\n")
@@ -495,17 +495,13 @@ class TocEditMixin:
             if span is not None:
                 sections.append((span[0], span[1], node))
         if len(sections) < 2:
-            dialogs.info(self, "合併章節", "選取的章節無法定位到正文，請先按「重新掃描目錄」再試一次。")
+            self._hint("合併章節：選取的章節在本文找不到", action=("重新掃描目錄", self.rescan_toc))
             return
         sections.sort()
 
         for (_, previous_end, _), (next_start, _, _) in zip(sections, sections[1:]):
             if next_start < previous_end:
-                dialogs.info(
-                    self, "合併章節",
-                    "選取範圍互相重疊（可能同時選到某一卷與它底下的章節）。\n"
-                    "請只選取同一層級、彼此獨立的章節。",
-                )
+                self._hint("合併章節：選取的範圍互相重疊，不能同時選卷和它底下的章")
                 return
 
         keep_start, keep_end, keep_node = sections[0]
@@ -557,13 +553,10 @@ class TocEditMixin:
         selected_nodes = [node for node in self._selected_toc_items()
                           if self.chapter_records.get(node, {}).get("kind") in ("chapter", "volume")]
         if len(selected_nodes) < 2:
-            dialogs.info(self, "連續編號", "請選取兩個以上的章節或卷節點（不含作品層級）。")
+            self._hint("連續編號：先在目錄選取兩個以上的章，或兩個以上的卷")
             return
         if not self._chapter_nodes_share_unit(selected_nodes):
-            dialogs.info(
-                self, "連續編號",
-                "選取的項目類型不一致（例如同時選到卷和章），請分開執行。",
-            )
+            self._hint("連續編號：不能同時選卷和章")
             return
 
         selected_nodes.sort(key=lambda node: self.chapter_raw_map.get(node, 0))
@@ -573,14 +566,14 @@ class TocEditMixin:
         for node in selected_nodes:
             raw_idx = self.chapter_raw_map.get(node)
             if raw_idx is None or raw_idx >= len(self.raw_lines):
-                skipped.append((node, "找不到對應行"))
+                skipped.append(node)
                 continue
             raw_line = self.raw_lines[raw_idx]
             leading = raw_line[:len(raw_line) - len(raw_line.lstrip())]
             clean, marker = strip_persistent_title_marker(raw_line.strip())
             located = locate_chapter_number(clean)
             if located is None:
-                skipped.append((node, "無法自動判斷編號位置"))
+                skipped.append(node)
                 continue
             start, end, number_text = located
             current_number = int(round(chinese_to_arabic(number_text)))
@@ -591,11 +584,8 @@ class TocEditMixin:
             })
 
         if len(plans) < 2:
-            detail = "\n".join(f"• {node.text(0)[:24]}：{reason}" for node, reason in skipped)
-            dialogs.info(
-                self, "連續編號",
-                "選取範圍內能自動判斷編號位置的項目不足兩個，無法執行。\n\n" + detail,
-            )
+            self._hint(f"連續編號：選取的 {len(selected_nodes):,} 個標題裡，有 {len(skipped):,} 個找不到編號（{{}}{'…' if len(skipped) > 3 else ''}）",
+                       "、".join(node.text(0)[:12] for node in skipped[:3]))
             return
 
         anchor_number = plans[0]["current_number"]
@@ -630,7 +620,7 @@ class TocEditMixin:
         changes = [(plan, target) for plan, target in zip(plans, targets)
                   if plan["current_number"] != target]
         if not changes:
-            dialogs.info(self, "連續編號", "選取的項目編號本來就已經連續，不需要調整。")
+            self._hint("選取的編號已經連續，不需要調整")
             return
 
         marker_suffix = {"exclude": "[::X]", "include": "[::]",
@@ -772,8 +762,8 @@ class TocEditMixin:
         name = self.toc_full_labels.get(sections[0][2], sections[0][2].text(0))
         single = len(sections) == 1 and chapters <= 1
         if self._history_position < 0 and not dialogs.confirm(
-                self, "刪除章節", f"確定要刪除「{name}」和它的正文嗎？不能復原。" if single
-                else f"確定要刪除這 {chapters:,} 章和正文嗎？不能復原。"):
+                self, "刪除章節", "刪除這一章和它的正文" if single else f"刪除這 {chapters:,} 章和正文", "刪除後無法復原。",
+                file=name if single else "", yes="刪除", risk=True):
             return
 
         def kept_row(row):
@@ -888,7 +878,7 @@ class TocEditMixin:
         """把目標行標成目錄章節（行尾加 [::]；原本若是 [::X] 會一併換掉）。"""
         target = self._editor_target_line()
         if target is None:
-            dialogs.info(self, "一次限一個標題", "請選取（或把游標放在）單獨一行章節標題，避免將正文誤加到目錄。")
+            self._hint("加入目錄一次一行：把游標放在標題那一行")
             return
         clean_title = self._set_line_marker(target[0], "[::]")
         if clean_title is None:
@@ -904,7 +894,7 @@ class TocEditMixin:
         """把目標行移出目錄（行尾加 [::X]；原本若是 [::] 會一併換掉）。"""
         target = self._editor_target_line()
         if target is None:
-            dialogs.info(self, "一次限一行", "請選取（或把游標放在）單獨一行章節標題。")
+            self._hint("移出目錄一次一行：把游標放在標題那一行")
             return
         suffix = self._exclude_marker_for(target[0], target[1])
         clean_title = self._set_line_marker(target[0], suffix)

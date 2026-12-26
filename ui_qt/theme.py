@@ -292,6 +292,9 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     #dialogFooter {{
         background: {t.foot};
     }}
+    #statePage {{
+        background: {t.paper};
+    }}
     #divider {{
         background: {t.line};
         border: none;
@@ -304,8 +307,29 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     #columnTitle, #appTitle, QLabel#blockHead, QLabel#resultLine, QLabel[marked="true"] {{
         font-weight: 600;
     }}
-    #dialogIntro {{
+    #dialogIntro, #stateText {{
         color: {t.sub};
+    }}
+    /* 詢問：粗體寫發生什麼、檔名、內文；詳細資料是可以複製的原文 */
+    #progressName {{
+        font-weight: 600;
+    }}
+    #askHeadline {{
+        font-size: {FS_LG}px;
+        font-weight: 600;
+    }}
+    #askText[quiet="true"] {{
+        color: {t.sub};
+    }}
+    #askText[problem="true"] {{
+        color: {t.warn};
+    }}
+    #askDetails {{
+        background: {t.paper};
+        border: {LINE}px solid {t.line};
+        border-radius: {R_SM}px;
+        padding: {S8}px {S12}px;
+        font-size: {FS_SM}px;
     }}
     #fileLabel, #footerLabel, #badge, #menuHead, QLabel#confidence {{
         font-size: {FS_SM}px;
@@ -968,7 +992,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         padding: {S4}px {S8}px;
         font-size: {FS_SM}px;
     }}
-    QFrame#dropZone {{
+    QFrame#dropZone, QFrame#startDrop {{
         background: {t.paper};
         border: {FOCUS}px dashed {t.edge};
         border-radius: {R_LG}px;
@@ -976,7 +1000,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QFrame#dropZone[hot="true"] {{
         border: {FOCUS}px solid {t.key};
     }}
-    QLabel#dropZoneTitle {{
+    QLabel#dropZoneTitle, QLabel#stateTitle {{
         font-family: {font_css(BODY_FONTS)};
         font-size: {SERIF_PX}px;
         font-weight: 600;

@@ -3,13 +3,16 @@
 哪一種情況用哪一個元件見 DESIGN.md 的對照表。顏色在畫的時候才從 active_tokens() 取；換主題時
 refresh_theme(視窗) 會叫裡面每個有 refresh_theme 方法的元件重畫，元件不用自己記顏色。"""
 
+import math
+import re
+
 from PySide6.QtCore import (
     Property, QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
     QColor, QContextMenuEvent, QFont, QFontMetrics, QGuiApplication, QKeySequence, QMouseEvent, QPainter, QPainterPath, QPen, QTextBlockFormat,
-    QTextCharFormat, QTextCursor, QTextLayout, QWheelEvent,
+    QTextCharFormat, QTextCursor, QTextLayout, QTextOption, QWheelEvent,
 )
 from shiboken6 import isValid
 from PySide6.QtWidgets import (
@@ -774,6 +777,76 @@ class MiddleElidedLabel(ElidedLabel):
         return metrics.elidedText(self._full_text[:-len(tail)], Qt.TextElideMode.ElideRight, room) + tail
 
 
+def breakable_path(path: str) -> str:
+    """放在一句話裡的路徑（提示列）：加上看不見的斷行位置，窄的時候換行，不會被切掉。
+    平常在資料夾之間斷，連續很長的英文、數字才從中間斷。只能拿來顯示。"""
+    path = re.sub(r"([\\/])", "\\1\u200b", path)
+    return re.sub(r"[!-~]{20,}", lambda run: "\u200b".join(run[0]), path)
+
+
+class WrapAnywhereLabel(QWidget):
+    """會換行的檔名、路徑：連續的英文、數字中間也斷得開。QLabel 只在空格和中文字之間斷，長路徑會把視窗撐寬或被切掉。
+    裡面是使用者的檔名，不轉繁簡。"""
+
+    def __init__(self, text: str = "", parent=None, *, quiet: bool = False, align=Qt.AlignmentFlag.AlignLeft):
+        super().__init__(parent)
+        self._quiet, self._align = quiet, align
+        self._text = ""
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        self.setText(text)
+
+    def text(self) -> str:
+        return self._text
+
+    def setText(self, text: str):
+        self._text = text
+        self.setAccessibleName(text)
+        self.updateGeometry()
+        self.update()
+
+    def _lines(self, width: int):
+        """（排好的 QTextLayout, 從上面多少開始）一行一個（文字裡自己的換行也算）；最後是總高。"""
+        option = QTextOption(self._align)
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layouts, top = [], 0.0
+        for line_text in self._text.split("\n"):
+            layout = QTextLayout(line_text or " ", self.font())
+            layout.setTextOption(option)
+            start = top
+            layout.beginLayout()
+            while (line := layout.createLine()).isValid():
+                line.setLineWidth(max(1, width))
+                line.setPosition(QPointF(0, top - start))
+                top += line.height()
+            layout.endLayout()
+            layouts.append((layout, start))
+        return layouts, math.ceil(top)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._lines(width)[1]
+
+    def sizeHint(self):
+        metrics = self.fontMetrics()
+        lines = self._text.split("\n")
+        return QSize(max(metrics.horizontalAdvance(line) for line in lines) + 1, metrics.height() * len(lines))
+
+    def minimumSizeHint(self):
+        return QSize(0, self.fontMetrics().height())
+
+    def paintEvent(self, _event):
+        tokens = active_tokens()
+        painter = QPainter(self)
+        painter.setPen(QColor(tokens.sub if self._quiet else tokens.ink))
+        for layout, top in self._lines(self.width())[0]:
+            layout.draw(painter, QPointF(0, top))
+        painter.end()
+
+
 def fit_combo(combo: QComboBox):
     """下拉框至少放得下最長的選項：全域規則是不照選項撐寬（AppWidgetPolisher），選項都短的才用這個。"""
     metrics = combo.fontMetrics()
@@ -802,6 +875,7 @@ class _DialogEnterKey(QObject):
     1. 主要按鈕（objectName 是 primary）就是預設按鈕，在視窗顯示時才設定：按鈕還沒放進視窗就 setDefault 的話，
        QDialog 不知道有這顆預設按鈕，顯示時會改挑 Tab 順序的第一顆，按 Enter 就變成「取消」。
        套了樣式表時按鈕列會重排 Tab 順序，Windows 上剛好挑對，所以不能靠試跑一次沒事就當作沒問題。
+       做了退不回來的視窗把 default_button 設成取消那一顆。
     2. 工具視窗（enter_submits=False）：輸入框、數字框、表格裡按 Enter 只做那一欄自己的事（加標點、從範例產生…）。
        沒被吃掉的 Enter 會一路傳到對話框，按下主要按鈕（保存並重掃、刪除已勾選項目），視窗就關了或內容被改了。
        焦點在按鈕上時按 Enter 照常按那顆按鈕（按鈕自己會處理，不會傳到這裡）。
@@ -816,8 +890,9 @@ class _DialogEnterKey(QObject):
     def eventFilter(self, dialog, event):
         if event.type() == QEvent.Type.Show and not event.spontaneous():
             # 只看按鈕列的：內容裡也可能有一顆實心按鈕，它只管那一頁
-            primary = next((button for button in dialog.findChildren(QPushButton, "primary")
-                            if not self._body_host.isAncestorOf(button)), None)
+            primary = getattr(dialog, "default_button", None) or next(
+                (button for button in dialog.findChildren(QPushButton, "primary")
+                 if not self._body_host.isAncestorOf(button)), None)
             if primary is not None:
                 primary.setDefault(False)      # 已經標成預設的話，再設一次 Qt 會直接略過
                 primary.setDefault(True)
@@ -1114,6 +1189,8 @@ class Editor(QPlainTextEdit):
     port_changed = Signal()             # 文字區換了位置或大小（左右留白、欄寬、視窗）
     file_dropped = Signal(list)         # 拖進來的檔案（一次拖好幾個檔時是合併）
     file_drag_entered = Signal()        # 拖著檔案進到本文：開著檔案時主視窗會蓋上放置區
+    composing = Signal(bool)            # 沒有本文時用輸入法開始組字、取消組字
+    blank_confirmed = Signal()          # 沒有本文時按了 Enter：開始那一頁的主要動作
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1127,12 +1204,25 @@ class Editor(QPlainTextEdit):
         self._hidden_blocks: list = []
         self._side_margins = None
         self._first_line_gap = 0
+        self._blank = False              # 蓋著開始那一頁（set_blank）
         self._overlay = None             # 疊在文字上下的標記（proof_marks.ProofMarks）
         self._forwarding = False         # 正在把留白上的事件轉給文字區
         self._margin_drag = False        # 從留白按下去、還沒放開：拖進文字區也繼續轉
         self._read_colors()
         self.cursorPositionChanged.connect(self._reveal_cursor_block)
         self.verticalScrollBar().valueChanged.connect(self._place_margins)
+
+    # --- 沒有本文 -------------------------------------------------------
+
+    def set_blank(self, blank: bool):
+        """上面蓋著開始那一頁：打字、貼上照樣進來變成新文件；Enter 是那一頁的主要按鈕，空白、Tab 不算打字。"""
+        self._blank = blank
+        self.setTabChangesFocus(blank)
+
+    def inputMethodEvent(self, event):
+        super().inputMethodEvent(event)
+        if self.document().isEmpty():
+            self.composing.emit(bool(event.preeditString()))
 
     # --- 左右留白 -------------------------------------------------------
 
@@ -1441,6 +1531,10 @@ class Editor(QPlainTextEdit):
             return
         if event.matches(QKeySequence.StandardKey.Redo):
             self.redo_requested.emit()
+            return
+        if self._blank and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            if event.key() != Qt.Key.Key_Space:
+                self.blank_confirmed.emit()
             return
         if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
                 and event.modifiers() & Qt.KeyboardModifier.ShiftModifier):

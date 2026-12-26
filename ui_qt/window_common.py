@@ -27,13 +27,20 @@ DEFAULT_STRUCTURE_MODE = "自動判斷"
 # 能開的檔案：TXT，和只取文字的 Word（.docx）、EPUB、PDF；存檔一律是 TXT（或匯出 EPUB）
 OPENABLE_EXTENSIONS = (".txt", ".docx", ".epub", ".pdf")
 OPEN_FILE_FILTER = "文字檔 (*.txt *.docx *.epub *.pdf);;所有檔案 (*)"
-NOT_OPENABLE_MESSAGE = "請拖曳 TXT、Word（.docx）、EPUB 或 PDF 檔案。"
+OPENABLE_NAMES = "TXT、Word（.docx）、EPUB、PDF"
 WORD_ENCODING = "docx"        # detected_encoding 的值：Word 檔沒有文字編碼
 EPUB_ENCODING = "epub"        # EPUB 也一樣（裡面的 XHTML 自己宣告編碼）
 PDF_ENCODING = "pdf"          # PDF 也是（字是照字型對照表取出來的）
 # 讀取編碼的選單：名稱 → Python 的編碼名稱；「自動」是重新偵測
 ENCODING_CODECS = {"UTF-8": "utf-8", "UTF-16": "utf-16", "Big5": "big5", "GB18030": "gb18030"}
 ENCODING_CHOICES = ["自動", *ENCODING_CODECS]
+
+
+def encoding_label(codec: str) -> str:
+    """編碼在畫面上的名稱：選單上有的照選單寫（big5 → Big5）。"""
+    return next((name for name, value in ENCODING_CODECS.items() if value == codec), codec.upper())
+
+
 _PACKAGED_ENCODINGS = {".docx": WORD_ENCODING, ".epub": EPUB_ENCODING, ".pdf": PDF_ENCODING}
 
 
