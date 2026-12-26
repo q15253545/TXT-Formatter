@@ -1,8 +1,4 @@
-"""「非正文內容」（功能列「非正文」）、「標點校對」（功能列「標點」）兩張清單。
-
-目前是打開工具視窗的按鈕。「逐筆檢查」打開本文上方的逐筆檢查列（review_bar.py）：非正文內容一筆一筆跳過去看、
-刪掉；整批刪除在非正文內容視窗裡，可以先逐筆看過再刪。
-"""
+"""「標點校對」（功能列「標點」）：目前是打開工具視窗的按鈕。"""
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget

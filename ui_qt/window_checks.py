@@ -45,7 +45,7 @@ class ChecksMixin:
         base = (self._text_version, self._outline_generation)
         if kind == checks.AD:
             return (*base, frozenset(self._saved_ad_categories()), frozenset(self._saved_note_categories()),
-                    self._saved_repeat_settings())
+                    self._saved_repeat_shown() and self._saved_repeat_settings())
         return (*base, frozenset(self._saved_quote_kinds()))
 
     def check_ready(self, kind: str) -> bool:
@@ -79,7 +79,8 @@ class ChecksMixin:
         lines, title_rows = list(self.raw_lines), set(self.chapter_raw_map.values())
         if kind == checks.AD:
             return partial(checks.find_ads, lines, title_rows, self._saved_ad_categories(),
-                           self._saved_note_categories(), self._saved_repeat_settings())
+                           self._saved_note_categories(),
+                           self._saved_repeat_settings() if self._saved_repeat_shown() else None)
         if kind == checks.PUNCT:
             return partial(checks.find_punctuation, lines, title_rows, self._saved_quote_kinds())
         # 只帶一般的值進背景：nodes、group 裡有目錄項目（Qt 物件），不能在別的執行緒用、也不能在那裡釋放
@@ -126,6 +127,7 @@ class ChecksMixin:
         self._busy_timer.stop()
         self._checks_wait_toc = False
         self._word_labels, self._word_summary = {}, None
+        self._forget_findings()
 
     # ------------------------------------------------------------------ 標籤上的筆數
 
@@ -152,10 +154,12 @@ class ChecksMixin:
                 self.index_tabs.set_state(kind, busy=True)
 
     def _checks_follow_toc(self):
-        """目錄剛重建：照新的目錄重算。"""
+        """目錄剛重建：照新的目錄重算；清單上寫的章號先照新的目錄。"""
         self.checks.schedule(CHECK_SOON_MS)
         for kind in checks.ORDER:
             self._show_check_state(kind)
+        for panel in self.finding_panels.values():
+            panel.list.refresh_rows()
 
     def _checks_follow_settings(self):
         """檢查的類型、重複段落的條件改了：只有受影響的那一種過期，其他的不用重算。"""

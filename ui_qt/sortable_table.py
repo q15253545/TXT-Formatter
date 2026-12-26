@@ -37,13 +37,11 @@ CONFIDENCE_ORDER = {"高": 0, "中": 1, "低": 2}
 TABLE_ROW_LIMIT = 2000
 
 
-def carry_over(old_items, new_items, key, old_values: dict, strict_checks: bool = False) -> dict:
+def carry_over(old_items, new_items, key, old_values: dict) -> dict:
     """重新掃描後，把舊清單上的勾選（或選取）對到新清單：{舊的索引: 值} → {新的索引: 值}。
 
     照內容（key）對，一模一樣的內容照「第幾筆」對。同樣內容的筆數變了（有一處被改掉或新增），
-    就分不出誰是誰，那種內容一律不對，交給呼叫端照預設：寧可少勾，也不能勾到使用者沒勾過的地方。
-    strict_checks：值是「有沒有勾」、呼叫端的預設是勾選時用（同一句廣告貼了好幾次，刪掉勾選的那幾筆之後
-    筆數一定變）：筆數變了的內容，舊的每一筆都勾著才算勾，有一筆沒勾就全部不勾。"""
+    就分不出誰是誰，那種內容一律不對，交給呼叫端照預設：寧可少勾，也不能勾到使用者沒勾過的地方。"""
     def occurrences(items):
         seen = Counter()
         keys = []
@@ -56,16 +54,8 @@ def carry_over(old_items, new_items, key, old_values: dict, strict_checks: bool 
     old_keys, old_counts = occurrences(old_items)
     new_keys, new_counts = occurrences(new_items)
     by_key = {old_keys[index]: value for index, value in old_values.items()}
-    result = {index: by_key[item_key] for index, item_key in enumerate(new_keys)
-              if item_key in by_key and old_counts[item_key[0]] == new_counts[item_key[0]]}
-    if strict_checks:
-        all_checked = {}
-        for (content, _nth), value in by_key.items():
-            all_checked[content] = all_checked.get(content, True) and bool(value)
-        for index, (content, _nth) in enumerate(new_keys):
-            if index not in result and content in all_checked:
-                result[index] = all_checked[content]
-    return result
+    return {index: by_key[item_key] for index, item_key in enumerate(new_keys)
+            if item_key in by_key and old_counts[item_key[0]] == new_counts[item_key[0]]}
 
 
 def limit_rows(indices, priority=None):

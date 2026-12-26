@@ -125,8 +125,8 @@ class WindowStateMixin:
             "title_tail_allowed": self.title_tail_allowed,
             "title_tail_custom": self.title_tail_custom,
             "find_regex": self.find_bar.regex_button.isChecked(),
-            "review_types": sorted(self.review_bar.review_types()),
-            "mark_confidence": sorted(self.review_bar.mark_confidence()),
+            "finding_lists": {kind: panel.state() for kind, panel in self.finding_panels.items()},
+            "show_proof_marks": self.proof_action.isChecked(),
             # 取消預覽只暫停這本書：記住的是原本的開關
             "infer_volumes": (self._suspended_previews or (None, self._infer_volumes))[1],
             "merge_titles": (self._suspended_previews or (self._merge_titles, None))[0],
@@ -178,7 +178,8 @@ class WindowStateMixin:
         tail = state.get("title_tail_allowed")
         if isinstance(tail, str):
             self.title_tail_allowed = tail
-        for obsolete in ("splitter", "metadata_expanded"):      # 現在的畫面沒有對應的東西
+        # 現在的畫面沒有對應的東西
+        for obsolete in ("splitter", "metadata_expanded", "review_types", "mark_confidence"):
             state.pop(obsolete, None)
         for key, name in _WIDTH_KEYS.items():
             if isinstance(state.get(key), int):
@@ -205,12 +206,10 @@ class WindowStateMixin:
                 setattr(self, key, LEGACY_DEFAULT_TEMPLATES.get(state[key].strip(), state[key]))
         if state.get("filename_script") in SCRIPT_CHOICES:
             self.filename_script, self._filename_script_chosen = state["filename_script"], True
-        levels = state.get("mark_confidence")
-        if isinstance(levels, list):
-            self.review_bar.set_mark_confidence(set(levels))
-        # 逐筆檢查要看的類型（本文字色只在逐筆檢查時顯示，開程式時不會自己開始）
-        types = state.get("review_types")
-        if isinstance(types, list):
-            self.review_bar.set_review_types(set(types))
+        self._load_ad_settings()
+        lists = state.get("finding_lists")
+        for kind, panel in self.finding_panels.items():
+            panel.restore(lists.get(kind) if isinstance(lists, dict) else None)
+        self.proof_action.setChecked(bool(state.get("show_proof_marks", True)))
         # 還原過程中各項會寫狀態文字，最後統一改回來。
         self._show_status("準備就緒")

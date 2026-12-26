@@ -71,7 +71,6 @@ WARM_START_DELAY_MS = 500
 WARM_CHUNK_LINES = 600
 # Lines still to warm that are simply warmed on the spot when a scan window opens (about 0.3 s)
 WARM_NOW_LINES = 20000
-WARM_WAITING_SLICE = 0.04
 PENDING_LINE_MAP_LIMIT = 32     # 行號位移累積幾次就折成一張表（見 _push_line_map）
 MERGE_WARN_BYTES = 30_000_000   # 合併的檔合計超過這麼大先問（合成一份後排版、檢查都很慢）
 
@@ -83,18 +82,29 @@ _MARKER_REGEX = QRegularExpression(r"\s*\[::[XxWwTt]?\]\s*$")
 _HEADING_NUMBER_REGEX = re.compile(r"^第\s*" + CN_NUM_FLOAT_PATTERN + r"\s*[章回節节折幕卷集篇部]")
 
 
-_last_opcodes = (None, None)
+_KEEP_OPCODES = 6
+_known_opcodes: dict = {}          # 最近幾次的比對：復原、重做會再比一次同樣的兩份（方向相反）
+
+
+def _opcodes_key(old: list, new: list) -> tuple:
+    return len(old), len(new), hash(tuple(old)), hash(tuple(new))
+
+
+def _keep_opcodes(key: tuple, opcodes: list):
+    _known_opcodes.pop(key, None)
+    _known_opcodes[key] = opcodes
+    while len(_known_opcodes) > _KEEP_OPCODES:
+        del _known_opcodes[next(iter(_known_opcodes))]
 
 
 def _line_opcodes(old: list, new: list) -> list:
     """difflib 的 opcodes，但先跳過頭尾相同的行：打字、刪幾行廣告通常只動到中間一小段，
     整份十幾萬行交給 SequenceMatcher 要 0.15 秒，停下來存一步復原時會頓一下。
     autojunk 要開著（預設）：小說大量空行會讓比對退化成平方時間。"""
-    # 復原一步會比對同一組新舊內容兩次（放回游標、搬行號）：記住上一次的結果
-    global _last_opcodes
-    key = (len(old), len(new), hash(tuple(old)), hash(tuple(new)))
-    if _last_opcodes[0] == key:
-        return _last_opcodes[1]
+    key = _opcodes_key(old, new)
+    known = _known_opcodes.get(key)
+    if known is not None:
+        return known
     limit = min(len(old), len(new))
     start = 0
     while start < limit and old[start] == new[start]:
@@ -108,8 +118,39 @@ def _line_opcodes(old: list, new: list) -> list:
     opcodes += [(tag, a + start, b + start, c + start, d + start) for tag, a, b, c, d in middle]
     if end_old < len(old):
         opcodes.append(("equal", end_old, len(old), end_new, len(new)))
-    _last_opcodes = (key, opcodes)
+    _keep_opcodes(key, opcodes)
     return opcodes
+
+
+_BACKWARDS = {"equal": "equal", "replace": "replace", "delete": "insert", "insert": "delete"}
+
+
+def remember_line_rows(old: list, new: list, rows: list):
+    """改本文的函式知道新的每一行原本是第幾行（rows，由小到大；一行拆成好幾行時重複）：先記下來，接著的
+    _line_opcodes(old, new) 就不用比對。刪了上萬處的大檔，difflib 要七、八秒，而且相鄰兩行一樣時分不出刪的是哪一行。
+    反過來的（復原）一起記。"""
+    opcodes, row, position = [], 0, 0
+    while position < len(new):
+        origin = rows[position]
+        if origin > row:
+            opcodes.append(("delete", row, origin, position, position))
+            row = origin
+        start, first = position, row
+        if origin < row:                                       # 拆出來的第二段以後
+            while position < len(new) and rows[position] < row:
+                position += 1
+            opcodes.append(("insert", row, row, start, position))
+        elif old[row] != new[position]:
+            opcodes.append(("replace", row, row + 1, position, position + 1))
+            row, position = row + 1, position + 1
+        else:
+            while position < len(new) and rows[position] == row and old[row] == new[position]:
+                row, position = row + 1, position + 1
+            opcodes.append(("equal", first, row, start, position))
+    if row < len(old):
+        opcodes.append(("delete", row, len(old), len(new), len(new)))
+    _keep_opcodes(_opcodes_key(new, old), [(_BACKWARDS[tag], c, d, a, b) for tag, a, b, c, d in opcodes])
+    _keep_opcodes(_opcodes_key(old, new), opcodes)
 
 
 def _diff_line_mapper(opcodes):
@@ -117,14 +158,20 @@ def _diff_line_mapper(opcodes):
 
     沒變的行照位移換算；被刪掉或整段改寫的行，對應到那段改動之前的最後
     一行——目錄選取回復時就會自然落在前一個章節。"""
+    starts = [opcode[1] for opcode in opcodes]
+
     def map_line(index: int) -> int:
-        for tag, a, b, c, d in opcodes:
-            if a <= index < b:
-                if tag == "equal" or (tag == "replace" and b - a == d - c):
-                    return c + (index - a)
-                return c - 1
-        return index
+        position = bisect.bisect_right(starts, index) - 1
+        if position < 0 or index >= opcodes[position][2]:
+            return index
+        tag, a, b, c, d = opcodes[position]
+        return c + (index - a) if tag == "equal" or (tag == "replace" and b - a == d - c) else c - 1
     return map_line
+
+
+def same_row(row: int) -> int:
+    """整份替換、但行數和順序都沒變（繁簡轉換）：第幾行還是第幾行。"""
+    return row
 
 
 def _chapter_line_mapper(old_to_new: dict):
@@ -189,10 +236,6 @@ class _ToolDialogWatcher(QObject):
         if event.type() == QEvent.Type.WindowActivate:
             self._window._refresh_tool_dialog(watched)
         return False
-
-
-# 字色標示：本文停止變動這麼久之後才重掃
-MARK_SCAN_DELAY_MS = 800
 
 
 def _tree_depth(item) -> int:

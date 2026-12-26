@@ -299,7 +299,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
 
     /* ---------------- 純顯示的文字：不用主色、不上底色 */
-    #columnTitle, #appTitle, QLabel#blockHead, QLabel#reviewTitle, QLabel#resultLine {{
+    #columnTitle, #appTitle, QLabel#blockHead, QLabel#resultLine {{
         font-weight: 600;
     }}
     #dialogIntro {{
@@ -308,6 +308,14 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     #fileLabel, #footerLabel, #badge, #menuHead, QLabel#confidence {{
         font-size: {FS_SM}px;
         color: {t.sub};
+    }}
+    /* 清單最上面的說明行、空的狀態 */
+    #okLabel {{
+        color: {t.ok};
+        font-weight: 600;
+    }}
+    #warnLabel {{
+        font-weight: 600;
     }}
     #menuHead {{
         background: transparent;
@@ -395,6 +403,10 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         min-height: {CTL - 2 * LINE}px;
         padding: 0 {S12 - LINE}px;
     }}
+    QPushButton#strong[ctl="sm"] {{             /* 底列的主要動作：跟旁邊同高，字照一般大小 */
+        min-height: {CTL_SM - 2 * LINE}px;
+        font-size: {FS}px;
+    }}
     QPushButton#strong:hover {{
         background: {t.strong_hover};
     }}
@@ -416,7 +428,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         text-align: left;
         padding: 0 {S24 + S4}px 0 {S12}px;
     }}
-    QPushButton#menuButton[ctl="sm"] {{
+    QPushButton#menuButton[ctl="sm"], QPushButton#menuButton[ctl="xs"] {{
         padding: 0 {S24}px 0 {S8}px;
     }}
     /* 動作＋旁邊的箭頭：看起來是同一顆分兩半 */
@@ -573,6 +585,9 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
     QSpinBox {{
         padding-right: {S24}px;
+    }}
+    QSpinBox[ctl="sm"] {{
+        padding-right: 0;           /* 清單裡的只放兩位數：不另外留白，窄的清單才放得下兩個 */
     }}
     QSpinBox::up-button, QSpinBox::down-button {{
         subcontrol-origin: border;
@@ -759,7 +774,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QTreeWidget::item {{
         min-height: {ROW}px;
     }}
-    QListWidget#findResults, QListWidget#comboList {{
+    QListWidget#findResults, QListWidget#comboList, QListView#findingList {{
         background: transparent;
         border: none;
     }}
@@ -926,11 +941,6 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         background: {t.paper};
         border: {LINE}px solid {t.edge};
         border-radius: {R_SM}px;
-    }}
-    QFrame#reviewBar {{
-        background: transparent;
-        border: none;
-        border-bottom: {LINE}px solid {t.line};
     }}
     #reportPane {{
         background: {t.paper};

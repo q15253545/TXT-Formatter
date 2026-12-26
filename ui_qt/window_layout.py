@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, i18n
+from .ad_panel import AdPanel
 from .chapter_panel import ChapterPanel
 from .columns import Column, Columns, EncodingButton, PlaceBar, ZoomStepper, body_margins
 from .content_panel import ActionPanel
@@ -20,7 +21,6 @@ from .index_tabs import TOC as TOC_TAB, IndexTabs
 from .metadata_bar import MetadataBar
 from .notices import BodyNotices
 from .options_panel import OptionsPanel
-from .review_bar import ReviewBar
 from .theme import BAR, BODY_TOP, CTL, LINE, NARROW_BELOW, S8, S12, THEMES, WINDOW_MIN
 from .toc_tree import TocTree
 from .top_bar import ExportName, TopBar
@@ -33,7 +33,7 @@ from .window_common import ENCODING_CHOICES
 # 清單的代號：功能列、設定檔（side_panel）、_open_panel 都用這一組
 PANEL_KEYS = ("chapter", "ad", "punct", "options", "find")
 NO_FILE_TOC = "開啟檔案後顯示章節"      # 目錄是空的時寫的字：還沒開檔
-_BRIEF = 420               # 本文欄窄於這裡：編碼只寫名稱、逐筆檢查列不寫標題
+_BRIEF = 420               # 本文欄窄於這裡：編碼只寫名稱
 _ROOMY = 600               # 本文欄窄於這裡：收起行欄位
 
 
@@ -70,6 +70,7 @@ class WindowLayoutMixin:
         self._build_side_panels()
         self.toc_column = self._build_toc_column()
         self.body_column = self._build_body_column()
+        self._build_findings()
         self.columns = Columns(self.list_column, self.toc_column, self.body_column)
         self.list_column.hide()
         # 三欄上緣一條線；功能列沒有，標籤才像從清單邊上伸出來
@@ -119,9 +120,8 @@ class WindowLayoutMixin:
             ("F6", lambda: self._jump_zone(1)),
             ("Shift+F6", lambda: self._jump_zone(-1)),
             ("Esc", self._on_escape),
-            # 逐筆檢查：F8 下一筆（還沒開始就開始）、Shift+F8 上一筆
-            ("F8", lambda: self.goto_mark(True) if self.review_bar.is_active() else self.start_review()),
-            ("Shift+F8", lambda: self.goto_mark(False) if self.review_bar.is_active() else self.start_review()),
+            ("F8", lambda: self.step_findings(1)),
+            ("Shift+F8", lambda: self.step_findings(-1)),
         ):
             QShortcut(QKeySequence(keys), self, activated=slot)
 
@@ -272,11 +272,8 @@ class WindowLayoutMixin:
         self.options_panel.changed.connect(self._save_one_click_settings)
         self.options_panel.script_convert_requested.connect(self.open_script_convert_dialog)
 
-        self.ad_panel = ActionPanel("非正文內容", [("scan", "scan-search", "掃描非正文內容"),
-                                                 ("review", "step-forward", "逐筆檢查")])
+        self.ad_panel = AdPanel()
         self.punct_panel = ActionPanel("標點校對", [("check", "quote", "標點校對")])
-        self.ad_panel.requested.connect(
-            lambda key: self.open_ad_scan_dialog() if key == "scan" else self.start_review())
         self.punct_panel.requested.connect(lambda _key: self.open_quote_check_dialog())
 
         self.chapter_panel = ChapterPanel()
@@ -452,6 +449,12 @@ class WindowLayoutMixin:
         self.place_bar.locate_requested.connect(self._reveal_current_chapter)
         self._body_header_layout.addWidget(self.place_bar, 1)
         self.view_button, menu = self._view_button("本文的顯示")
+        self.proof_action = menu.addAction("校對標記")
+        self.proof_action.setCheckable(True)
+        self.proof_action.setChecked(True)
+        self.proof_action.toggled.connect(self._on_proof_marks_toggled)
+        self.proof_action.triggered.connect(
+            lambda on: self._show_status("已顯示校對標記：要刪、要改的字畫上紅筆，理由在右側" if on else "已隱藏校對標記"))
         self.whitespace_action = menu.addAction("內文空格")
         self.whitespace_action.setCheckable(True)
         self.whitespace_action.toggled.connect(self._on_whitespace_toggled)
@@ -464,16 +467,6 @@ class WindowLayoutMixin:
         self.markers_action.toggled.connect(self._on_markers_toggled)
         self._body_header_layout.addWidget(self.view_button)
         layout.addWidget(header)
-
-        # 逐筆檢查列：開始逐筆檢查時出現在本文正上方，要看的內容就在旁邊（不用回左邊的清單）
-        self.review_bar = ReviewBar()
-        self.review_bar.previous_requested.connect(lambda: self.goto_mark(False))
-        self.review_bar.next_requested.connect(lambda: self.goto_mark(True))
-        self.review_bar.delete_requested.connect(self.delete_current_mark)
-        self.review_bar.close_requested.connect(self.stop_review)
-        self.review_bar.types_changed.connect(self._on_review_types_changed)
-        self.review_bar.confidence_changed.connect(self._on_mark_confidence_changed)
-        layout.addWidget(self.review_bar)
 
         self.body_notices = BodyNotices()
         layout.addWidget(self.body_notices)
@@ -490,6 +483,9 @@ class WindowLayoutMixin:
         self.editor.redo_requested.connect(self._redo)
         self.editor.zoom_requested.connect(self._on_editor_zoom)
         self.editor.file_dropped.connect(self._open_dropped_file)
+        self._line_count = 1                # 本文幾行；整份替換的途中不逐次換算（_track_lines）
+        self._replacing_text = False
+        self.editor.document().contentsChange.connect(self._track_lines)
         self.editor.textChanged.connect(self._on_editor_text_changed)
         self.editor.verticalScrollBar().valueChanged.connect(self._on_body_scrolled)
         layout.addWidget(self.editor, 1)
@@ -532,7 +528,6 @@ class WindowLayoutMixin:
         self._body_header_layout.setContentsMargins(left, 0, S12, 0)
         self.cursor_position_label.setVisible(width >= _ROOMY)
         self.encoding_button.set_brief(width < _BRIEF)
-        self.review_bar.set_brief(width < _BRIEF)
         self.body_notices.set_left(left)
 
     def set_note_column(self, shown: bool):
@@ -577,6 +572,7 @@ class WindowLayoutMixin:
         if panel is not None:
             self._toc_in_front = False
         self._show_columns()
+        self._follow_current_list()
 
     def _open_panel(self, key: str | None):
         self._set_active_side_panel(self.side_panels.get(key))
@@ -685,16 +681,19 @@ class WindowLayoutMixin:
     # ---- Esc
 
     def _on_escape(self):
-        """Esc 一次收一樣，由近到遠：取消剪下 → 結束逐筆檢查 → 收起尋找取代 → 清掉本文上的跳轉底色
-        （從視窗點一列跳過來的）→ 收起開著的清單（窄視窗是切到目錄，清單不關）。"""
+        """Esc 一次收一樣，由近到遠：取消剪下 → 收起尋找取代 → 清掉本文上的跳轉底色（從視窗點一列跳過來的）
+        → 從本文回到檢查清單 → 清單的多選 → 目前這一筆 → 收起開著的清單（窄視窗是切到目錄，清單不關）。"""
+        listing = self.finding_panels.get(self._panel_visible())
         if self._cut_state is not None:
             self.cancel_cut()
-        elif self.review_bar.is_active():
-            self.stop_review()
         elif self._panel_visible() == "find":
             self.close_find_bar()
         elif self.editor.extraSelections() and not self._find_open():
             self.editor.setExtraSelections([])
+        elif listing is not None and self.editor.hasFocus():
+            listing.focus_target().setFocus(Qt.FocusReason.OtherFocusReason)
+        elif listing is not None and listing.let_go():
+            pass
         elif self._panel_visible() is not None:
             if self._narrow:
                 self._view_toc()

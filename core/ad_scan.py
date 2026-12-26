@@ -12,7 +12,7 @@ from .pacing import checkpoint, paced
 from .title_markers import strip_persistent_title_marker
 
 # 重複段落：預設「去掉空白後至少 12 個字、整本出現 3 次以上」才列出。
-# 掃描視窗的「重複段落」分頁可以調（太短的分段符號「……」「＊＊＊」會被大量列出）。
+# 非正文清單的「重複段落」標題下面可以調（太短的分段符號「……」「＊＊＊」會被大量列出）。
 REPEAT_MIN_LENGTH = 12
 REPEAT_MIN_COUNT = 3
 REPEAT_MAX_LENGTH = 180
@@ -35,9 +35,9 @@ AD_CATEGORY_LABELS = {
     # 轉存時表情符號之類的字變成「?」（「??今天放學後…」、單獨一行「??」）：拿掉問號，正文留著
     "lost": "轉存遺失的字（??）",
 }
-# 換字（不是刪行）的類型：本文字色、排版前的廣告提醒都不算它們
+# 換字（不是刪行）的類型：排版前的廣告提醒不算它們
 FIX_CATEGORIES = frozenset({"entity", "lost"})
-# 非正文內容視窗「作者感言與作品資訊」分頁只看這兩類；其餘在「廣告與網頁字元」「重複段落」分頁。
+# 作者感言與作品資訊：跟廣告分開掃（合在一起，相鄰的兩種會併成一大段）
 NOTE_CATEGORIES = ("author_note", "meta")
 AD_ONLY_CATEGORIES = tuple(key for key in AD_CATEGORY_LABELS if key not in NOTE_CATEGORIES)
 
@@ -791,7 +791,7 @@ _HTML_BREAK = re.compile(r"<\s*(?:br|hr)\b[^<>]{0,300}>|</?\s*(?:p|div|tr|table)
 
 def strip_html_tags(line: str) -> str:
     """拿掉網頁標籤：行內的（<b>、<span>…）直接拿掉；換行的標籤夾在兩段字中間時換成換行字元，
-    apply_candidates 套用時拆成好幾行。拆出來的空段不留（行首、行尾的 <br>）。"""
+    process_candidates 套用時拆成好幾行。拆出來的空段不留（行首、行尾的 <br>）。"""
     text = _HTML_TAG.sub("", _HTML_BREAK.sub("\n", line))
     if "\n" not in text:
         return text
@@ -898,33 +898,42 @@ def scan_ad_candidates(lines, enabled_categories=None, line_ranges=None, title_r
         candidates = sorted(candidates + extra, key=lambda item: (item["start"], item["end"]))
     if line_ranges is None:
         return candidates
-    return _clip_to_ranges(candidates, lines, line_ranges)
+    return clip_candidates(candidates, line_ranges)
 
 
-def apply_candidates(lines, candidates):
-    """把候選處理掉，回傳（新的整份行, 刪了幾行, 換了幾行）：有 fix 的（網頁字元碼、夾在正文裡的網址片段）
-    那一行換成 fix（fix 裡的「
-」拆成好幾行），其餘刪掉 start～end 整段（重疊、相鄰的併成一段）。那一行跟掃描時不一樣（本文改過）的
-    fix 不套用。掃描視窗的「處理已勾選項目」與逐筆檢查的「刪除這筆」共用。"""
+def _edge_blanks(lines) -> tuple:
+    """開頭、結尾各有幾行空行。"""
+    lead = next((index for index, line in enumerate(lines) if line.strip()), len(lines))
+    trail = next((index for index, line in enumerate(reversed(lines)) if line.strip()), len(lines))
+    return lead, trail
+
+
+def process_candidates(lines, candidates) -> tuple:
+    """把候選處理掉：有 fix 的（網頁字元碼、夾在正文裡的網址片段）那一行換成 fix（fix 裡的「\n」拆成好幾行），
+    其餘刪掉 start～end 整段（重疊的只刪一次）。那一行跟掃描時不一樣（本文改過）的 fix 不套用。
+    刪掉開頭、結尾的廣告而露出來的空行一起拿掉；原本就有的頭尾空行不是這次處理的範圍，留著。
+    回傳（新的整份行, 新的每一行原本是第幾行, 刪了幾行）。"""
     result = list(lines)
-    replaced = 0
+    dropped = bytearray(len(result))
     for candidate in candidates:
-        if candidate.get("fix") is not None and result[candidate["start"]] == candidate["preview"]:
-            result[candidate["start"]] = candidate["fix"]
-            replaced += 1
-    merged = []
-    for start, end in sorted((c["start"], c["end"]) for c in candidates if c.get("fix") is None):
-        if merged and start <= merged[-1][1] + 1:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    for start, end in reversed(merged):
-        del result[start:end + 1]
+        start, end = candidate["start"], min(candidate["end"], len(result) - 1)
+        if candidate.get("fix") is None:
+            dropped[start:end + 1] = b"\1" * (end + 1 - start)
+        elif result[start] == candidate["preview"]:
+            result[start] = candidate["fix"]
+    rows = [row for row in range(len(result)) if not dropped[row]]
+    result = [result[row] for row in rows]
     removed = len(lines) - len(result)
     if any("\n" in line for line in result):
         # 換行標籤拆成的好幾行（strip_html_tags）：最後才拆，上面的行號都還是原本的
-        result = [part for line in result for part in line.split("\n")]
-    return result, removed, replaced
+        split = [(part, row) for line, row in zip(result, rows) for part in line.split("\n")]
+        result, rows = [part for part, _row in split], [row for _part, row in split]
+    lead, trail = _edge_blanks(lines)
+    new_lead, new_trail = _edge_blanks(result)
+    if new_lead == len(result):
+        return [], [], removed           # 整份都刪光了
+    first, last = max(0, new_lead - lead), len(result) - max(0, new_trail - trail)
+    return result[first:last], rows[first:last], removed
 
 
 def _drop_front_matter(candidates, lines, title_rows):
@@ -942,7 +951,7 @@ def _drop_front_matter(candidates, lines, title_rows):
             if not (candidate["end"] < first_title and set(candidate["types"]) <= informational)]
 
 
-def _clip_to_ranges(candidates, lines, line_ranges):
+def clip_candidates(candidates, line_ranges):
     """只留下跟選取範圍有交集的候選，並把範圍外的行切掉。
 
     不切的話，選了第三章卻刪掉跨到第四章的段落，等於偷偷改了沒選的地方。"""
@@ -955,6 +964,7 @@ def _clip_to_ranges(candidates, lines, line_ranges):
             ranges.append((start, end))
     kept = []
     for candidate in candidates:
+        rows = candidate["preview"].split("\n")            # preview 就是 start～end 那幾行
         for start, end in ranges:
             new_start = max(candidate["start"], start)
             new_end = min(candidate["end"], end - 1)
@@ -962,7 +972,7 @@ def _clip_to_ranges(candidates, lines, line_ranges):
                 continue
             clipped = dict(candidate)
             clipped["start"], clipped["end"] = new_start, new_end
-            clipped["preview"] = "\n".join(lines[new_start:new_end + 1])
+            clipped["preview"] = "\n".join(rows[new_start - candidate["start"]:new_end + 1 - candidate["start"]])
             clipped["line"] = new_start + 1
             kept.append(clipped)
             # 不停在第一段：同一個候選可能跟好幾個選取的章節都有交集

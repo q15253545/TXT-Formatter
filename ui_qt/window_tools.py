@@ -1,5 +1,4 @@
-"""主視窗：工具視窗（字數、重複章節、非正文內容、標點校對、繁簡轉換、
-辨識章節（含可疑章節）、新增章節）與本文字色標示。
+"""主視窗：工具視窗（字數、重複章節、標點校對、繁簡轉換、辨識章節（含可疑章節）、新增章節…）。
 
 工具視窗是非模式的：開著也能改本文，切回視窗時照文字版本決定要不要重算（_open_tool_dialog）。
 MainWindow 的一部分（mixin），只用 MainWindow 的屬性與方法。"""
@@ -9,13 +8,9 @@ import os
 
 import shiboken6
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextFormat
+from PySide6.QtGui import QColor, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QTableWidget, QTextEdit
 
-from core.ad_scan import (
-    AD_CATEGORY_LABELS, AD_ONLY_CATEGORIES, FIX_CATEGORIES, NOTE_CATEGORIES, REPEAT_MIN_COUNT,
-    REPEAT_MIN_LENGTH, apply_candidates, scan_ad_candidates,
-)
 from core.chapter_update import (
     LONGER, MISSING, NEW, append_all, apply_update, dominant_script, plan_update, toc_entries,
 )
@@ -30,9 +25,8 @@ from core.structure_builder import build_document_structure
 from core.insert_suggestions import get_insert_suggestions
 
 from . import dialogs, i18n
-from .app_log import action, native_dialog, timed
-from .background import menu_open, prefer_foreground, user_busy
-from .ad_scan_dialog import AdScanDialog
+from .app_log import action, native_dialog
+from .background import prefer_foreground, user_busy
 from .chapter_update_dialog import APPEND_ALL, OTHER_FILE, ChapterUpdateDialog
 from .duplicate_chapters_dialog import DuplicateChaptersDialog
 from .insert_title_dialog import InsertTitleDialog
@@ -40,7 +34,7 @@ from .quote_check_dialog import QuoteCheckDialog
 from .script_convert_dialog import ScriptConvertDialog
 from .recognition_dialog import RecognitionDialog
 from .word_count_dialog import WordCountDialog
-from .window_common import AUTO_TOC_REFRESH_SECONDS, MARK_SCAN_DELAY_MS, OPEN_FILE_FILTER, packaged_encoding
+from .window_common import AUTO_TOC_REFRESH_SECONDS, OPEN_FILE_FILTER, packaged_encoding, remember_line_rows, same_row
 
 
 class ToolWindowsMixin:
@@ -173,9 +167,11 @@ class ToolWindowsMixin:
             # 累積到主視窗關閉為止。
             dialog.deleteLater()
 
-    def _replace_text_from_tool(self, lines: list):
-        """工具對話框改完的整份本文：拆行、接行、刪行會改變行數，交給
-        _sync_raw_lines 比對新舊兩版搬章節狀態。"""
+    def _replace_text_from_tool(self, lines: list, rows=None):
+        """清單、工具視窗改完的整份本文：拆行、接行、刪行會改變行數，交給
+        _sync_raw_lines 比對新舊兩版搬章節狀態。rows：新的每一行原本是第幾行，知道就給，不用比對。"""
+        if rows is not None:
+            remember_line_rows(self.raw_lines, lines or [""], rows if lines else [0])
         self._set_editor_text("\n".join(lines), "diff")
         self._sync_raw_lines()
         self._rebuild_toc()
@@ -219,7 +215,7 @@ class ToolWindowsMixin:
 
         def create():
             dialog = DuplicateChaptersDialog(self.raw_lines, set(self.chapter_raw_map.values()), self)
-            dialog.groupHighlighted.connect(self._highlight_ad_candidate)
+            dialog.groupHighlighted.connect(self._highlight_lines)
             dialog.mergeReady.connect(lambda lines, d=dialog: self._apply_duplicate_merge(d, lines))
             return dialog
 
@@ -238,277 +234,6 @@ class ToolWindowsMixin:
         self._replace_text_from_tool(lines)
         self._refresh_tool_dialog(dialog)
         self._notify_done(f"已刪除未保留的章節（共 {removed:,} 行）")
-
-    def _saved_ad_categories(self) -> set:
-        """非正文內容視窗「廣告與網頁字元」分頁記住的偵測類型（不含重複段落，那在自己的分頁）；沒記過就全部。"""
-        own = {key for key in AD_ONLY_CATEGORIES if key != "repeat"}
-        saved = self._ui_state.get("ad_categories")
-        return set(saved) & own if isinstance(saved, list) else own
-
-    def _saved_note_categories(self) -> set:
-        saved = self._ui_state.get("note_categories")
-        return set(saved) & set(NOTE_CATEGORIES) if isinstance(saved, list) else set(NOTE_CATEGORIES)
-
-    def _saved_repeat_settings(self):
-        saved = self._ui_state.get("repeat_settings")
-        if (isinstance(saved, list) and len(saved) == 2
-                and all(isinstance(value, int) and value > 0 for value in saved)):
-            return saved[0], saved[1]
-        return REPEAT_MIN_LENGTH, REPEAT_MIN_COUNT
-
-    @action
-    def open_ad_scan_dialog(self):
-        """非正文內容視窗：廣告與網頁字元、作者感言與作品資訊、重複段落三個分頁。"""
-        if not self.editor.toPlainText().strip():
-            return
-        self._sync_raw_lines()
-        toc_behind = self._toc_behind()
-        spans = self._selected_section_spans()
-
-        def create():
-            # Caches still warming (a large file opened moments ago), or the outline is behind the text (a large
-            # file just edited): show the dialog now and scan when both are ready
-            waits = {"warm": self._caches_cold(), "toc": toc_behind}
-            dialog = AdScanDialog(self.raw_lines, self, selected_ranges=spans,
-                                  selected_count=self._selected_chapter_count(),
-                                  ad_categories=self._saved_ad_categories(),
-                                  note_categories=self._saved_note_categories(),
-                                  title_rows=set(self.chapter_raw_map.values()),
-                                  repeat_settings=self._saved_repeat_settings(), defer_scan=any(waits.values()))
-
-            def ready(what):
-                waits[what] = False
-                # the dialog may have been closed (and deleted) by the time it's ready
-                if not shiboken6.isValid(dialog):
-                    return
-                if what == "toc":
-                    reload(dialog)          # current headings and chapter scope
-                    dialog._tool_version = self._text_version
-                if not any(waits.values()):
-                    dialog.start_scan()
-
-            if waits["warm"]:
-                self._when_warm(lambda: ready("warm"))
-            if waits["toc"]:
-                self._when_toc_current(lambda: ready("toc"))
-            dialog.candidateHighlighted.connect(self._highlight_ad_candidate)
-            dialog.deletionReady.connect(lambda lines, d=dialog: self._apply_ad_deletion(d, lines))
-            dialog.reviewRequested.connect(self._review_from_scan)
-            return dialog
-
-        def reload(dialog):
-            ranges, count = self._tool_scope()
-            dialog.reload(self.raw_lines, ranges, count, title_rows=set(self.chapter_raw_map.values()))
-
-        def on_closed(dialog, _accepted):
-            self._ui_state["ad_categories"] = sorted(dialog.enabled_categories())
-            self._ui_state["note_categories"] = sorted(dialog.note_categories())
-            self._ui_state["repeat_settings"] = list(dialog.repeat_settings())
-            if self.review_bar.marking():
-                self._schedule_mark_scan(0)      # 勾選的類型可能變了，照新的重標
-            self._checks_follow_settings()
-
-        self._open_tool_dialog("ad_scan", create, reload, on_closed)
-
-    @action
-    def start_review(self):
-        """開始逐筆檢查：本文上方出現逐筆檢查列、用字色標出非正文內容，掃好就跳到游標後面的第一筆。
-        已經在檢查時就跳到下一筆。"""
-        if not self.raw_lines or not any(line.strip() for line in self.raw_lines):
-            return
-        if self.review_bar.is_active():
-            self.goto_mark(True)
-            return
-        self.review_bar.set_active(True)
-        self._mark_advance_pending = True
-        self._on_marking_changed()
-        self._show_status("逐筆檢查：F8 下一筆、Shift+F8 上一筆，Esc 結束；要看哪幾類在「篩選」裡勾（顏色定義見說明）")
-
-    def _review_from_scan(self, kind: str, row: int):
-        """非正文內容視窗的「在本文逐筆檢查」：篩選確定有勾那一類（從重複段落分頁按，預設不看重複段落就什麼都找不到），
-        表格選到一筆時從那一筆開始（游標放到那一行，逐筆檢查從游標接著找）。"""
-        types = self.review_bar.review_types()
-        if kind not in types:
-            self.review_bar.set_review_types(types | {kind})
-            self._on_review_types_changed()
-        self._focus_editor_from_tool()
-        if row >= 0:
-            self._jump_to_line(row + 1)
-        if self.review_bar.is_active():
-            self._mark_current = -1
-            self.goto_mark(True)
-        else:
-            self.start_review()
-
-    def stop_review(self):
-        """結束逐筆檢查：逐筆檢查列收起來，本文的字色一起收掉。"""
-        if not self.review_bar.is_active():
-            return
-        self.review_bar.set_active(False)
-        self._mark_advance_pending = False
-        self._mark_pending_step = None
-        self.editor.setExtraSelections([])
-        self._on_marking_changed()
-        self._show_status("已結束逐筆檢查")
-
-    def _on_review_types_changed(self):
-        """逐筆檢查的「篩選」換了類型：記下來，照新的類型重掃（信心只要重新篩，見 _on_mark_confidence_changed）。"""
-        self._ui_state["review_types"] = sorted(self.review_bar.review_types())
-        self._mark_current = -1
-        self._on_marking_changed()
-
-    def _on_marking_changed(self):
-        """逐筆檢查開始、結束或換了類型：沒有要標的就清掉字色，否則重掃。"""
-        kinds = self.review_bar.marking()
-        if not kinds:
-            self._mark_candidates = {"ad": [], "note": []}
-            self._mark_rows = {"ad": set(), "note": set()}
-            self._mark_timer.stop()
-            self._mark_rows_version = None
-            self._mark_current = -1
-        self._refresh_title_formats()
-        self._update_mark_position()
-        if kinds:
-            self._schedule_mark_scan(0)
-
-    def _on_mark_confidence_changed(self):
-        """逐筆檢查的信心篩選：掃描結果不變，重新篩出要上色、要跳轉的那幾筆就好。"""
-        self._ui_state["mark_confidence"] = sorted(self.review_bar.mark_confidence())
-        self._mark_current = -1
-        self._refresh_mark_rows()
-        self._refresh_title_formats()
-        self._update_mark_position()
-
-    def _mark_targets(self) -> list:
-        """本文字色標出來、逐筆檢查可以一筆一筆跳過去的候選（照信心篩選），照位置排好。
-        掃描結果不是這一版本文的（剛改過、還在重掃）就沒有。"""
-        if not self._mark_results_current():
-            return []
-        levels = self.review_bar.mark_confidence()
-        found = [candidate for kind in ("ad", "note") for candidate in self._mark_candidates[kind]
-                 if candidate["confidence"] in levels]
-        return sorted(found, key=lambda candidate: (candidate["start"], candidate["end"]))
-
-    def _mark_results_current(self) -> bool:
-        """掃描結果對應的是目前這一版本文、目前目錄認出的標題行。"""
-        return (self._mark_rows_version == self._text_version
-                and self._mark_rows_generation == self._outline_generation)
-
-    def _refresh_mark_rows(self):
-        """照信心篩選把候選換成要上色的行；同一行兩種都是用廣告的顏色。"""
-        levels = self.review_bar.mark_confidence()
-        rows = {}
-        for kind in ("ad", "note"):
-            rows[kind] = {row for candidate in self._mark_candidates[kind] if candidate["confidence"] in levels
-                          for row in range(candidate["start"], candidate["end"] + 1)}
-        self._mark_rows = {"ad": rows["ad"], "note": rows["note"] - rows["ad"]}
-
-    def _update_mark_position(self):
-        targets = self._mark_targets()
-        if not 0 <= self._mark_current < len(targets):
-            self._mark_current = -1
-        info = ""
-        if self._mark_current >= 0:
-            candidate = targets[self._mark_current]
-            labels = "、".join(i18n.T(AD_CATEGORY_LABELS[key]) for key in AD_CATEGORY_LABELS if key in candidate["types"])
-            info = f"{labels} · {i18n.T(candidate['confidence'] + '信心')}"
-        self.review_bar.set_position(self._mark_current, len(targets), info)
-
-    @action
-    def goto_mark(self, forward: bool):
-        """逐筆檢查的上一筆／下一筆：從游標的位置接著找（跟尋找取代一樣），到底了繞回另一頭。"""
-        targets = self._mark_targets()
-        if not targets:
-            self._mark_current = -1
-            self._update_mark_position()
-            if self._mark_scan_running or self._mark_timer.isActive():
-                # 刪掉一筆、改了本文之後會重掃（大檔要零點幾秒）：這時按的記下來，掃好就跳，不用再按一次
-                self._mark_pending_step = forward
-                self._show_status("正在重新尋找要檢查的內容，完成後跳到" + ("下一筆" if forward else "上一筆"))
-            else:
-                self._show_status("沒有要檢查的內容（逐筆檢查的篩選、非正文內容視窗勾的偵測類型都會影響）")
-            return
-        row = self.editor.textCursor().blockNumber()
-        current = targets[self._mark_current] if 0 <= self._mark_current < len(targets) else None
-        if current is not None and current["start"] <= row <= current["end"]:
-            index = (self._mark_current + (1 if forward else -1)) % len(targets)
-        elif forward:
-            index = next((i for i, candidate in enumerate(targets) if candidate["start"] > row
-                          or (candidate["start"] == row and current is None)), 0)
-        else:
-            index = next((i for i in range(len(targets) - 1, -1, -1) if targets[i]["start"] < row), len(targets) - 1)
-        self._mark_current = index
-        candidate = targets[index]
-        self._jump_to_line(candidate["start"] + 1)
-        self._highlight_ad_candidate(candidate["start"], candidate["end"])
-        self._update_mark_position()
-
-    @action
-    def delete_current_mark(self):
-        """逐筆檢查的「刪除這筆」：跟掃描視窗的刪除一樣處理（夾在正文裡的網址只刪那一段），重掃完自動跳到下一筆。"""
-        targets = self._mark_targets()
-        if not 0 <= self._mark_current < len(targets):
-            self._show_status("先按上一筆／下一筆選一筆")
-            return
-        candidate = targets[self._mark_current]
-        lines, removed, _replaced = apply_candidates(self.raw_lines, [candidate])
-        self.editor.setExtraSelections([])
-        self._replace_text_from_tool(lines)
-        cursor = self.editor.textCursor()
-        block = self.editor.document().findBlockByNumber(min(candidate["start"], self.editor.document().blockCount() - 1))
-        cursor.setPosition(block.position())
-        self.editor.setTextCursor(cursor)
-        self._mark_current = -1
-        self._mark_advance_pending = True
-        self._update_mark_position()
-        what = f"刪除 {removed} 行" if removed else "刪除夾在正文裡的那一段"
-        self._notify_done(f"已{what}")
-
-    def _schedule_mark_scan(self, delay_ms: int = MARK_SCAN_DELAY_MS):
-        if not self.raw_lines or not any(line.strip() for line in self.raw_lines):
-            return
-        self._mark_timer.start(delay_ms)
-
-    def _start_mark_scan(self):
-        """在背景執行緒掃描（大檔要將近一秒），掃完才回到主執行緒上色。
-        掃描期間本文又改了：結果作廢，等這一輪結束再掃一次。"""
-        kinds = self.review_bar.marking()
-        if not kinds:
-            return
-        if self._mark_scan_running:
-            self._mark_scan_pending = True
-            return
-        self._sync_raw_lines()
-        lines = list(self.raw_lines)
-        version = self._text_version
-        self._mark_scan_generation = self._outline_generation
-        # 目錄過期（剛改過本文）：在同一個背景執行緒裡連目錄一起辨識，畫面只負責把結果畫上去
-        # （在畫面上重建目錄，大檔要半秒以上）。
-        toc_ctx = None
-        title_rows = set(self.chapter_raw_map.values())
-        if self._toc_text_version != version:
-            toc_ctx = self._context_snapshot(lines)
-        # 網頁字元碼只是換字，不是廣告：不標廣告色。重複段落要在逐筆檢查的篩選勾了才標（多半是作者慣用的句子）
-        types = self.review_bar.review_types()
-        ad_categories = ((self._saved_ad_categories() - FIX_CATEGORIES if "ad" in types else set())
-                         | ({"repeat"} if "repeat" in types else set()))
-        note_categories = self._saved_note_categories() if "note" in types else set()
-        min_length, min_count = self._saved_repeat_settings()
-        self._mark_scan_running = True
-
-        def work():
-            structure = None
-            rows = title_rows
-            if toc_ctx is not None:
-                structure = build_document_structure(toc_ctx, apply_format=False, write_text=False)
-                rows = set(structure.chapter_raw_map.values())
-            ad_found = scan_ad_candidates(lines, ad_categories, None, rows, repeat_min_length=min_length,
-                                          repeat_min_count=min_count) if ad_categories else []
-            note_found = scan_ad_candidates(lines, note_categories, None, rows) if note_categories else []
-            return ad_found, note_found, structure
-
-        self._background.start("mark-scan", work, lambda result: self._on_mark_scan_finished(
-            *((version, *result) if result is not None else (-1, [], [], None))))
 
     def _context_snapshot(self, lines):
         """給背景執行緒辨識章節用的設定副本：畫面這邊之後再改規則，也不會改到正在用的那一份。"""
@@ -564,70 +289,8 @@ class ToolWindowsMixin:
         if self._toc_waiters:
             self._start_toc_build()     # 目錄已經跟上就直接呼叫等待中的；本文又改了就再辨識一次
 
-    @timed
-    def _on_mark_scan_finished(self, version: int, ad_found, note_found, structure=None):
-        if structure is not None and version == self._text_version and menu_open():
-            QTimer.singleShot(50, self, lambda: self._on_mark_scan_finished(version, ad_found, note_found, structure))
-            return
-        self._mark_scan_running = False
-        if (self._mark_scan_pending or version != self._text_version
-                or self._mark_scan_generation != self._outline_generation):
-            self._mark_scan_pending = False
-            if self.review_bar.marking() and version != -1:
-                self._schedule_mark_scan()
-            return
-        kinds = self.review_bar.marking()
-        if not kinds:
-            return
-        self._mark_candidates = {"ad": list(ad_found), "note": list(note_found)}
-        self._refresh_mark_rows()
-        if structure is not None and self._toc_text_version != version:
-            self._populate_tree(structure, rescan_marks=False)
-            self._warn_timed_out_rules()
-        self._mark_rows_version = version
-        self._mark_rows_generation = self._outline_generation
-        self._refresh_title_formats()
-        self._update_mark_position()
-        # 剛用「刪除這筆」刪掉一筆（接著停在下一筆），或重掃時按了上一筆／下一筆：重掃好了，照按的方向跳。
-        # 刪掉之後又按了下一筆也只跳一次：刪掉那筆的下一筆就是使用者要的那一筆。
-        step = self._mark_pending_step if self._mark_pending_step is not None else (
-            True if self._mark_advance_pending else None)
-        self._mark_advance_pending = False
-        self._mark_pending_step = None
-        if step is not None and self._mark_targets():
-            self.goto_mark(step)
-
-    def _apply_mark_colors(self, cursor: QTextCursor):
-        """把掃描到的廣告／作者感言那幾行換成對應的字色（章節標題不動）。
-        只在掃描結果對應的就是目前這一版本文時才畫：行號過期會標錯行。"""
-        if not self.review_bar.marking() or not self._mark_results_current():
-            return
-        document = self.editor.document()
-        title_rows = set(self.chapter_raw_map.values())
-        for key, color in (("note", self.tokens.warn), ("ad", self.tokens.mark)):
-            fmt = QTextCharFormat()
-            fmt.setForeground(QColor(color))
-            for row in sorted(self._mark_rows[key] - title_rows):
-                block = document.findBlockByNumber(row)
-                if not block.isValid() or block.length() <= 1:
-                    continue
-                cursor.setPosition(block.position())
-                cursor.setPosition(block.position() + block.length() - 1, QTextCursor.MoveMode.KeepAnchor)
-                cursor.mergeCharFormat(fmt)
-
-    @action
-    def _apply_ad_deletion(self, dialog, lines: list):
-        if self._refresh_tool_dialog(dialog):
-            dialogs.info(dialog, "本文已修改", "本文在掃描之後改過了，已經重新掃描，請確認勾選的項目後再按一次。")
-            return
-        removed, replaced = dialog.result_summary
-        self.editor.setExtraSelections([])
-        self._replace_text_from_tool(lines)
-        self._refresh_tool_dialog(dialog)
-        done = ([f"刪除 {removed} 行"] if removed else []) + ([f"換回 {replaced} 行的網頁字元碼"] if replaced else [])
-        self._notify_done("已" + "、".join(done or ["處理完成"]))
-
-    def _highlight_ad_candidate(self, start_line: int, end_line: int):
+    def _highlight_lines(self, start_line: int, end_line: int):
+        """工具視窗點了一筆：本文捲過去，那幾行加上目前這一筆的黃底（0 起算、含尾）。"""
         document = self.editor.document()
         start_block = document.findBlockByNumber(start_line)
         end_block = document.findBlockByNumber(end_line)
@@ -762,7 +425,7 @@ class ToolWindowsMixin:
         # 逐字轉換，行數與行的順序都沒變，所以 raw_lines 直接換掉就好，
         # 不用跑 _adopt_lines 的 difflib 比對，章節狀態的行號也原封不動。
         self.raw_lines = generated.split("\n")
-        self._set_editor_text(generated, lambda row: row)
+        self._set_editor_text(generated, same_row)
         self._mark_synced(generated)
         # 章節標題的字變了，目錄要重新辨識。
         self._rebuild_toc()
@@ -919,7 +582,7 @@ class ToolWindowsMixin:
 
     def _jump_to_line(self, line_number: int):
         """跳到某一行並整行反白（檢查清單點選用，1 起算）。"""
-        self._highlight_ad_candidate(line_number - 1, line_number - 1)
+        self._highlight_lines(line_number - 1, line_number - 1)
 
     @action
     def open_recognition_dialog(self):
@@ -936,7 +599,7 @@ class ToolWindowsMixin:
                                        title_tail_custom=self.title_tail_custom,
                                        disabled_words=self.disabled_words, max_title_length=self.max_title_length,
                                        special_levels=self.special_levels, structure=self.structure_mode)
-            dialog.candidateHighlighted.connect(self._highlight_ad_candidate)
+            dialog.candidateHighlighted.connect(self._highlight_lines)
             return dialog
 
         def reload(dialog):
@@ -992,7 +655,7 @@ class ToolWindowsMixin:
         added = sum(1 for old, new in zip(self.raw_lines, result_lines) if old != new)
         generated = "\n".join(result_lines)
         self.raw_lines = list(result_lines)
-        self._set_editor_text(generated, lambda row: row)
+        self._set_editor_text(generated, same_row)
         self._mark_synced(generated)
         # 卷級格式逐行加入時要設成卷；[::] 本身只代表「這一行是標題」。
         self.force_lv1_chapters |= volume_rows

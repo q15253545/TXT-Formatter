@@ -951,6 +951,40 @@ class _ThemedIcon:
         super().changeEvent(event)
 
 
+class Spinner(QWidget):
+    """檢查中的轉圈（功能列標籤上的由 index_tabs 自己畫）；看不到的時候不轉。"""
+
+    _EVERY_MS, _STEP = 60, 24
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(ICON, ICON)
+        self._angle = 0
+        self._timer = QTimer(self)
+        self._timer.setInterval(self._EVERY_MS)
+        self._timer.timeout.connect(self._turn)
+
+    def _turn(self):
+        self._angle = (self._angle + self._STEP) % 360
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._timer.start()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.translate(ICON / 2, ICON / 2)
+        painter.rotate(self._angle)
+        icons.make_icon("loader-circle", active_tokens().sub, ICON).paint(painter, QRect(-ICON // 2, -ICON // 2, ICON, ICON))
+        painter.end()
+
+
 # 大家都認得的標準圖示可以沒有底；其他只有圖示的按鈕要有淡底，靜止時就看得出能按
 _BARE_ICONS = {"undo-2", "redo-2", "refresh-cw", "fold-vertical", "unfold-vertical", "arrow-up-to-line",
                "arrow-down-to-line", "chevron-left", "chevron-right", "ellipsis", "locate", "x"}
@@ -987,7 +1021,7 @@ class IconTextButton(_ThemedIcon, QPushButton):
 
 
 class CardButton(_ThemedIcon, QPushButton):
-    """清單欄裡的一般按鈕（掃描非正文內容、辨識章節…）：圖示、文字靠左，上下好幾顆時圖示才對得齊。"""
+    """清單欄裡的一般按鈕（辨識章節、標點校對…）：圖示、文字靠左，上下好幾顆時圖示才對得齊。"""
 
     def __init__(self, icon_name: str, text: str, *, parent=None):
         super().__init__(text, parent)
@@ -998,6 +1032,8 @@ class CardButton(_ThemedIcon, QPushButton):
 class MenuButton(QPushButton):
     """按了跳出選單的按鈕：文字靠左、箭頭固定在右邊。
     箭頭自己畫：樣式表的 ::menu-indicator 一設，靠左的文字就會貼到按鈕最左邊。"""
+
+    _ARROW = "chevron-down"
 
     def __init__(self, text: str = "", parent=None):
         super().__init__(text, parent)
@@ -1021,7 +1057,7 @@ class MenuButton(QPushButton):
         tokens = active_tokens()
         color = tokens.ink if self.isEnabled() else tokens.faint
         arrow = QRect(self.width() - S8 - IMAGE_PX, (self.height() - IMAGE_PX) // 2, IMAGE_PX, IMAGE_PX)
-        icons.make_icon("chevron-down", color, IMAGE_PX).paint(painter, arrow)
+        icons.make_icon(self._ARROW, color, IMAGE_PX).paint(painter, arrow)
         painter.end()
 
 
@@ -1036,6 +1072,7 @@ class Editor(QPlainTextEdit):
     # Ctrl＋滾輪調整預覽字級：+1 放大、-1 縮小；Ctrl+0 送 0 代表回到 100%。
     zoom_requested = Signal(int)
     # 把 TXT 檔拖進本文：交給主視窗開檔，而不是把檔案路徑當文字插進本文。
+    port_changed = Signal()             # 文字區換了位置或大小（左右留白、欄寬、視窗）
     file_dropped = Signal(list)         # 拖進來的檔案（一次拖好幾個檔時是合併）
     file_drag_entered = Signal()        # 拖著檔案進到本文：開著檔案時主視窗會蓋上放置區
 
@@ -1051,6 +1088,7 @@ class Editor(QPlainTextEdit):
         self._hidden_blocks: list = []
         self._side_margins = None
         self._first_line_gap = 0
+        self._overlay = None             # 疊在文字上下的標記（proof_marks.ProofMarks）
         self._forwarding = False         # 正在把留白上的事件轉給文字區
         self._margin_drag = False        # 從留白按下去、還沒放開：拖進文字區也繼續轉
         self._read_colors()
@@ -1085,6 +1123,28 @@ class Editor(QPlainTextEdit):
         now = self.viewportMargins()
         if wanted != (now.left(), now.top(), now.right(), now.bottom()):
             self.setViewportMargins(*wanted)
+            self.port_changed.emit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.port_changed.emit()
+
+    # --- 疊在文字上的標記 -----------------------------------------------
+
+    def set_overlay(self, overlay):
+        """overlay.paint_under(painter, clip)、paint_over(painter, clip)：在文字下面、上面各畫一層，只是畫面，不碰本文。"""
+        self._overlay = overlay
+
+    def visible_blocks(self, clip: QRect):
+        """clip（文字區的座標）裡看得到的段落：（QTextBlock, 左上角）。"""
+        block, offset = self.firstVisibleBlock(), self.contentOffset()
+        while block.isValid():
+            box = self.blockBoundingGeometry(block).translated(offset)
+            if box.top() > clip.bottom():
+                return
+            if block.isVisible() and box.bottom() >= clip.top():
+                yield block, box.topLeft()
+            block = block.next()
 
     def event(self, event):
         """留白不在文字區裡，滑鼠事件會停在外框：轉給文字區，在留白上照樣能捲動、選取、按右鍵。
@@ -1171,9 +1231,17 @@ class Editor(QPlainTextEdit):
         self.viewport().update()
 
     def paintEvent(self, event):
+        if self._overlay is not None:
+            painter = QPainter(self.viewport())
+            self._overlay.paint_under(painter, event.rect())
+            painter.end()
         super().paintEvent(event)
         if self._show_whitespace:
             self._paint_whitespace(event.rect())
+        if self._overlay is not None:
+            painter = QPainter(self.viewport())
+            self._overlay.paint_over(painter, event.rect())
+            painter.end()
 
     # --- 合併下行標題的預覽 ---------------------------------------------
 
@@ -1248,16 +1316,8 @@ class Editor(QPlainTextEdit):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         pen = QPen(self._whitespace_color)
         pen.setWidthF(1.0)
-        offset = self.contentOffset()
-        block = self.firstVisibleBlock()
-        bottom = clip.bottom()
-        while block.isValid():
-            geometry = self.blockBoundingGeometry(block).translated(offset)
-            if geometry.top() > bottom:
-                break
-            if block.isVisible() and geometry.bottom() >= clip.top():
-                self._paint_block_whitespace(painter, pen, block, geometry.topLeft(), clip)
-            block = block.next()
+        for block, origin in self.visible_blocks(clip):
+            self._paint_block_whitespace(painter, pen, block, origin, clip)
         painter.end()
 
     def _paint_block_whitespace(self, painter, pen, block, origin, clip):
@@ -1611,15 +1671,13 @@ class ContextPreview(QTextEdit):
         if self._anchor >= 0 and self.isVisible():
             QTimer.singleShot(0, self._scroll_to_anchor)
 
-    def show_rows(self, lines, start: int, end: int, color: str, spans=None):
-        """lines 的 start～end 行（含）加淡底色、字用 color，前後各帶 CONTEXT 行。
-        spans＝{行號: (起, 迄)}：那一行只有這一段用 color（網址片段、網頁字元碼），其餘照正文。"""
-        self._last_call = (self.show_rows, (lines, start, end, color, spans))
+    def show_rows(self, lines, start: int, end: int, color: str):
+        """lines 的 start～end 行（含）加淡底色、字用 color，前後各帶 CONTEXT 行。"""
+        self._last_call = (self.show_rows, (lines, start, end, color))
         start, end = max(0, start), min(len(lines) - 1, end)
         if start > end:
             self.hide()
             return
-        spans = spans or {}
         before, after = self._context(lines, start, end)
         body = list(range(start, end + 1))
         skipped = 0
@@ -1636,12 +1694,6 @@ class ContextPreview(QTextEdit):
             self._block(target)
             if row is None:
                 self._cursor.insertText(i18n.T(f"……（中間 {skipped} 行）……"), faint)
-            elif row in spans:
-                left, right = spans[row]
-                text = lines[row]
-                self._cursor.insertText(text[:left], plain)
-                self._cursor.insertText(text[left:right], marked)
-                self._cursor.insertText(text[right:], plain)
             else:
                 self._cursor.insertText(lines[row], marked)
         for row in after:

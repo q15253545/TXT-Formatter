@@ -410,6 +410,7 @@ class TocEditMixin:
         self.raw_lines = new_lines
         self._mark_synced(text)
         self._push_line_map(_chapter_line_mapper(mapping))
+        self._remap_scopes(mapping)
         self._rebuild_toc()
         self._checkpoint_document()
         self._show_cut_notice()

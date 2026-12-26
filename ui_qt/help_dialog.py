@@ -1,4 +1,4 @@
-"""「說明」視窗（「更多」選單、F1）：章節標記、本文字色、設定檔。
+"""「說明」視窗（「更多」選單、F1）：章節標記、校對標記、設定檔。
 每一節一個粗體標題、後面括號寫這一節的範圍；內容放在淺色底的表格裡，跟介面同一個字級。"""
 
 import html
@@ -43,12 +43,14 @@ class HelpDialog(QDialog):
         self._section("章節標記", "由使用者手動標記並寫入本文，便於排版；可設定匯出時移除",
                       self._table([(f"<span style='color:{tokens.pencil}'>{html.escape(mark)}</span>", detail)
                                    for mark, detail in marker_guide]))
-        self._section("本文字色", "逐筆檢查時標出來，僅影響顯示；章節標記、預覽隨時顯示", self._table([
-            (f"<span style='color:{color}'>{name}</span>", detail)
-            for color, name, detail in (
-                (tokens.mark, "廣告與網頁字元", "網址、發布頁、QQ／微信、小說來源、論壇轉貼資訊、重複段落"),
-                (tokens.warn, "作者感言與作品資訊", "作者的話、作者／字數／發表平台、分隔線"),
-                (tokens.pencil, "非原文內容", "顯示中的章節標記、章節管理開關的預覽"),
+        # 表格裡的刪除線、虛線照一般字色畫：Qt 的文字表格沒有另外指定線條顏色的寫法
+        self._section("校對標記", "檢查清單的結果畫在本文上，僅影響顯示；可在本文的「顯示」關閉", self._table([
+            (f"<span style='{style}'>{name}</span>", detail)
+            for style, name, detail in (
+                (f"color:{tokens.mark}; text-decoration:line-through", "紅筆", "勾選要刪、要改的字，理由在右側旁註"),
+                (f"color:{tokens.mark}", "紅色虛線", "找到、沒有勾選的字"),
+                (f"background-color:{tokens.hit}", "黃底", "清單目前這一筆"),
+                (f"color:{tokens.pencil}", "藍字", "不是原文：顯示中的章節標記、章節管理開關的預覽"),
             )]))
 
         # 設定檔：路徑本身就是連結（點了打開資料夾），右邊是還原預設

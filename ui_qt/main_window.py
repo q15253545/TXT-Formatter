@@ -86,14 +86,15 @@ from .toc_tree import TocTree
 from .widgets import AppWidgetPolisher, dropped_paths, refresh_theme
 from .window_common import (
     AUTO_TOC_REFRESH_SECONDS, DEFAULT_STRUCTURE_MODE, EDITOR_BASE_FONT_PX, EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN,
-    ENCODING_CODECS, EPUB_ENCODING, MARKER_GUIDE, MARK_SCAN_DELAY_MS, MAX_HIGHLIGHT_SPANS, MAX_HISTORY_CHARS,
+    ENCODING_CODECS, EPUB_ENCODING, MARKER_GUIDE, MAX_HIGHLIGHT_SPANS, MAX_HISTORY_CHARS,
     MAX_HISTORY_STEPS, MERGE_WARN_BYTES, MIN_HISTORY_STEPS, NOT_OPENABLE_MESSAGE, OPEN_FILE_FILTER, PDF_ENCODING,
     PENDING_LINE_MAP_LIMIT, TYPING_CHECKPOINT_DELAY_MS, WARM_CHUNK_LINES, WARM_NOW_LINES, WARM_START_DELAY_MS,
-    WARM_WAITING_SLICE, WORD_ENCODING, _MARKER_REGEX,
+    WORD_ENCODING, _MARKER_REGEX,
     _ToolDialogWatcher, _chapter_line_mapper, _diff_line_mapper, _format_line_mapper, _line_opcodes, _tree_depth,
-    openable, packaged_encoding, short_toc_label,
+    openable, packaged_encoding, same_row, short_toc_label,
 )
 from .window_checks import CHECK_DELAY_MS, ChecksMixin
+from .window_findings import FindingsMixin
 from .window_layout import NO_FILE_TOC, WindowLayoutMixin
 from .window_place import PlaceMixin
 from .window_state import WindowStateMixin
@@ -116,7 +117,7 @@ def _file_size(path: str) -> int:
 _OWN_NUMBERS = re.compile(r"（([^（）]+)）$")      # group_formal_chapters 替自己一組編號的節、特殊標題加的名稱
 
 
-class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
+class MainWindow(PlaceMixin, ChecksMixin, FindingsMixin, WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     @property
     def tokens(self):
         """目前主題的配色。"""
@@ -170,7 +171,7 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         self.chapter_index_map: dict = {}
         self.chapter_records: dict = {}
         self.toc_boundary_map: dict = {}
-        # 開著的工具對話框（標點校對、掃描非正文內容、辨識章節）：非模式，
+        # 開著的工具對話框（標點校對、重複章節、辨識章節…）：非模式，
         # 開著時也能編輯本文。同一種只開一個。
         self._tool_dialogs: dict = {}
         self._tool_dialog_watcher = _ToolDialogWatcher(self)
@@ -241,33 +242,16 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         # 目錄、搜尋結果、raw_lines 各自記下自己是在哪一版算出來的，過期的
         # 位置就不能再拿去改文字。
         self._text_version = 0
-        # 字色標示：掃描到的候選、照信心篩選後要上色的行（跟哪一版本文對應）、延遲重掃的計時器、背景掃描；
-        # 逐筆檢查目前停在哪一筆、刪掉一筆之後重掃完要不要自動跳到下一筆
-        self._mark_candidates = {"ad": [], "note": []}
-        self._mark_rows = {"ad": set(), "note": set()}
-        self._mark_rows_version = None
-        # 目錄認出的標題行每變一次就加一（改辨識規則、結構時本文版本不變）：掃描結果是照當時的標題行排除的，
+        # 目錄認出的標題行每變一次就加一（改辨識規則、結構時本文版本不變）：檢查結果是照當時的標題行排除的，
         # 標題行變了就作廢，免得新認成標題的行還被當成廣告刪掉
         self._outline_generation = 0
-        self._mark_rows_generation = None
-        self._mark_scan_generation = None
-        self._mark_current = -1
-        self._mark_advance_pending = False
-        self._mark_pending_step = None       # 還在重掃時按的上一筆／下一筆（True＝下一筆）：掃好再跳
-        self._mark_scan_running = False
-        self._mark_scan_pending = False
         self._warm_lines = None
         self._warm_position = 0
         self._warm_phase = 0                # index into WARM_PHASES; phase 0 is what the scan windows need
         self._hint_after_warm = False       # the TOC hint's whole-book scan is waiting for the warming to finish
-        self._warm_waiters: list = []      # run once phase 0 of the idle-time cache warming is done
         self._warm_timer = QTimer(self)
         self._warm_timer.setSingleShot(True)
         self._warm_timer.timeout.connect(self._warm_step)
-        self._mark_timer = QTimer(self)
-        self._mark_timer.setSingleShot(True)
-        self._mark_timer.setInterval(MARK_SCAN_DELAY_MS)
-        self._mark_timer.timeout.connect(self._start_mark_scan)
         self._background = BackgroundJobs(self)
         self._build_checks()
         self._toc_build_running = False
@@ -701,7 +685,7 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         self._warm_scan_caches()
 
     def _warm_scan_caches(self):
-        """利用空檔分批先算好各種掃描的逐行判斷（core/scan_cache.py），第一次開掃描視窗才不會卡。
+        """利用空檔分批先算好各種掃描的逐行判斷（core/scan_cache.py），第一次檢查才不會卡。
         不用背景執行緒：跟畫面搶 Python 的執行權，開檔後第一次畫面反而會慢一秒多。
         每批幾毫秒、開檔後等一下才開始；換了檔案就從新的檔案重來。"""
         self._warm_lines = list(self.raw_lines)
@@ -712,7 +696,6 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
     def _drop_line_caches(self):
         self._warm_timer.stop()
         self._warm_lines = None
-        self._warm_waiters.clear()
         self._hint_after_warm = False
         clear_line_caches()
 
@@ -731,21 +714,11 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
             self._warm_step()       # moves on to the next phase and runs anything waiting
         return False
 
-    def _when_warm(self, callback):
-        """Run callback once the scan windows' caches are warm; the warming continues right away in idle-time
-        chunks, so the window stays usable meanwhile."""
-        self._warm_waiters.append(callback)
-        self._warm_timer.start(0)
-
     def _warm_step(self):
         lines = self._warm_lines
         if lines is None:
             return
         if self._warm_position >= len(lines):
-            if self._warm_phase == 0:
-                waiters, self._warm_waiters = self._warm_waiters, []
-                for callback in waiters:
-                    callback()
             self._warm_phase += 1
             self._warm_position = 0
             self.checks.wake()               # 背景檢查等的就是這幾批（check_ready）
@@ -757,15 +730,9 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
                     self._toc_hint_timer.start()
                 return
         warm = WARM_PHASES[self._warm_phase]
-        # A scan window waiting gets bigger slices (one per 40 ms) so its results come sooner; the window still
-        # gets a turn between slices.
-        deadline = time.perf_counter() + (WARM_WAITING_SLICE if self._warm_waiters else 0)
-        while True:
-            end = self._warm_position + WARM_CHUNK_LINES
-            warm(lines[self._warm_position:end])
-            self._warm_position = end
-            if self._warm_position >= len(lines) or time.perf_counter() >= deadline:
-                break
+        end = self._warm_position + WARM_CHUNK_LINES
+        warm(lines[self._warm_position:end])
+        self._warm_position = end
         self._warm_timer.start(0)
 
     def _fill_epub_metadata(self):
@@ -939,7 +906,8 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         """換掉整份內容。
 
         map_row：舊行號 → 新行號。有給就把游標與畫面最上面那一行放回原本的內容上，
-        不然整份替換後游標會跑到最後一行；"diff" 表示比對新舊兩版自己算。"""
+        不然整份替換後游標會跑到最後一行；"diff" 表示比對新舊兩版自己算。
+        檢查結果的行號也照比對的結果搬；對不起來的（排版、搬動章節）等重新檢查。"""
         if map_row is not None and self._typing_checkpoint_timer.isActive() and not self._restoring_history:
             # 剛打的字還沒存成一步：先存起來，這次整份替換（全部取代、工具視窗…）才是獨立的一步，
             # 復原時不會連打的字一起退掉。
@@ -950,14 +918,24 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
             if map_row == "diff":
                 old_lines = self.editor.toPlainText().split("\n")
         cursor = self.editor.textCursor()
-        cursor.beginEditBlock()
-        cursor.select(QTextCursor.SelectionType.Document)
-        cursor.insertText(text, QTextCharFormat())      # 給一般格式，不然整份會沿用原本第一個字的（標題）
-        cursor.endEditBlock()
+        self._replacing_text = True
+        try:
+            cursor.beginEditBlock()
+            cursor.select(QTextCursor.SelectionType.Document)
+            cursor.insertText(text, QTextCharFormat())      # 給一般格式，不然整份會沿用原本第一個字的（標題）
+            cursor.endEditBlock()
+        finally:
+            self._replacing_text = False
         self._plain_version = self._text_version
+        runs = None
+        if view is not None and map_row == "diff":
+            opcodes = _line_opcodes(old_lines, text.split("\n"))
+            map_row = _diff_line_mapper(opcodes)
+            runs = [(a, c, b - a) for tag, a, b, c, _d in opcodes if tag == "equal"]
+        elif map_row is same_row:
+            runs = [(0, 0, self.editor.document().blockCount())]
+        self.checks.lines_replaced(runs)
         if view is not None:
-            if map_row == "diff":
-                map_row = _diff_line_mapper(_line_opcodes(old_lines, text.split("\n")))
             self._restore_view(view, map_row)
 
     def _capture_view(self) -> tuple:
@@ -997,8 +975,6 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         if self._find_open():
             # 搜尋結果記的是字元位置，正文一變就全部作廢，不能再拿去取代。
             self.find_bar.invalidate()
-        if self.review_bar.marking():
-            self._mark_timer.start(MARK_SCAN_DELAY_MS)   # 停一下才在背景重掃，不是每打一個字就掃
         if self._restoring_history:
             return
         self._typing_checkpoint_timer.start(TYPING_CHECKPOINT_DELAY_MS)
@@ -1233,6 +1209,8 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         self._update_toc_count()
         self._retranslate_gap_rows()
         self.body_notices.refresh_language()
+        for panel in self.finding_panels.values():
+            panel.refresh_language()
         self._style_virtual_volumes()
         self._refresh_export_name()
         self._show_status("介面已切換為簡體" if simplified else "介面已切換為繁體")
@@ -1611,7 +1589,6 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         elif not dialogs.confirm(self, "關閉檔案", "確定要關閉目前的檔案嗎？本文與目錄都會清掉，不能復原。"):
             return
         self.close_find_bar()
-        self.stop_review()
         self._document_open = False
         self._forget_checks()
         self._drop_line_caches()
@@ -1771,8 +1748,7 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
             self.tree.scrollToItem(current, QTreeWidget.ScrollHint.EnsureVisible)
 
     @timed
-    def _populate_tree(self, result, rescan_marks: bool = True):
-        """rescan_marks=False：這份目錄是字色標示的背景掃描一起辨識的，掃描結果已經照它排除標題行。"""
+    def _populate_tree(self, result):
         self._toc_fold_timer.start()
         old_title_rows = set(self.chapter_raw_map.values())
         self._pause_place()
@@ -1822,8 +1798,6 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         self._toc_text_version = self._text_version
         if set(self.chapter_raw_map.values()) != old_title_rows:
             self._outline_generation += 1
-            if rescan_marks and self.review_bar.marking():
-                self._schedule_mark_scan(0)
         # 本文上緣的卷章要靠「行號 → 章節」查表；先排好序，游標移動時就只要二分搜尋，
         # 不必每次掃過全部章節。
         self._place_rows = sorted(self.chapter_index_map.values())
@@ -2252,7 +2226,6 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
                 if following.isValid():
                     cursor.setPosition(following.position())
                     cursor.setBlockCharFormat(plain_format)
-            self._apply_mark_colors(cursor)
             self._strike_absorbed_titles(cursor)
             self._hide_title_markers(cursor)
         finally:
@@ -2331,7 +2304,7 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         self.close()
 
     def open_help(self):
-        """「更多」的說明（F1）：章節標記、本文字色、設定檔位置。"""
+        """「更多」的說明（F1）：章節標記、校對標記、設定檔位置。"""
         dialog = HelpDialog(self.tokens, [(mark, i18n.T(detail)) for mark, detail in MARKER_GUIDE],
                             APP_DATA_DIR, self, on_restore=self.restore_defaults)
         dialog.exec()
@@ -2700,7 +2673,7 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
             warnings.append("缺章：" + "；".join(problems))
         ads = self._high_confidence_ads()
         if ads:
-            warnings.append(f"高信心廣告：{len(ads)} 處（可先到「非正文 → 掃描非正文內容」刪除）")
+            warnings.append(f"高信心廣告：{len(ads)} 處（可先在「非正文」清單處理）")
         if not warnings:
             return True
         return dialogs.confirm(
@@ -2741,6 +2714,7 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         self.auto_titles = auto_titles
         moved_titles = {row: result.chapter_index_map[node] - 1 for node, row in result.chapter_raw_map.items()}
         self._push_line_map(_chapter_line_mapper(moved_titles))
+        self._remap_scopes(moved_titles)
         old_lines = self.raw_lines
         self.raw_lines = generated.split("\n")
 
@@ -2850,6 +2824,7 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
             setattr(self, attribute, {moved_titles[row] for row in old if row in moved_titles})
         self.auto_titles = {moved_titles[row]: record
                             for row, record in self.auto_titles.items() if row in moved_titles}
+        self._remap_scopes(moved_titles)
 
     # ------------------------------------------------------------------
     # 尋找／取代
@@ -2987,6 +2962,7 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
                 mapping.update((a + k, c + k) for k in range(b - a)
                                if old_lines[a + k] == new_lines[c + k])
         self._push_line_map(_diff_line_mapper(opcodes))
+        self._remap_scopes(mapping)
         if not remap_state:
             return
         for attribute in ("force_lv1_chapters", "force_lv2_chapters"):

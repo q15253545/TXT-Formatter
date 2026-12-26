@@ -1,21 +1,25 @@
-"""檢查結果：章節問題、非正文、標點三種，在背景算好，標籤的筆數、清單、旁註、F8 都讀同一份。
+"""檢查結果：章節問題、非正文、標點三種，在背景算好，標籤的筆數、清單、本文上的標記、F8 都讀同一份。
 
 Checks 管什麼時候算：本文、目錄、設定任何一樣變了，舊結果馬上不能用（result() 回傳 None），停手之後才重算；
 關檔、換書時正在算的停掉。要算什麼、現在能不能算，問 source（主視窗，見 window_checks.py）。
 find_* 是真的在算的函式，不碰任何 Qt 物件，在背景執行緒跑；掃描規則都在 core/，跟工具視窗用同一套。"""
 
 import bisect
+import hashlib
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from core.ad_scan import AD_CATEGORY_LABELS, changed_span, scan_ad_candidates
+from core.ad_scan import AD_CATEGORY_LABELS, changed_span, clip_candidates, scan_ad_candidates
 from core.collection import scan_chapter_candidates, uncollected_headings
 from core.duplicate_chapters import REPOST, find_duplicate_groups, find_similar_groups, make_number_group
-from core.pacing import checkpoint
+from core.pacing import checkpoint, paced
 from core.quote_check import PROBLEM_LABELS, scan_quote_problems
 from core.word_count import chapter_word_counts
+
+from .line_map import LineMap
 
 CHAPTER, AD, PUNCT = "chapter", "ad", "punct"
 ORDER = (AD, CHAPTER, PUNCT)               # 計算的順序：非正文最先算得好
@@ -44,8 +48,12 @@ NOTHING = "none"           # 只列出來，由使用者自己看
 
 _CONFIDENCE_GROUP = {"高": "high", "中": "mid", "低": "low"}
 
+# 清單、旁註寫的短名稱；選單裡的類型用 core 的全名（AD_CATEGORY_LABELS）
+AD_SHORT = {"url": "網址", "publish": "發布頁", "qq": "QQ 群", "wechat": "微信", "source": "小說來源", "forum": "論壇轉貼",
+            "meta": "作品資訊", "author_note": "作者感言", "entity": "網頁字元碼", "lost": "轉存遺失", "repeat": "重複段落"}
 
-@dataclass
+
+@dataclass(eq=False)                   # 同一筆就是同一個物件：清單拿它當勾選、選取的代號
 class Finding:
     """一筆檢查結果。行號 0 起算，位置是 Python 字串的位置（放進 Qt 之前要換算，見 text_positions）。"""
 
@@ -64,16 +72,30 @@ class Finding:
     fix: str | None = None             # REPLACE 的新字；其他方式是 None
     data: object = field(default=None, repr=False)     # core 掃描的原始結果，處理時交回給 core 的函式
 
+    @cached_property
+    def content(self) -> tuple:
+        """重新檢查之後拿來對的內容：信心變了、換了位置都還是同一筆。"""
+        group = self.group if self.kind != AD or self.group == "repeat" else ""
+        return group, self.label if self.kind == CHAPTER else "", self.fix, self.text.strip()
+
+    def skip_key(self) -> str:
+        """「這本書不再提示」記的代號：同一種問題、同樣的字算同一筆。存進設定檔，所以不直接記書的內容。"""
+        parts = (self.kind, *(self.types or (self.group,)), self.label if self.kind == CHAPTER else "", self.text.strip())
+        return hashlib.sha1("|".join(parts).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
 
 @dataclass
 class CheckResult:
     kind: str
     stamp: object                      # 照哪一版本文、目錄、設定算的
-    items: list                        # Finding，照本文順序
+    found: list                        # 找到的全部（Finding，照本文順序），包括「這本書不再提示」的
     partial: bool = False              # 有些類型被使用者關掉：0 筆時不能說「完成」
     extra: dict = field(default_factory=dict)
+    skipped: frozenset = frozenset()   # 不再提示的那幾筆（Finding.skip_key）
+    moves: LineMap = field(default_factory=LineMap, repr=False)     # 算完之後本文又改過：當時的第幾行現在在第幾行
 
     def __post_init__(self):
+        self.items = [item for item in self.found if item.skip_key() not in self.skipped] if self.skipped else self.found
         self._sizes = Counter(item.group for item in self.items)
 
     @property
@@ -92,8 +114,8 @@ class CheckResult:
 # ---------------------------------------------------------------- 非正文
 
 def find_ads(lines, title_rows, ad_types, note_types, repeat) -> tuple:
-    """廣告與作者感言分開掃（跟非正文內容視窗的分頁一樣），同一段兩邊都有的併成一筆、種類合在一起。
-    repeat：重複段落的（最短幾字, 至少幾次），自成一組。"""
+    """廣告與作者感言分開掃（合在一起掃，相鄰的兩種會併成一大段），同一段兩邊都有的併成一筆、種類合在一起。
+    repeat：重複段落的（最短幾字, 至少幾次），自成一組；None＝不找。"""
     merged = {}
     for types in (ad_types, note_types):
         for found in scan_ad_candidates(lines, types, None, title_rows) if types else ():
@@ -105,22 +127,35 @@ def find_ads(lines, title_rows, ad_types, note_types, repeat) -> tuple:
                 same["types"] = same["types"] | found["types"]
                 same["confidence"] = min(same["confidence"], found["confidence"], key="高中低".index)
     items = [_ad_item(lines, found, _CONFIDENCE_GROUP[found["confidence"]]) for found in merged.values()]
-    items += [_ad_item(lines, found, "repeat") for found in scan_ad_candidates(
-        lines, {"repeat"}, None, title_rows, repeat_min_length=repeat[0], repeat_min_count=repeat[1])]
+    if repeat is not None:
+        items += [_ad_item(lines, found, "repeat") for found in scan_ad_candidates(
+            lines, {"repeat"}, None, title_rows, repeat_min_length=repeat[0], repeat_min_count=repeat[1])]
     return _sorted(items), {}
 
 
 def _ad_item(lines, found: dict, group: str) -> Finding:
     types = tuple(key for key in AD_CATEGORY_LABELS if key in found["types"])
     item = Finding(AD, group, found["start"], found["end"], found["preview"],
-                   "、".join(AD_CATEGORY_LABELS[key] for key in types), types=types,
+                   "、".join(AD_SHORT[key] for key in types), types=types,
                    confidence=found["confidence"], how=DELETE, auto=True, data=found)
     if group == "repeat":
-        item.note = f"{found.get('repeat_count', 0)} 次"
+        item.note = f"重複 {found.get('repeat_count', 0):,} 次"
     after = found.get("fix")
     if after is not None:
         item.span, item.how, item.fix = _inside_line(lines[found["start"]], after)
     return item
+
+
+def clip_ads(items, spans) -> list:
+    """只檢查選取的章：只留 spans（行的範圍，排好、不重疊）裡的；跨到外面的那幾行切掉，不能動到沒選的章。"""
+    starts, kept = [start for start, _end in spans], []
+    for item in items:
+        index = bisect.bisect_right(starts, item.row) - 1
+        if index >= 0 and item.end < spans[index][1]:
+            kept.append(item)
+        else:
+            kept += [_ad_item((), found, item.group) for found in clip_candidates([item.data], spans)]
+    return kept
 
 
 def _inside_line(before: str, after: str) -> tuple:
@@ -285,6 +320,8 @@ def _duplicate_items(given: ChapterInput) -> list:
 
 
 def _sorted(items: list) -> list:
+    for item in paced(items):
+        item.content                   # 先在背景算好：幾萬筆時清單換結果才不會頓
     return sorted(items, key=lambda item: (item.row, item.end))
 
 
@@ -295,7 +332,8 @@ class Checks(QObject):
     check_stamp(kind)：現在該照什麼算（本文、目錄、設定的版本）；沒有本文回傳 None。
     check_ready(kind)：現在能不能開始算；不能的話，能的時候 source 要呼叫 wake()。
     check_work(kind)：在背景跑的函式，回傳（Finding 的清單, 其他結果）。
-    check_partial(kind)：有沒有類型被關掉。"""
+    check_partial(kind)：有沒有類型被關掉。
+    check_skipped(kind)：這本書不再提示的那幾筆（Finding.skip_key 的集合）。"""
 
     changed = Signal(str)              # 哪一種有變：算好、開始算、清掉、算不出來
 
@@ -329,6 +367,26 @@ class Checks(QObject):
     def pending(self) -> bool:
         """還有沒算好的。"""
         return any(self._stale(kind) for kind in ORDER)
+
+    # ---- 本文改了、不再提示的變了
+
+    def lines_edited(self, first: int, removed: int, added: int):
+        """本文的第 first 行起，removed 行換成了 added 行（打字、貼上）。"""
+        for result in self._results.values():
+            result.moves.edit(first, removed, added)
+
+    def lines_replaced(self, runs):
+        """整份換過了；runs：沒有變的那幾段（line_map.LineMap.replace），None＝對不起來。"""
+        for result in self._results.values():
+            result.moves.replace(runs)
+
+    def refilter(self, kind: str):
+        """「這本書不再提示」多了或少了幾筆：不用重算，重新挑一次就好。"""
+        old = self._results.get(kind)
+        if old is not None:
+            self._results[kind] = CheckResult(kind, old.stamp, old.found, old.partial, old.extra,
+                                              frozenset(self._source.check_skipped(kind)), old.moves)
+            self.changed.emit(kind)
 
     # ---- 什麼時候算
 
@@ -375,6 +433,7 @@ class Checks(QObject):
         if found is None:
             self._failed[kind] = stamp
         else:
-            self._results[kind] = CheckResult(kind, stamp, found[0], partial, found[1])
+            self._results[kind] = CheckResult(kind, stamp, found[0], partial, found[1],
+                                              frozenset(self._source.check_skipped(kind)))
         self.changed.emit(kind)
         self.wake()
