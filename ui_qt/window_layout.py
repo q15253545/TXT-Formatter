@@ -18,18 +18,21 @@ from .content_panel import ActionPanel
 from .find_bar import FindBar
 from .index_tabs import TOC as TOC_TAB, IndexTabs
 from .metadata_bar import MetadataBar
+from .notices import BodyNotices
 from .options_panel import OptionsPanel
 from .review_bar import ReviewBar
-from .theme import BAR, CTL, LINE, NARROW_BELOW, S4, S8, S12, THEMES, WINDOW_MIN
+from .theme import BAR, BODY_TOP, CTL, LINE, NARROW_BELOW, S8, S12, THEMES, WINDOW_MIN
+from .toc_tree import TocTree
 from .top_bar import ExportName, TopBar
 from .widgets import (
     Divider, DropOverlay, Editor, ElidedLabel, IconButton, IconTextButton, MenuButton, MiddleElidedLabel, NoticeBar,
-    StayOpenMenu, TocDelegate, TocTree, make_column_foot, make_column_header, menu_heading,
+    StayOpenMenu, make_column_foot, make_column_header, menu_heading,
 )
 from .window_common import ENCODING_CHOICES
 
 # 清單的代號：功能列、設定檔（side_panel）、_open_panel 都用這一組
 PANEL_KEYS = ("chapter", "ad", "punct", "options", "find")
+NO_FILE_TOC = "開啟檔案後顯示章節"      # 目錄是空的時寫的字：還沒開檔
 _BRIEF = 420               # 本文欄窄於這裡：編碼只寫名稱、逐筆檢查列不寫標題
 _ROOMY = 600               # 本文欄窄於這裡：收起行欄位
 
@@ -317,12 +320,16 @@ class WindowLayoutMixin:
         self.tree.setHeaderHidden(True)
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self.tree.itemClicked.connect(self._on_tree_item_clicked)
+        self.tree.navigated.connect(self._on_tree_item_clicked)
+        self.tree.text_requested.connect(self._focus_text)
+        self.tree.ends_requested.connect(lambda end: self._jump_to_document_end(end, focus_text=False))
+        self.tree.gap_clicked.connect(self._open_gap)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._show_toc_context_menu)
         i18n.skip(self.tree)   # 目錄是書的內容，不跟著介面切換繁簡
-        self.tree.setItemDelegate(TocDelegate(self.tree))
         self.tree.setUniformRowHeights(True)     # 每一列一樣高：大目錄不用逐列量
         self.tree.setAccessibleName("目錄")
+        self.tree.set_empty_text(NO_FILE_TOC)
 
         header, header_layout = make_column_header("目錄")
         self.rescan_button = IconButton("refresh-cw", "重新掃描目錄（F5）", ctl="sm")
@@ -340,19 +347,38 @@ class WindowLayoutMixin:
         self.tree.itemExpanded.connect(lambda item: self._on_toc_folded(item, True))
         self.tree.itemCollapsed.connect(lambda item: self._on_toc_folded(item, False))
         self.tree.currentItemChanged.connect(self._reveal_folded_part)
+        # 卷收起來、展開：目前這一章改標在看得到的那一列（全部摺疊時很多列一起變，併成一次）
+        self._place_timer = QTimer(self)
+        self._place_timer.setSingleShot(True)
+        self._place_timer.setInterval(0)
+        self._place_timer.timeout.connect(self._on_toc_shape_changed)
         self.toc_view_button, menu = self._view_button("目錄的顯示")
         self.toc_compact_action = menu.addAction("只顯示章號")
         self.toc_compact_action.setCheckable(True)
         self.toc_compact_action.triggered.connect(self._on_toc_compact_chosen)
+        self.toc_words_action = menu.addAction("字數")
+        self.toc_words_action.setCheckable(True)
+        self.toc_words_action.triggered.connect(self._on_toc_words_chosen)
         header_layout.addWidget(self.toc_view_button)
         layout.addWidget(header)
 
-        # 目錄上方的提示列（widgets.NoticeBar），由上到下：
+        # 目錄上方的提示列（widgets.NoticeBar）：只放跟目錄有關的，不加圖示；檔案的提醒、做完的提示在本文上方。由上到下：
         # 預覽中——章節管理的預覽開關開著：套用到本文、取消預覽都在這裡，跟預覽的目錄在一起；
         self.preview_bar = NoticeBar()
         self.preview_apply_button = self.preview_bar.add_button("套用到本文")
         self.preview_apply_button.clicked.connect(self.apply_toc_preview)
         self.preview_bar.add_button("取消預覽").clicked.connect(self.cancel_toc_preview)
+        # 剪下的章等著貼上（_show_cut_notice）；
+        self.cut_notice = NoticeBar(closable=True)
+        self.cut_notice.close_button.setToolTip("關閉")
+        self.cut_cancel_button = self.cut_notice.add_button("取消剪下")
+        self.cut_cancel_button.clicked.connect(self.cancel_cut)
+        self.cut_notice.dismissed.connect(self._show_cut_notice)
+        self._cut_expired = False           # 剪下之後本文變過：要重新剪下
+        self._cut_timer = QTimer(self)      # 本文變動的通知裡不能改目錄：等這次輸入結束
+        self._cut_timer.setSingleShot(True)
+        self._cut_timer.setInterval(0)
+        self._cut_timer.timeout.connect(self._on_cut_expired)
         # 目錄是空的、本文卻有很多同一種常用寫法（1 標題、#1…）：提示一鍵加成辨識章節的組合；
         self.toc_hint = NoticeBar(closable=True)
         self.toc_hint_label = self.toc_hint.label
@@ -364,10 +390,6 @@ class WindowLayoutMixin:
         self.order_hint = NoticeBar(closable=True)
         self.order_hint.add_button("依章號重排").clicked.connect(self.reorder_misplaced_chapters)
         self.order_hint.dismissed.connect(lambda: self._dismiss_toc_notice(self._order_hint_notice))
-        # 這個檔讀出來有問題（有字解不開、看起來像亂碼）：存檔會掉字，不能只寫在狀態文字。排在最上面
-        self.file_notice = NoticeBar(closable=True)
-        self.file_notice.dismissed.connect(lambda: self._dismiss_toc_notice(self._file_notice_key))
-        self._file_notice_key = None
         self._toc_hint_notice = self._order_hint_notice = None
         self._toc_hint_template = None
         self._toc_hint_format = None
@@ -377,26 +399,25 @@ class WindowLayoutMixin:
         self._toc_hint_timer.setInterval(0)
         self._toc_hint_timer.timeout.connect(self._update_toc_hint)
         body = QVBoxLayout()
-        body.setContentsMargins(S4, 0, 0, 0)
+        body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(S8)            # 提示列之間、提示列跟目錄之間留一點距離
-        for bar in (self.file_notice, self.preview_bar, self.toc_hint, self.order_hint):
-            row = QHBoxLayout()        # 提示列右邊跟目錄的列對齊，不貼著欄邊
-            row.setContentsMargins(S4, 0, S8, 0)
+        for bar in (self.preview_bar, self.cut_notice, self.toc_hint, self.order_hint):
+            row = QHBoxLayout()        # 提示列左右不貼著欄邊
+            row.setContentsMargins(S8, 0, S8, 0)
             row.addWidget(bar)
             body.addLayout(row)
         body.addWidget(self.tree, 1)
         layout.addLayout(body, 1)
 
         foot, foot_layout = make_column_foot()
-        self.toc_count_label = QLabel("")
+        self.toc_count_label = ElidedLabel("")
         self.toc_count_label.setObjectName("footerLabel")
         i18n.skip(self.toc_count_label)
-        foot_layout.addWidget(self.toc_count_label)
-        foot_layout.addStretch(1)
+        foot_layout.addWidget(self.toc_count_label, 1)
         # 到最前面／到最後面：本文的游標一起到開頭／最後一個字
-        self.toc_top_button = IconButton("arrow-up-to-line", "到最前面", ctl="sm")
+        self.toc_top_button = IconButton("arrow-up-to-line", "到最前面（Ctrl+Home）", ctl="sm")
         self.toc_top_button.clicked.connect(lambda: self._jump_to_document_end(False))
-        self.toc_bottom_button = IconButton("arrow-down-to-line", "到最後面", ctl="sm")
+        self.toc_bottom_button = IconButton("arrow-down-to-line", "到最後面（Ctrl+End）", ctl="sm")
         self.toc_bottom_button.clicked.connect(lambda: self._jump_to_document_end(True))
         foot_layout.addWidget(self.toc_top_button)
         foot_layout.addWidget(self.toc_bottom_button)
@@ -454,7 +475,11 @@ class WindowLayoutMixin:
         self.review_bar.confidence_changed.connect(self._on_mark_confidence_changed)
         layout.addWidget(self.review_bar)
 
+        self.body_notices = BodyNotices()
+        layout.addWidget(self.body_notices)
+
         self.editor = Editor()
+        self.editor.set_first_line_gap(BODY_TOP)
         self.editor.setObjectName("bodyText")
         self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.editor.setPlaceholderText("開啟或把 TXT 檔案拖曳到這裡，也可以直接貼上文字（Ctrl+O）")
@@ -466,6 +491,7 @@ class WindowLayoutMixin:
         self.editor.zoom_requested.connect(self._on_editor_zoom)
         self.editor.file_dropped.connect(self._open_dropped_file)
         self.editor.textChanged.connect(self._on_editor_text_changed)
+        self.editor.verticalScrollBar().valueChanged.connect(self._on_body_scrolled)
         layout.addWidget(self.editor, 1)
         layout.addWidget(self._build_body_foot())
         self._fit_body(column.width())
@@ -507,6 +533,7 @@ class WindowLayoutMixin:
         self.cursor_position_label.setVisible(width >= _ROOMY)
         self.encoding_button.set_brief(width < _BRIEF)
         self.review_bar.set_brief(width < _BRIEF)
+        self.body_notices.set_left(left)
 
     def set_note_column(self, shown: bool):
         """右側旁註欄。沒有旁註時收起來，本文用滿寬度，不留一塊空白。"""

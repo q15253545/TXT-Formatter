@@ -6,7 +6,7 @@ refresh_theme(視窗) 會叫裡面每個有 refresh_theme 方法的元件重畫�
 import difflib
 
 from PySide6.QtCore import (
-    Property, QEasingCurve, QEvent, QModelIndex, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation,
+    Property, QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
@@ -17,17 +17,17 @@ from shiboken6 import isValid
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPlainTextEdit, QProgressBar,
     QPushButton, QScrollArea,
-    QSizePolicy, QSplitter, QSplitterHandle, QStyle, QStyleOptionButton, QStyleOptionComboBox, QStyleOptionViewItem, QStylePainter, QTabBar, QTextEdit, QSlider, QSpinBox, QStyledItemDelegate, QToolButton, QVBoxLayout,
-    QTreeWidget, QWidget, QWidgetAction,
+    QSizePolicy, QSplitter, QSplitterHandle, QStyle, QStyleOptionButton, QStyleOptionComboBox, QStylePainter, QTabBar, QTextEdit, QSlider, QSpinBox, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from core.encoding import strip_invisible_chars
 from core.title_markers import EXPORT_MARKER_REGEX
 
 from . import i18n, icons
+from .background import note_input
 from .text_positions import PositionMap
 from .theme import (
-    BAR, CTL, CTL_SM, CTL_XS, FOCUS, FS_SM, ICON, IMAGE_PX, LINE, R_IN, R_SM, S4, S8, S12, S16, S24, SWITCH_H, SWITCH_W,
+    BAR, CTL, CTL_SM, CTL_XS, FOCUS, ICON, IMAGE_PX, LINE, R_IN, R_SM, S4, S8, S12, S16, S24, SWITCH_H, SWITCH_W,
     active_tokens,
 )
 
@@ -507,12 +507,16 @@ class AppWidgetPolisher(QObject):
     8. 選單不畫 Qt 自己帶的圖示（右鍵選單的剪下、貼上…）：那些圖示的顏色跟著 Windows 的深淺色走，
        不跟本程式的主題，淺色主題會變成白底白圖示。要畫的（主題色塊）自己設 setIconVisibleInMenu。
     9. 鍵盤焦點框（FocusRing）：最後一次操作是鍵盤才畫，用滑鼠就收起來。
-    10. 進度條只有一條細線，數字寫在它上面的文字裡。"""
+    10. 進度條只有一條細線，數字寫在它上面的文字裡。
+    11. 使用者一操作就通知背景工作讓路（background.note_input）。"""
 
     _HINTING = QFont.HintingPreference.PreferFullHinting
 
     _KINDS = {QEvent.Type.Polish, QEvent.Type.FontChange, QEvent.Type.Show, QEvent.Type.KeyPress,
               QEvent.Type.MouseButtonPress}
+    # 打字、捲動、拖曳（拉捲軸、選字）：背景檢查先讓開
+    _INPUT = {QEvent.Type.KeyPress, QEvent.Type.Wheel, QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
+              QEvent.Type.InputMethod}
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -553,6 +557,8 @@ class AppWidgetPolisher(QObject):
 
     def eventFilter(self, watched, event):
         kind = event.type()
+        if kind in self._INPUT and (kind != QEvent.Type.MouseMove or event.buttons() != Qt.MouseButton.NoButton):
+            note_input()
         if kind not in self._KINDS:              # 每個事件都會經過這裡，不處理的盡早離開
             return False
         if kind in (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress):
@@ -902,82 +908,6 @@ class ConditionNote(QWidget):
         self.icon.setFixedSize(ICON, max(ICON, self.label.fontMetrics().height()))
 
 
-class TocDelegate(QStyledItemDelegate):
-    """目錄每一列的字：部（ROLE）小一級、卷半粗。"""
-
-    ROLE = Qt.ItemDataRole.UserRole + 41
-
-    def initStyleOption(self, option, index):
-        super().initStyleOption(option, index)
-        part = bool(index.data(self.ROLE))
-        if part or index.model().hasChildren(index):
-            font = QFont(option.font)
-            if part:
-                font.setPixelSize(FS_SM)
-            else:
-                font.setWeight(QFont.Weight.DemiBold)
-            option.font = font
-            option.fontMetrics = QFontMetrics(font)
-
-
-class TocTree(QTreeWidget):
-    """目錄樹，一列自己畫：底色（選取、滑過）從縮排一路鋪到底，是完整的一塊；箭頭用圖示畫。
-    樣式表做不到：縮排和標題會各自上色、中間有一道縫，::branch 的圖片會被拉大、有鋸齒，
-    部的分隔列（FOLD_ROLE）沒有子項目，Qt 也不會替它畫箭頭。"""
-
-    FOLD_ROLE = Qt.ItemDataRole.UserRole + 42
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._hover = QModelIndex()
-        self.setMouseTracking(True)
-
-    def _set_hover(self, index):
-        if index != self._hover:
-            self._hover = index
-            self.viewport().update()
-
-    def mouseMoveEvent(self, event):
-        self._set_hover(self.indexAt(event.position().toPoint()))
-        super().mouseMoveEvent(event)
-
-    def viewportEvent(self, event):
-        if event.type() == QEvent.Type.Leave:
-            self._set_hover(QModelIndex())
-        return super().viewportEvent(event)
-
-    def drawRow(self, painter, option, index):
-        tokens = active_tokens()
-        selected = self.selectionModel().isSelected(index)
-        if selected or index == self._hover:
-            painter.save()
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(qcolor(tokens.sel if selected else tokens.control))
-            painter.drawRoundedRect(QRectF(option.rect), R_SM, R_SM)
-            painter.restore()
-        cell = self.visualRect(index)
-        self.drawBranches(painter, QRect(0, cell.top(), cell.left(), cell.height()), index)
-        item = QStyleOptionViewItem(option)
-        item.rect = cell
-        item.widget = self
-        item.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver
-                        | QStyle.StateFlag.State_HasFocus)
-        if selected:
-            font = QFont(item.font)
-            font.setWeight(QFont.Weight.DemiBold)
-            item.font = font
-        self.itemDelegate().paint(painter, item, index)
-
-    def drawBranches(self, painter, rect, index):
-        if index.data(self.FOLD_ROLE) or index.model().hasChildren(index):
-            name = "chevron-down" if self.isExpanded(index) else "chevron-right"
-            # 範圍剛好是圖示的大小：給整格的話，高解析度螢幕上 Qt 會把圖放大，箭頭有鋸齒
-            arrow = QRect(rect.right() + 1 - (self.indentation() + IMAGE_PX) // 2, rect.center().y() + 1 - IMAGE_PX // 2,
-                          IMAGE_PX, IMAGE_PX)
-            icons.make_icon(name, active_tokens().ink, IMAGE_PX).paint(painter, arrow)
-
-
 class Divider(QFrame):
     """1px 分隔線，顏色吃主題的 line token。
 
@@ -1120,10 +1050,12 @@ class Editor(QPlainTextEdit):
         self._preview_blocks: list = []
         self._hidden_blocks: list = []
         self._side_margins = None
+        self._first_line_gap = 0
         self._forwarding = False         # 正在把留白上的事件轉給文字區
         self._margin_drag = False        # 從留白按下去、還沒放開：拖進文字區也繼續轉
         self._read_colors()
         self.cursorPositionChanged.connect(self._reveal_cursor_block)
+        self.verticalScrollBar().valueChanged.connect(self._place_margins)
 
     # --- 左右留白 -------------------------------------------------------
 
@@ -1135,8 +1067,24 @@ class Editor(QPlainTextEdit):
         if (left, right) == self._side_margins:
             return
         self._side_margins = (left, right)
+        self._place_margins()
+
+    def set_first_line_gap(self, gap: int):
+        """第一行上面留多少；只是畫面，本文不加空行。"""
+        self._first_line_gap = gap
+        self._place_margins()
+
+    def _place_margins(self, *_args):
+        """上面的留白只在捲到最上面時有，往下捲就跟第一行一起捲走。幾乎放得下的短文一直留著：
+        拿掉留白就不用捲、不用捲又要留白，兩種狀態會來回跳，最後一行永遠看不到。"""
+        bar = self.verticalScrollBar()
         inner = round(self.document().documentMargin())
-        self.setViewportMargins(max(0, left - inner), 0, max(0, right - inner), 0)
+        top = max(0, self._first_line_gap - inner) if bar.value() == 0 or bar.maximum() < 3 else 0
+        left, right = self._side_margins or (inner, inner)
+        wanted = (max(0, left - inner), top, max(0, right - inner), 0)
+        now = self.viewportMargins()
+        if wanted != (now.left(), now.top(), now.right(), now.bottom()):
+            self.setViewportMargins(*wanted)
 
     def event(self, event):
         """留白不在文字區裡，滑鼠事件會停在外框：轉給文字區，在留白上照樣能捲動、選取、按右鍵。
@@ -1956,8 +1904,8 @@ class ChoiceMenuButton(MenuButton):
 
 
 class NoticeBar(QFrame):
-    """目錄上方的提示列（漏掉的章節寫法、章號順序錯亂、預覽中）：一句話＋按鈕，
-    closable 時右上角有 ✕（「這本書不再提示」，由呼叫端記住）。
+    """提示列：一句話＋按鈕，closable 時右邊有 ✕（✕ 代表什麼由呼叫端決定、記住），set_warning(True) 前面加提醒圖示。
+    本文上方那一條用 notices.BodyNotices，不要直接放。
     那句話在按鈕左邊放得下（折行也不比按鈕高）時按鈕放同一行，放不下才換到下一行：
     好幾條同時出現時才不會把目錄擠掉一大塊。"""
 
@@ -1967,12 +1915,16 @@ class NoticeBar(QFrame):
         super().__init__(parent)
         self.setObjectName("tocHint")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(S12, S8, S8 if closable else S12, S8)
-        layout.setSpacing(S8)
+        layout.setContentsMargins(S12, S4, S4 if closable else S12, S4)
+        layout.setSpacing(S4)
         self._top = QHBoxLayout()
         self._top.setSpacing(S8)
+        self._warning = QLabel()
+        self._warning.hide()
+        self._top.addWidget(self._warning, 0, Qt.AlignmentFlag.AlignVCenter)
         self.label = QLabel("")
         self.label.setWordWrap(True)
+        self.label.setMinimumHeight(CTL_SM)          # 一行字跟按鈕、✕ 對齊
         self._top.addWidget(self.label, 1)
         self._button_host = QWidget()
         self._buttons = QHBoxLayout(self._button_host)
@@ -1984,7 +1936,7 @@ class NoticeBar(QFrame):
         if closable:
             self.close_button = IconButton("x", "這本書不再提示", ctl="sm")
             self.close_button.clicked.connect(self._dismiss)
-            self._top.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._top.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(self._top)
         self._below = QHBoxLayout()
         self._below.setSpacing(S8)
@@ -1996,6 +1948,17 @@ class NoticeBar(QFrame):
         self._relayout_timer.timeout.connect(self._relayout)
         self.hide()
 
+    def set_warning(self, shown: bool):
+        self._warning.setVisible(shown)
+        self.refresh_theme()
+
+    def refresh_theme(self):
+        self._warning.setPixmap(icons.make_icon("triangle-alert", active_tokens().warn, ICON).pixmap(ICON, ICON))
+
+    def refit(self):
+        """文字、按鈕換過之後，重新決定按鈕放同一行還是下一行。"""
+        self._relayout_timer.start()
+
     def add_button(self, text: str) -> QPushButton:
         button = QPushButton(text)
         button.setProperty("ctl", "sm")
@@ -2006,6 +1969,8 @@ class NoticeBar(QFrame):
     def _fits_inline(self) -> bool:
         margins = self.layout().contentsMargins()
         room = self.width() - margins.left() - margins.right() - self._top.spacing() * 2
+        if not self._warning.isHidden():
+            room -= ICON + self._top.spacing()
         if self.close_button is not None:
             room -= self.close_button.sizeHint().width()
         room -= self._button_host.sizeHint().width()
@@ -2019,7 +1984,7 @@ class NoticeBar(QFrame):
         self._inline = inline
         (self._top if not inline else self._below).removeWidget(self._button_host)
         if inline:
-            self._top.insertWidget(1, self._button_host, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._top.insertWidget(2, self._button_host, 0, Qt.AlignmentFlag.AlignVCenter)
         else:
             self._below.insertWidget(0, self._button_host)
 

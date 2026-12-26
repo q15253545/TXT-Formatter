@@ -34,6 +34,7 @@ from .chapter_parse import (
     word_key, not_a_heading,
 )
 from .collection import analyze_collection_structure
+from .pacing import STEP, pace_hook
 from .paragraph_split import SPLIT_OFF, split_long_paragraphs
 from .reflow import collapse_inline_spaces, reflow_lines
 from .user_rules import match_user_chapter_rule
@@ -1432,8 +1433,12 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
                   | set(state.collection_combined) | set(state.collection_work_lines))
     raw_lines = ctx.raw_lines
     drop_blank = apply_format and opts.remove_extra_empty
+    pause, next_pause = pace_hook(), 0
     while state.idx < state.total:
         title_raw_idx = state.idx
+        if pause is not None and title_raw_idx >= next_pause:
+            pause()
+            next_pause = title_raw_idx + STEP
         raw_line = raw_lines[title_raw_idx]
         named = title_raw_idx in named_rows
         if not named:

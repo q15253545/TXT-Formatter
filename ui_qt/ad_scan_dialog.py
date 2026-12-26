@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from core.ad_scan import (
     AD_CATEGORY_LABELS, AD_ONLY_CATEGORIES, NOTE_CATEGORIES, REPEAT_MIN_COUNT, REPEAT_MIN_LENGTH,
-    apply_candidates, scan_ad_candidates,
+    apply_candidates, changed_span, scan_ad_candidates,
 )
 from . import dialogs, i18n
 from .widgets import (
@@ -56,25 +56,6 @@ _CATEGORY_TABS = {
     ADS_TAB: ("廣告與網頁字元", tuple(key for key in AD_ONLY_CATEGORIES if key != "repeat"), "內容"),
     NOTES_TAB: ("作者感言與作品資訊", NOTE_CATEGORIES, "作者感言或作品資訊"),
 }
-
-
-def _changed_span(before: str, after: str):
-    """換字的候選（網址片段、網頁字元碼）：原本那一行裡被換掉的那一段（起, 迄）。"""
-    left = 0
-    while left < min(len(before), len(after)) and before[left] == after[left]:
-        left += 1
-    right = 0
-    while right < min(len(before), len(after)) - left and before[-1 - right] == after[-1 - right]:
-        right += 1
-    right = max(left, len(before) - right)
-    # 「&amp;」換成「&」時最短的差別只有「amp;」：標成整個字元碼
-    for match in _ENTITY.finditer(before):
-        if match.start() < right and match.end() > left:
-            left, right = min(left, match.start()), max(right, match.end())
-    return left, right
-
-
-_ENTITY = re.compile(r"&#?[0-9A-Za-z]{1,10};")
 
 
 class _CandidatePane(QWidget):
@@ -223,7 +204,7 @@ class _CandidatePane(QWidget):
         spans = {}
         fix = candidate.get("fix")
         if fix is not None and candidate["start"] == candidate["end"] and candidate["start"] < len(lines):
-            spans[candidate["start"]] = _changed_span(lines[candidate["start"]], fix)
+            spans[candidate["start"]] = changed_span(lines[candidate["start"]], fix)
         self.preview.show_rows(lines, candidate["start"], candidate["end"], color, spans)
         return candidate
 

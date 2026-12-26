@@ -8,6 +8,7 @@ from functools import lru_cache
 from itertools import compress
 
 from .chapter_parse import parse_lv1, parse_lv2
+from .pacing import checkpoint, paced
 from .title_markers import strip_persistent_title_marker
 
 # 重複段落：預設「去掉空白後至少 12 個字、整本出現 3 次以上」才列出。
@@ -324,6 +325,7 @@ _CHUNK = 4096
 def _map_in_chunks(function, items) -> list:
     result = []
     for start in range(0, len(items), _CHUNK):
+        checkpoint()
         result.extend(map(function, items[start:start + _CHUNK]))
     return result
 
@@ -817,7 +819,7 @@ def entity_candidates(lines) -> list:
     （「第七卷 我家住在&#32418;土高坡」），只換字、不動其他內容。"""
     from .quote_check import _HTML_ENTITY, _decode_entities
     candidates = []
-    for row, line in enumerate(lines):
+    for row, line in paced(enumerate(lines)):
         has_entity = "&" in line and _HTML_ENTITY.search(line)
         has_tag = "<" in line and _HTML_TAG.search(line)
         has_bbcode = "[/" in line and _BBCODE_TAG.search(line)
@@ -836,7 +838,7 @@ _LOST_LEAD = re.compile(r"^([ \t\u3000]*)\?+[ \t]*(?=[^\x00-\x7f]|$)")
 def lost_char_candidates(lines) -> list:
     """轉存遺失的字：每一行一個候選，fix 是拿掉行首問號之後的樣子（整行只有問號的換成空行）。"""
     candidates = []
-    for row, line in enumerate(lines):
+    for row, line in paced(enumerate(lines)):
         if line.lstrip(" \t\u3000")[:1] != "?":
             continue
         match = _LOST_LEAD.match(line)
@@ -1033,12 +1035,13 @@ def _repeated_compacts(lines, min_length, min_count) -> dict:
     everywhere = Counter()
     first_line = {}
     for start in range(0, len(lines), _CHUNK):
+        checkpoint()
         everywhere.update(compacts[start:start + _CHUNK])
     # 從後面往前填：同一段落最後留下的是最前面那一行
     for start in range(((len(lines) - 1) // _CHUNK) * _CHUNK, -1, -_CHUNK):
         first_line.update(zip(reversed(compacts[start:start + _CHUNK]), reversed(lines[start:start + _CHUNK])))
     repeated = {}
-    for compact, count in everywhere.items():
+    for compact, count in paced(everywhere.items()):
         if count < min_count or not min_length <= len(compact) <= REPEAT_MAX_LENGTH                 or _is_dialogue_or_punct(compact):
             continue
         stripped = first_line[compact].strip()
@@ -1182,7 +1185,7 @@ def _scan_ad_candidates(lines, enabled, title_rows=None, repeat_min_length=REPEA
     hits = []
     total = len(lines)
     if enabled & LINE_AD_CATEGORIES:
-        features_by_line = [_ad_line_features(lines, index, enabled) for index in range(total)]
+        features_by_line = [_ad_line_features(lines, index, enabled) for index in paced(range(total))]
     else:
         features_by_line = [_NO_FEATURES] * total
     # 作品資訊自己帶信心度（作者／字數／平台是高，日期與分隔線是中），
@@ -1209,7 +1212,7 @@ def _scan_ad_candidates(lines, enabled, title_rows=None, repeat_min_length=REPEA
     for row in set(title_rows or ()) | {candidate["start"] for candidate in inline}:
         if 0 <= row < total:
             features_by_line[row] = _NO_FEATURES
-    for index, line in enumerate(lines):
+    for index, line in paced(enumerate(lines)):
         is_repeat = bool(repeated) and compact_ad_text(line) in repeated
         if not features_by_line[index] and not is_repeat:
             continue
@@ -1294,3 +1297,22 @@ def _scan_ad_candidates(lines, enabled, title_rows=None, repeat_min_length=REPEA
             candidate["repeat_count"] = max(repeated.get(compact_ad_text(line), 0)
                                             for line in lines[candidate["start"]:candidate["end"] + 1])
     return sorted(merged + inline, key=lambda item: (item["start"], item["end"]))
+
+
+_ENTITY = re.compile(r"&#?[0-9A-Za-z]{1,10};")
+
+
+def changed_span(before: str, after: str) -> tuple:
+    """換字的候選（網址片段、網頁字元碼）：原本那一行裡被換掉的那一段（起, 迄）。"""
+    left = 0
+    while left < min(len(before), len(after)) and before[left] == after[left]:
+        left += 1
+    right = 0
+    while right < min(len(before), len(after)) - left and before[-1 - right] == after[-1 - right]:
+        right += 1
+    right = max(left, len(before) - right)
+    # 「&amp;」換成「&」時最短的差別只有「amp;」：標成整個字元碼
+    for match in _ENTITY.finditer(before):
+        if match.start() < right and match.end() > left:
+            left, right = min(left, match.start()), max(right, match.end())
+    return left, right

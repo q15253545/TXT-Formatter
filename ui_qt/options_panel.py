@@ -175,6 +175,12 @@ class OptionsPanel(QWidget):
         foot_layout.addWidget(self.usage_label, 1)
         root.addWidget(self.foot)
 
+    def show_option(self, field: str):
+        """捲到那個開關、焦點放上去（提示列的「整理段落換行」）。"""
+        checkbox = self._checkboxes[field]
+        self._scroll.ensureWidgetVisible(checkbox)
+        checkbox.setFocus()
+
     def focus_target(self) -> QWidget:
         """打開清單、按 F6 時焦點放哪裡。"""
         return self._scroll

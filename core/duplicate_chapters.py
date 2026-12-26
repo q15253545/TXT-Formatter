@@ -21,10 +21,12 @@
 - 一組全部保留或全部不保留：不動。
 """
 
+import bisect
 import re
 from functools import lru_cache
 
 from .chapter_parse import parse_lv2
+from .pacing import paced
 from .title_markers import strip_persistent_title_marker
 from .word_count import char_count
 
@@ -180,6 +182,16 @@ def _make_group(lines, rows, parsed, chapter_ends) -> dict:
             "default_keep": _default_keep(titles, keep_title, same_title, info, relations), "adjacent": True}
 
 
+def make_number_group(lines, rows, title_rows) -> dict:
+    """章號相同、但中間隔著別章的幾章（rows：標題行號）：格式跟 find_duplicate_groups 一樣，預設全部保留。"""
+    ordered = sorted(row for row in set(title_rows) if 0 <= row < len(lines))
+    rows = sorted(rows)
+    ends = [ordered[index] if (index := bisect.bisect_right(ordered, row)) < len(ordered) else len(lines)
+            for row in rows]
+    group = _make_group(lines, rows, {row: _parse_title(lines[row]) for row in rows}, ends)
+    return {**group, "adjacent": False, "default_keep": [True] * len(rows)}
+
+
 _BLANKS = " \t　\u00a0\r\f\v\n"     # char_count 不算的字，加上換行
 SIMILAR_RATIO = 0.6       # 不相鄰的兩章：較短那份有六成的句子在另一份裡才列出來
 COMMON_SENTENCE = 20      # 出現在超過這麼多章的句子（固定的開場白、分隔語）不拿來比
@@ -194,7 +206,7 @@ def find_similar_groups(lines, title_rows, adjacent_groups=()) -> list:
     已經在相鄰重複裡的兩章不重複列。正文不到 DUPLICATE_BODY_LIMIT 字的章不比。"""
     rows = sorted(row for row in set(title_rows) if 0 <= row < len(lines))
     chapters = []
-    for index, row in enumerate(rows):
+    for index, row in paced(enumerate(rows), 16):
         clean, marker, parsed = _parse_title(lines[row])
         if marker == "exclude" or not clean:
             continue
@@ -210,13 +222,13 @@ def find_similar_groups(lines, title_rows, adjacent_groups=()) -> list:
     # （每個句子都開一個清單的話，十幾萬個句子光建清單就要 0.1 秒）
     first_seen: dict = {}
     where: dict = {}
-    for position, chapter in enumerate(chapters):
+    for position, chapter in paced(enumerate(chapters), 16):
         for sentence in chapter["sentences"]:
             earlier = first_seen.setdefault(sentence, position)
             if earlier != position:
                 where.setdefault(sentence, [earlier]).append(position)
     shared: dict = {}
-    for positions in where.values():
+    for positions in paced(where.values()):
         if len(positions) <= COMMON_SENTENCE:
             for first_index, first in enumerate(positions):
                 for second in positions[first_index + 1:]:

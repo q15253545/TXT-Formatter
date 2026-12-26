@@ -4,13 +4,17 @@ import bisect
 import re
 from collections import Counter, defaultdict
 
+from .cn_numerals import chinese_to_arabic
+from .pacing import paced
 from .title_markers import strip_persistent_title_marker
 from .title_blocks import TEMPLATES
 from .user_rules import PRESET_RULES, preset_match
 from .chapter_parse import (
+    CN_NUM_FLOAT_PATTERN,
     CN_NUM_PATTERN,
     chapter_range_end,
     MAX_TITLE_LENGTH,
+    heading_number,
     is_noise_prefix,
     parse_lv1,
     parse_lv2,
@@ -124,7 +128,7 @@ def analyze_collection_structure(lines, mode="自動判斷"):
 def _collect_weak_candidates(lines):
     """找出弱格式（純數字、井號、括號…）的章節候選，還沒算信心度。"""
     candidates = []
-    for index, raw_line in enumerate(lines):
+    for index, raw_line in paced(enumerate(lines)):
         text, marker = strip_persistent_title_marker(raw_line.strip())
         if marker == "exclude" or not text:
             continue
@@ -160,7 +164,7 @@ def score_chapter_candidates(lines, candidates):
 
     candidates 要依行號排序，每筆至少要有 index、number、style、style_key。"""
     style_counts = Counter(candidate["style_key"] for candidate in candidates)
-    for position, candidate in enumerate(candidates):
+    for position, candidate in paced(enumerate(candidates)):
         previous = candidates[position - 1] if position else None
         following = candidates[position + 1] if position + 1 < len(candidates) else None
         sequence_links = 0
@@ -340,7 +344,7 @@ def scan_chapter_candidates(lines, known_rows=frozenset(), max_length=MAX_TITLE_
     presets = {preset["preset"]: (preset["name"], preset.get("level", 2)) for preset in PRESET_RULES}
     weak_by_row = {candidate["index"]: candidate for candidate in _collect_weak_candidates(lines)}
     candidates = []
-    for index, raw_line in enumerate(lines):
+    for index, raw_line in paced(enumerate(lines)):
         if index in known_rows:
             continue
         text, marker = strip_persistent_title_marker(raw_line.strip())
@@ -752,3 +756,48 @@ def chapter_gap_report(numbers, label, mode="僅檢查中間缺口", previous_la
             "first": ordered[0], "last": ordered[-1], "count": len(ordered),
             "start_unverified": mode == "僅檢查中間缺口" and ordered[0] > 1, "anomalies": anomaly_list,
             "misplaced": misplaced_list}
+
+
+# 「第一百五十七　標題」：少了「章」字
+_NUMBER_WITHOUT_UNIT = re.compile(r"^第\s*(" + CN_NUM_FLOAT_PATTERN + r")[\s　]+\S")
+
+
+def uncollected_headings(lines, known_rows, tail, by_rule: bool, rules) -> dict:
+    """原文裡有章號、但不在目錄的行：{章號: [(行號, 沒收錄的原因)]}。
+
+    known_rows：目錄處理過的標題行；tail：標題結尾檢查（build_title_check）；rules：使用者的辨識規則。
+    一般只看正式章號（第N章）。by_rule＝目錄裡有常用格式、自訂規則認出來的章（「72 標題」這種書）時，
+    也看常用格式的寫法：同一本書常混著「71. 標題」「35 標題。」，沒收錄的原因多半是寫法或結尾標點。"""
+    enabled = {rule["preset"] for rule in rules if rule.get("preset") and rule.get("enabled", True)}
+    names = {preset["preset"]: preset["name"] for preset in PRESET_RULES}
+    found: dict = {}
+    for row, line in paced(enumerate(lines)):
+        if row in known_rows or (not by_rule and "第" not in line):
+            continue
+        text, marker = strip_persistent_title_marker(line.strip())
+        number = heading_number(text) if text and "第" in text else None
+        preset = None
+        if number is None and by_rule and text:
+            matched = preset_match(text)
+            if matched is not None:
+                preset, number = matched[0], matched[1]["number"]
+        if number is None and text and "第" in text:
+            bare = _NUMBER_WITHOUT_UNIT.match(text)
+            if bare:
+                value = chinese_to_arabic(bare.group(1))
+                if value and float(value).is_integer():
+                    found.setdefault(int(value), []).append((row, "少了「章」字"))
+            continue
+        if not number:
+            continue
+        if preset is not None and preset not in enabled and marker != "exclude":
+            found.setdefault(number, []).append((row, f"寫法是「{names[preset]}」，這種常用格式沒打開"))
+            continue
+        if marker == "exclude":
+            reason = "已移出目錄"
+        elif tail is not None and tail.search(text):
+            reason = f"標題以「{text[-1]}」結尾"
+        else:
+            reason = "沒被認成章節"
+        found.setdefault(number, []).append((row, reason))
+    return found

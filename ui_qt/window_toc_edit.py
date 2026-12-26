@@ -17,6 +17,7 @@ from core.title_markers import strip_persistent_title_marker
 
 from . import dialogs, i18n, toc_ops
 from .app_log import action
+from .toc_tree import TocTree
 from .window_common import _PREVIEW_NOTE, _chapter_line_mapper
 
 
@@ -66,11 +67,13 @@ class TocEditMixin:
         「設為章標題」，卷也一樣。三組：內容（複製、剪下／貼上、套用格式）、
         結構（合併、連續編號、設為卷／章）、移除（移出目錄、刪除）。"""
         item = self.tree.itemAt(pos)
-        if item is None:
+        if item is None or TocTree.is_gap(item):
             return None
         if item not in self.tree.selectedItems():
-            self.tree.setCurrentItem(item)
+            self.tree.set_current(item)      # 就在滑鼠底下，不用捲
         selected = self._selected_toc_items()
+        # 推算出來的卷本文裡沒有那一行：不能設成卷或章、也沒有東西可以移出目錄
+        inferred = any(node in self.virtual_volume_items for node in self.tree.selectedItems())
         # 用詞統一：選到卷也照「章」描述——一章叫「這章」，多章叫「這 N 章」；
         chapters = self._selected_chapter_count()
         these = f"這 {chapters} 章" if chapters > 1 else "這章"
@@ -98,14 +101,14 @@ class TocEditMixin:
         if len(chapter_nodes) > 1 and self._chapter_nodes_share_unit(chapter_nodes):
             group.append(("連續編號", self.renumber_selected_chapters))
         kinds = {self.chapter_records.get(node, {}).get("kind") for node in selected}
-        if kinds - {"volume"}:
+        if kinds - {"volume"} and not inferred:
             group.append(("設為卷標題", lambda: self.set_chapter_level(1)))
-        if kinds - {"chapter"}:
+        if kinds - {"chapter"} and not inferred:
             group.append(("設為章標題", lambda: self.set_chapter_level(2)))
         groups.append(group)
 
-        groups.append([("移出目錄（保留正文）", self.ignore_selected_chapter),
-                       (f"刪除{these}（含正文）", self.delete_selected_chapter)])
+        groups.append([] if inferred else [("移出目錄（保留正文）", self.ignore_selected_chapter)])
+        groups[-1].append((f"刪除{these}（含正文）", self.delete_selected_chapter))
 
         menu = QMenu(self)
         for group in groups:
@@ -124,8 +127,8 @@ class TocEditMixin:
         def collect(item):
             if item.childCount() == 0:
                 chapters.add(id(item))
-            for index in range(item.childCount()):
-                collect(item.child(index))
+            for child in toc_ops.tree_children(self.tree, item):
+                collect(child)
 
         for item in self._selected_toc_items():
             collect(item)
@@ -136,21 +139,21 @@ class TocEditMixin:
         items = []
         for item in self.tree.selectedItems():
             if item in self.virtual_volume_items:
-                items.extend(item.child(index) for index in range(item.childCount()))
+                items.extend(toc_ops.tree_children(self.tree, item))
             else:
                 items.append(item)
         return list(dict.fromkeys(items))
 
     @action
     def apply_toc_preview(self):
-        """目錄上方預覽列的「套用到本文」：把開關預覽的結果真的寫進本文，可以按 Ctrl+Z 復原。"""
+        """目錄上方預覽列的「套用到本文」：把開關預覽的結果真的寫進本文，可以復原。"""
         preview = self._toc_preview_lines()
         if preview is None:
             self._show_status("沒有可以套用的內容：預覽開關（自動合併標題、自動補齊卷號與卷名）沒有要改的地方")
             return
         lines, done = preview
         self._replace_text_from_tool(lines)
-        self._show_status(i18n.T("已套用到本文：" + "、".join(done) + "，可以按 Ctrl+Z 復原"), translated=True)
+        self._notify_done("已套用到本文：" + "、".join(done))
 
     def _toc_preview_lines(self):
         """章節管理預覽開關的結果寫進本文後的整份行，與做了哪些事；沒有東西可以套用時回傳 None。
@@ -301,18 +304,37 @@ class TocEditMixin:
             "spans": spans,
             "text_version": self._text_version,
             "summary": summary,
-            "count": len(labels),
+            "count": self._selected_chapter_count(),
         }
+        self._cut_expired = False
         self._style_cut_items()
-        self._show_status(i18n.T(f"已剪下 {len(labels)} 章（共 {len(moved_lines)} 行）："
-                                 "在目錄對著要放的位置按右鍵貼上，按 Esc 取消"))
+        self._show_cut_notice()
+        self._show_status(f"已剪下 {self._cut_state['count']:,} 章（共 {len(moved_lines):,} 行）")
 
     def cancel_cut(self):
         if self._cut_state is None:
             return
         self._cut_state = None
         self._style_cut_items()
+        self._show_cut_notice()
         self._show_status("已取消剪下")
+
+    def _show_cut_notice(self):
+        """目錄上方：剪了幾章、怎麼貼上；剪下之後本文變過就說要重新剪下。都沒有就收起來。"""
+        expired, self._cut_expired = self._cut_expired, False
+        if self._cut_state is None and not expired:
+            self.cut_notice.hide()
+            return
+        i18n.set_text(self.cut_notice.label, "本文已變更，請重新剪下" if expired else
+                      f"已剪下 {self._cut_state['count']:,} 章，在目錄按右鍵貼上，Esc 取消")
+        self.cut_cancel_button.setVisible(not expired)
+        self.cut_notice.close_button.setVisible(expired)
+        self.cut_notice.show()
+        self.cut_notice.refit()
+
+    def _on_cut_expired(self):
+        self._style_cut_items()
+        self._show_cut_notice()
 
     def _style_cut_items(self):
         """已剪下的章節在目錄裡變淡，一眼看得出「等著被搬走」。"""
@@ -344,7 +366,7 @@ class TocEditMixin:
         if self._cut_state["text_version"] != self._text_version:
             return None
         if item in self.virtual_volume_items:
-            item = item.child(0) if item.childCount() else None
+            item = next(iter(toc_ops.tree_children(self.tree, item)), None)
             if item is None:
                 return None
         span = toc_ops.toc_section_lines(
@@ -390,9 +412,8 @@ class TocEditMixin:
         self._push_line_map(_chapter_line_mapper(mapping))
         self._rebuild_toc()
         self._checkpoint_document()
-        self._show_status(i18n.T(
-            f"已把 {count} 章（{summary}）移到「{target_label}」"
-            f"{'之前' if before else '之後'}，可以按 Ctrl+Z 復原"))
+        self._show_cut_notice()
+        self._notify_done(f"已移動 {count:,} 章（{{}}）到「{{}}」" + ("之前" if before else "之後"), summary, target_label)
 
     @staticmethod
     def _move_line_blocks(lines: list, spans: list, insert_at: int):
@@ -489,16 +510,6 @@ class TocEditMixin:
         keep_start, keep_end, keep_node = sections[0]
         keep_title = keep_node.text(0)
         others = sections[1:]
-        preview_text = "、".join(node.text(0)[:20] for _, _, node in others[:4])
-        if len(others) > 4:
-            preview_text += f" 等 {len(others)} 章"
-        if not dialogs.confirm(
-            self, "合併章節",
-            f"將把以下章節的正文併入「{keep_title[:30]}」：\n\n{preview_text}\n\n"
-            "這些章節的標題行會被移除，正文依原順序接續在後。是否繼續？",
-        ):
-            return
-
         moved = []
         for start, end, _ in others:
             body = lines[start + 1:end]           # 跳過標題行，只取正文
@@ -531,11 +542,10 @@ class TocEditMixin:
 
         for item, raw_index in self.chapter_raw_map.items():
             if raw_index == keep_start:
-                self.tree.setCurrentItem(item)
-                self._on_tree_item_clicked(item, 0)
+                self._select_and_jump(item)
                 break
         self._checkpoint_document()
-        self._show_status(f"已把 {len(others)} 章的正文併入「{keep_title[:20]}」，可以按 Ctrl+Z 復原")
+        self._notify_done(f"已合併 {len(sections):,} 章，正文接在「{{}}」後面", keep_title[:30])
 
     @action
     def renumber_selected_chapters(self):
@@ -556,6 +566,7 @@ class TocEditMixin:
             return
 
         selected_nodes.sort(key=lambda node: self.chapter_raw_map.get(node, 0))
+        kind = self.chapter_records[selected_nodes[0]]["kind"]      # 目錄重建後節點就換掉了，先記下來
 
         plans, skipped = [], []
         for node in selected_nodes:
@@ -621,24 +632,6 @@ class TocEditMixin:
             dialogs.info(self, "連續編號", "選取的項目編號本來就已經連續，不需要調整。")
             return
 
-        preview_lines = [f"「{plan['node'].text(0)[:22]}」：{plan['current_number']} → {target}"
-                         for plan, target in changes[:8]]
-        if len(changes) > 8:
-            preview_lines.append(f"……等共 {len(changes)} 處")
-        message = "將調整以下編號：\n\n" + "\n".join(preview_lines)
-        if skipped:
-            message += "\n\n以下項目無法判斷編號位置，將維持不變：\n" + "\n".join(
-                f"• {node.text(0)[:22]}：{reason}" for node, reason in skipped)
-        if conflicts:
-            conflict_lines = "\n".join(
-                f"• 目標編號 {target} 與「{sibling.text(0)[:22]}」重複"
-                for _plan, target, sibling in conflicts[:5])
-            message += "\n\n⚠️ 以下目標編號會與未選取的項目重複，繼續的話會出現重複編號：\n" + conflict_lines
-        message += "\n\n此操作可用「復原」撤銷。是否繼續？"
-
-        if not dialogs.confirm(self, "連續編號", message):
-            return
-
         marker_suffix = {"exclude": "[::X]", "include": "[::]",
                          "auto_work": "[::W]", "auto_title": "[::T]", "": ""}
         cursor = self.editor.textCursor()
@@ -653,7 +646,14 @@ class TocEditMixin:
         self._sync_raw_lines()
         self._rebuild_toc()
         self._checkpoint_document()
-        self._show_status(f"已把 {len(changes)} 章改成連續編號，可以按 Ctrl+Z 復原")
+        unit = "卷" if kind == "volume" else "章"
+        message = f"已連續編號：第 {targets[0]}–{targets[-1]} {unit}，改了 {len(changes):,} 個標題"
+        if skipped:
+            message += f"；略過 {len(skipped):,} 個沒有編號的標題"
+        if conflicts:
+            clash = "、".join(str(number) for number in sorted({target for _plan, target, _sibling in conflicts})[:5])
+            message += f"；第 {clash} {unit}跟沒有選的{unit}重複"
+        self._notify_done(message)
 
     def _exclude_marker_for(self, raw_idx: int, line: str) -> str:
         """把某一行移出目錄時，行尾該留什麼？
@@ -704,11 +704,11 @@ class TocEditMixin:
         self._sync_raw_lines()
         self._rebuild_toc()
         self._checkpoint_document()
-        note = "（行尾已加上 [::X]）" if marked_any else "（原本就不是章節，已直接清掉標記）"
+        note = "，正文保留" if marked_any else "，已清掉標記"
         if marked_count == 1:
-            self._show_status(f"已移出目錄：{last_clean[:18]}{note}")
+            self._notify_done("已移出目錄：{}" + note, last_clean[:30])
         else:
-            self._show_status(f"已把 {marked_count} 章移出目錄{note}")
+            self._notify_done(f"已移出目錄：{marked_count:,} 個標題{note}")
 
     @action
     def set_chapter_level(self, level: int):
@@ -734,12 +734,13 @@ class TocEditMixin:
         self._checkpoint_document()
         if len(targets) == 1:
             raw_str = self.raw_lines[next(iter(targets))].strip()
-            self._show_status(f"已設為{'卷' if level == 1 else '章'}標題：{raw_str[:15]}")
+            self._notify_done(f"已設為{'卷' if level == 1 else '章'}標題：{{}}", raw_str[:30])
         else:
-            self._show_status(f"已把 {len(targets)} 項設為{'卷' if level == 1 else '章'}標題")
+            self._notify_done(f"已把 {len(targets):,} 個設為{'卷' if level == 1 else '章'}標題")
 
     @action
     def delete_selected_chapter(self):
+        """刪除選取的章（標題和正文）：直接做、附「復原」。復原歷史裡沒有現在這一版（退不回來）時才先問。"""
         self._sync_raw_lines()
         self._ensure_toc_current()
         selected = self._selected_toc_items()
@@ -766,19 +767,19 @@ class TocEditMixin:
                 merged.append((start, end, node))
         sections = merged
 
-        if len(sections) == 1:
-            ch_name = sections[0][2].text(0)
-            question = f"確定要刪除「{ch_name}」及其所有正文內容嗎？"
-            done_text = f"已刪除：{ch_name}，可以按 Ctrl+Z 復原"
-        else:
-            preview_text = "、".join(node.text(0)[:20] for _, _, node in sections[:4])
-            if len(sections) > 4:
-                preview_text += f" 等 {len(sections)} 章"
-            question = f"確定要刪除以下章節及其所有正文內容嗎？\n\n{preview_text}"
-            done_text = f"已刪除 {len(sections)} 章，可以按 Ctrl+Z 復原"
-        if not dialogs.confirm(self, "刪除章節", question):
+        chapters = self._selected_chapter_count()
+        name = self.toc_full_labels.get(sections[0][2], sections[0][2].text(0))
+        single = len(sections) == 1 and chapters <= 1
+        if self._history_position < 0 and not dialogs.confirm(
+                self, "刪除章節", f"確定要刪除「{name}」和它的正文嗎？不能復原。" if single
+                else f"確定要刪除這 {chapters:,} 章和正文嗎？不能復原。"):
             return
 
+        def kept_row(row):
+            """刪掉之後，原本的第幾行變成第幾行：游標和畫面留在原本看的地方；看的就是刪掉的章時停在接上來的那一行。"""
+            return row - sum(min(row, end) - start for start, end, _node in sections if start < row)
+
+        view = self._capture_view()
         document = self.editor.document()
         cursor = self.editor.textCursor()
         cursor.beginEditBlock()
@@ -792,11 +793,15 @@ class TocEditMixin:
             cursor.setPosition(end_pos, QTextCursor.MoveMode.KeepAnchor)
             cursor.removeSelectedText()
         cursor.endEditBlock()
+        self._restore_view(view, kept_row)
 
         self._sync_raw_lines()
         self._rebuild_toc()
         self._checkpoint_document()
-        self._show_status(done_text)
+        if single:
+            self._notify_done("已刪除：{}", name[:30])
+        else:
+            self._notify_done(f"已刪除 {chapters:,} 章")
 
     def _build_editor_context_menu(self):
         """只負責組出選單，不呼叫 exec()——方便測試時不用真的彈出視窗。
@@ -889,8 +894,7 @@ class TocEditMixin:
             return
         for item, raw_index in self.chapter_raw_map.items():
             if raw_index == target[0]:
-                self.tree.setCurrentItem(item)
-                self._on_tree_item_clicked(item, 0)
+                self._select_and_jump(item)
                 break
         self._show_status(f"已加入目錄：{clean_title}")
 

@@ -8,13 +8,19 @@ import bisect
 
 from core.chapter_parse import parse_lv1
 
+from .toc_tree import TocTree
 
 
-
-def tree_children(tree, item):
+def all_rows(tree, item):
+    """item（None＝最上層）底下的每一列，包括缺章列。"""
     if item is None:
         return [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
     return [item.child(i) for i in range(item.childCount())]
+
+
+def tree_children(tree, item):
+    """item（None＝最上層）底下的目錄項目。缺章列只是提醒、不是項目，不算在內。"""
+    return [child for child in all_rows(tree, item) if not TocTree.is_gap(child)]
 
 
 def part_separator_items(tree):
@@ -43,14 +49,20 @@ def part_volume_items(tree, separators):
 
 
 def part_members(tree, part):
-    """分隔列後面、下一個部之前的第一層項目（分隔列摺起來時藏起來的那些卷）。"""
-    tops = tree_children(tree, None)
+    """分隔列後面、下一個部之前的每一列（分隔列摺起來時藏起來的那些卷，中間的缺章列也一起藏）。"""
+    tops = all_rows(tree, None)
     members = []
     for item in tops[tops.index(part) + 1:]:
         if _is_part(item):
             break
         members.append(item)
     return members
+
+
+def part_of(tree, item, separators):
+    """第一層的 item 屬於哪一個部（分隔列）；前面沒有分隔列是 None。"""
+    tops = tree_children(tree, None)
+    return next((other for other in reversed(tops[:tops.index(item)]) if other in separators), None)
 
 
 def subtree_items(tree, item):

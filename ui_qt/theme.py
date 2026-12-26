@@ -43,6 +43,8 @@ BODY_FONTS = ("Noto Serif TC", "Noto Serif SC", "Microsoft JhengHei UI")
 NOTE_FONTS = ("DFKai-SB", "KaiTi") + BODY_FONTS
 BODY_PX = 17                                      # 本文 100%；行高用字型自然行高
 TITLE_SCALE = 1.32                                # 章名＝本文的幾倍（17 → 22）
+VOLUME_SCALE = 1.12                               # 本文裡的卷、部標題（17 → 19），次要字色
+BODY_TOP = 16                                     # 本文第一行上面的留白，捲動之後就沒有
 SERIF_PX = 22                                     # 襯線大標題（整頁狀態、放置區）
 NOTE_PX = 16                                      # 旁註
 
@@ -126,6 +128,11 @@ class Tokens:
     def mark_on_sel(self) -> str:
         """選取列上的紅字：加一點墨，疊在選取色上才夠清楚。"""
         return blend(self.mark, self.ink, 0.82)
+
+    @property
+    def pencil_on_sel(self) -> str:
+        """選取列上的藍筆字：加一點墨，疊在選取色上才夠清楚。"""
+        return blend(self.pencil, self.ink, 0.82)
 
     @property
     def ring(self) -> str:
@@ -744,15 +751,13 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         font-weight: 600;
     }}
 
-    /* ---------------- 目錄、清單、表格：滑過淡底、選到用選取色，字不變色（目錄的底色由 widgets.TocTree 畫） */
+    /* ---------------- 目錄、清單、表格：滑過淡底、選到用選取色，字不變色（目錄整列由 toc_tree.TocTree 畫） */
     QTreeWidget {{
         background: transparent;
         border: none;
-        padding: {S4}px;
     }}
     QTreeWidget::item {{
         min-height: {ROW}px;
-        padding: 0 {S8}px;
     }}
     QListWidget#findResults, QListWidget#comboList {{
         background: transparent;

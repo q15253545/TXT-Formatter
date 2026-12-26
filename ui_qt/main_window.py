@@ -15,30 +15,30 @@ _restore_document_step），輸入文字時用計時器合併成一步，不是�
 
 import bisect
 import os
+import re
 import sys
 import time
 from collections import Counter
 
-from PySide6.QtCore import QBuffer, QIODevice, QProcess, QRect, QTimer, Qt, QUrl
+from PySide6.QtCore import QBuffer, QIODevice, QItemSelectionModel, QPoint, QProcess, QRect, QTimer, Qt, QUrl
 from PySide6.QtGui import (
-    QColor, QDesktopServices, QFont, QImage, QPainter, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat,
+    QColor, QDesktopServices, QFont, QImage, QPainter, QTextCharFormat, QTextCursor, QTextFormat,
 )
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QMainWindow, QMessageBox, QProgressDialog, QTextEdit, QTreeWidget,
     QTreeWidgetItem,
 )
 
-from core.cn_numerals import chinese_to_arabic
 from core.chapter_parse import (
-    DEFAULT_TITLE_TAIL_ALLOWED, MAX_TITLE_LENGTH, build_title_check, heading_number, compact_number_ranges,
+    DEFAULT_TITLE_TAIL_ALLOWED, MAX_TITLE_LENGTH, build_title_check, compact_number_ranges,
     extract_author_from_intro,
 )
 from core.ad_scan import AD_CATEGORY_LABELS, FIX_CATEGORIES, scan_ad_candidates
-from core.user_rules import PRESET_RULES, pop_timed_out_rules, preset_match
+from core.user_rules import pop_timed_out_rules
 from core.collection import (
     chapter_gap_report, group_formal_chapters, missed_middle_chapters, missed_tail_chapters, missed_volumes,
     move_chapter_blocks,
-    scan_chapter_candidates,
+    scan_chapter_candidates, uncollected_headings,
 )
 from core.docx_reader import DocxError, is_docx, read_docx_text
 from core.pdf_reader import PdfError, PdfPasswordError, is_pdf, read_pdf_text
@@ -67,32 +67,42 @@ from core.title_markers import strip_export_markers, strip_persistent_title_mark
 
 from . import app_log, dialogs, i18n, icons, toc_ops
 from .app_log import action, log, native_dialog, timed
+from .background import BackgroundJobs
+from .checks import report_entries
 from .help_dialog import HelpDialog
 from .chapter_order_dialog import ChapterOrderDialog
 from .merge_files_dialog import MergeFilesDialog
 from .filename_dialog import FilenameDialog
 from . import old_files_dialog
 from .old_files_dialog import OldFilesDialog
+from .notices import DONE, fill
 from .options_panel import describe_options
 from .text_positions import PositionMap
 from .theme import (
-    BODY_FONTS, DEFAULT_THEME, IMAGE_PX, STYLESHEET_IMAGES, THEMES, TITLE_SCALE, build_stylesheet, font_css,
-    set_active_tokens, theme_tokens,
+    BODY_FONTS, DEFAULT_THEME, IMAGE_PX, STYLESHEET_IMAGES, THEMES, TITLE_SCALE, VOLUME_SCALE, build_stylesheet,
+    font_css, set_active_tokens, theme_tokens,
 )
-from .widgets import AppWidgetPolisher, TocDelegate, TocTree, dropped_paths, refresh_theme
+from .toc_tree import TocTree
+from .widgets import AppWidgetPolisher, dropped_paths, refresh_theme
 from .window_common import (
     AUTO_TOC_REFRESH_SECONDS, DEFAULT_STRUCTURE_MODE, EDITOR_BASE_FONT_PX, EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN,
     ENCODING_CODECS, EPUB_ENCODING, MARKER_GUIDE, MARK_SCAN_DELAY_MS, MAX_HIGHLIGHT_SPANS, MAX_HISTORY_CHARS,
     MAX_HISTORY_STEPS, MERGE_WARN_BYTES, MIN_HISTORY_STEPS, NOT_OPENABLE_MESSAGE, OPEN_FILE_FILTER, PDF_ENCODING,
     PENDING_LINE_MAP_LIMIT, TYPING_CHECKPOINT_DELAY_MS, WARM_CHUNK_LINES, WARM_NOW_LINES, WARM_START_DELAY_MS,
-    WARM_WAITING_SLICE, WORD_ENCODING, _MARKER_REGEX, _MarkScanSignals, _NUMBER_WITHOUT_UNIT, _TocBuildSignals,
+    WARM_WAITING_SLICE, WORD_ENCODING, _MARKER_REGEX,
     _ToolDialogWatcher, _chapter_line_mapper, _diff_line_mapper, _format_line_mapper, _line_opcodes, _tree_depth,
     openable, packaged_encoding, short_toc_label,
 )
-from .window_layout import WindowLayoutMixin
+from .window_checks import CHECK_DELAY_MS, ChecksMixin
+from .window_layout import NO_FILE_TOC, WindowLayoutMixin
+from .window_place import PlaceMixin
 from .window_state import WindowStateMixin
 from .window_tools import ToolWindowsMixin
 from .window_toc_edit import TocEditMixin
+
+
+# 本文上方跟檔案有關的提醒（notices 的代號；FILE_NOTICE 也是設定檔裡「不再提示」記錄的一部分，不能改）
+FILE_NOTICE, WRAP_NOTICE = "file", "wrap"
 
 
 def _file_size(path: str) -> int:
@@ -103,7 +113,10 @@ def _file_size(path: str) -> int:
         return 0
 
 
-class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
+_OWN_NUMBERS = re.compile(r"（([^（）]+)）$")      # group_formal_chapters 替自己一組編號的節、特殊標題加的名稱
+
+
+class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditMixin, QMainWindow):
     @property
     def tokens(self):
         """目前主題的配色。"""
@@ -168,7 +181,15 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self.toc_compact_labels: dict = {}
         self._place_rows: list = []         # 目錄每一項的顯示行號（排好序）、那一行的項目、游標現在在哪一項
         self._place_items: list = []
-        self._place_current = None
+        self._place_current = None          # 目前位置（window_place）
+        self._jumping_from_toc = False      # 正在從目錄跳到本文：目錄不用跟著捲、選取不動
+        self._place_paused = False          # 正在重建目錄
+        self._selection_follows = True      # 重建目錄之前，選取是不是就是目前位置
+        self._seen_revision = 0             # 處理過的最後一次本文變動（QTextDocument.revision）
+        self.gap_items: dict = {}           # 缺章列 → （從第幾章, 到第幾章, 單位）
+        self.toc_shows_words = False        # 目錄「顯示」的每章字數
+        self._word_labels: dict = {}        # 上一次的每章字數（標題路徑 → 字數）：目錄重建後先填回去
+        self._word_summary = None
         self._chapter_numbers: dict = {}    # 章的項目 → 全書第幾章（本文上緣的「第幾／共幾章」）
         self._toc_serial = 0                # 目錄每重建一次加一；照目錄算的東西（檔名的缺章…）憑它快取
         self._name_parts_cache = (None, ("", 0, 0))
@@ -247,10 +268,8 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self._mark_timer.setSingleShot(True)
         self._mark_timer.setInterval(MARK_SCAN_DELAY_MS)
         self._mark_timer.timeout.connect(self._start_mark_scan)
-        self._mark_signals = _MarkScanSignals()
-        self._mark_signals.finished.connect(self._on_mark_scan_finished)
-        self._toc_signals = _TocBuildSignals()
-        self._toc_signals.finished.connect(self._on_toc_build_finished)
+        self._background = BackgroundJobs(self)
+        self._build_checks()
         self._toc_build_running = False
         self._toc_waiters: list = []       # 等目錄跟上本文的工具視窗（_when_toc_current）
         self._toc_text_version = -1
@@ -258,6 +277,8 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self._synced_text = ""
         self._position_map = PositionMap("")
         self._position_map_version = -1
+        self._plain_version = None          # 哪一版本文剛整份放進來、還沒套過任何標題格式
+        self._done_step = None              # 本文上方「復原」對應的那一步
         self._ad_scan_cache: list = []
         self._ad_scan_version = -1
         # 正文改過、還沒匯出：換檔案或關視窗前要先問過使用者。
@@ -285,6 +306,8 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self._restore_ui_state()
         # 設定沒讀成：開程式時說一次，第一次開檔再說一次（雙擊檔案開程式時，前一句馬上被開檔的訊息蓋掉）
         self._settings_notice = settings_problem()
+        # 檔名轉繁簡的字典第一次用才載入（約 35 ms）：趁空檔先載好，不要算在開檔裡
+        QTimer.singleShot(300, self, lambda: convert_script("檔名", self.filename_script))
         if self._settings_notice:
             self._show_status(self._settings_notice)
 
@@ -411,12 +434,14 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
             self._show_status("轉換進行中，完成後再關閉")
             return
         if getattr(self, "_restarting", False):
+            self._background.stop()
             event.accept()
             return
         if not self._confirm_discard_changes():
             event.ignore()
             return
         if getattr(self, "_settings_reset", False):     # 還原預設後沒能自己重開：不寫回舊設定
+            self._background.stop()
             event.accept()
             return
         self._close_tool_dialogs()      # 工具視窗的勾選在它關閉時才記下來
@@ -424,6 +449,9 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         save_window_state(geometry.x(), geometry.y(), geometry.width(), geometry.height(),
                           self.isMaximized())
         save_ui_state(self._collect_ui_state())
+        self._warm_timer.stop()
+        self.checks.clear()
+        self._background.stop()        # 正在算的停掉、等它離開：還在跑就把視窗拆掉會崩潰
         event.accept()
 
     # ------------------------------------------------------------------
@@ -593,6 +621,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
             content, removed_boms, removed_zero_width, line_breaks = strip_invisible_chars(content)
 
         self.close_find_bar()
+        self._forget_checks()
         self._drop_line_caches()
         self._resume_previews()
         self.input_file = path
@@ -607,6 +636,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self._pending_line_maps = []
         self._missing_report_active = False
         self._cut_state = None
+        self._show_cut_notice()
         self.chapter_panel.clear_report()
 
         self.metadata_bar.reset()
@@ -642,24 +672,16 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         if self._settings_notice:
             status += "；" + i18n.T(self._settings_notice)
             self._settings_notice = ""
-        # 會掉字的問題放在目錄上方的提示列（狀態文字一閃就過）；其餘只是告知做了什麼，寫在狀態文字
-        warnings = []
-        if damaged:
-            warnings.append(f"有 {damaged} 個字元無法以 {encoding.upper()} 解碼（顯示為 �），存檔會永久遺失。")
-        if merged is None and self._cut_tail_read:
-            warnings.append("檔案結尾的最後一個字不完整，已略過；檔案可能沒有下載完整。")
-        if not packaged and looks_misdecoded(content):
-            warnings.append("文字看起來像亂碼：編碼可能不對，在本文下方的編碼選單換一種。")
-        self._show_file_notice(warnings)
+        # 會掉字的問題放在本文上方的提示列（狀態文字一閃就過）；其餘只是告知做了什麼，寫在狀態文字
+        self._show_file_notices(damaged=damaged, cut_tail=merged is None and self._cut_tail_read,
+                                garbled=not packaged and looks_misdecoded(content),
+                                hard_wrapped=self._wrap_worth_fixing())
         if removed_boms:
             status += i18n.T(f"；已移除 {removed_boms} 個 BOM 字元")
         if removed_zero_width:
             status += i18n.T(f"；已移除 {removed_zero_width} 個零寬字元")
         if line_breaks:
             status += i18n.T(f"；已將 {line_breaks} 個特殊換行字元換成一般換行")
-        if not self.options_panel.current_options(self.structure_mode).reflow_paragraphs \
-                and looks_hard_wrapped(self.raw_lines):
-            status += i18n.T("；每一行都照固定寬度斷開，排版設定打開「整理段落換行」可以接回完整的段落")
         self._show_status(status, translated=True)
         log.info("載入 %s：%.2f MB、編碼 %s、%d 行、目錄 %d 項（推定卷 %d）、移除 BOM %d 個、零寬字元 %d 個、換行字元 %d 個",
                  display_name, size_mb, encoding, len(self.raw_lines), len(self.chapter_raw_map),
@@ -726,6 +748,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
                     callback()
             self._warm_phase += 1
             self._warm_position = 0
+            self.checks.wake()               # 背景檢查等的就是這幾批（check_ready）
             if self._warm_phase >= len(WARM_PHASES):
                 self._warm_lines = None
                 freeze_line_caches()
@@ -911,8 +934,9 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self.encoding_button.show_encoding(self._encoding_name(self.detected_encoding.upper()), line_ending,
                                            changeable=not fixed, reason=fixed)
 
+    @timed
     def _set_editor_text(self, text: str, map_row=None):
-        """換掉整份內容（行距一起套，避免分兩階段變化）。
+        """換掉整份內容。
 
         map_row：舊行號 → 新行號。有給就把游標與畫面最上面那一行放回原本的內容上，
         不然整份替換後游標會跑到最後一行；"diff" 表示比對新舊兩版自己算。"""
@@ -928,12 +952,9 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         cursor = self.editor.textCursor()
         cursor.beginEditBlock()
         cursor.select(QTextCursor.SelectionType.Document)
-        cursor.insertText(text)
-        cursor.select(QTextCursor.SelectionType.Document)
-        block_format = QTextBlockFormat()
-        block_format.setLineHeight(150, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
-        cursor.mergeBlockFormat(block_format)
+        cursor.insertText(text, QTextCharFormat())      # 給一般格式，不然整份會沿用原本第一個字的（標題）
         cursor.endEditBlock()
+        self._plain_version = self._text_version
         if view is not None:
             if map_row == "diff":
                 map_row = _diff_line_mapper(_line_opcodes(old_lines, text.split("\n")))
@@ -963,10 +984,13 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         """打字時每個按鍵都會觸發；用計時器合併成「停頓 450ms 才存一步」，
         不然復原歷史會被逐字灌爆。結構性操作（合併／整理／連續編號…）自己
         會在動作結束時立刻呼叫 _checkpoint_document，不用等這個計時器。"""
+        self._seen_revision = self.editor.document().revision()
         if self._applying_formats:
             return          # 只是套標題粗體／隱藏標記，正文一個字都沒變
         self._text_version += 1
         self._document_dirty = True
+        self.checks.schedule(CHECK_DELAY_MS)
+        self._expire_edit_notices()
         if not self._document_open and not self._restoring_history:
             # 等這次輸入結束再建立：建目錄會套標題格式，不能在文字變動的通知裡改文件
             QTimer.singleShot(0, self._start_untitled_document)
@@ -1001,7 +1025,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self._autofill_book_metadata()
         self.metadata_bar.set_filename(i18n.T("未命名"))
         self._show_encoding("LF", "未命名的文件沒有編碼可以換")
-        self._show_file_notice([])
+        self._show_file_notices()
         status = i18n.T("已建立新文件")
         if removed_boms:
             status += i18n.T(f"；已移除 {removed_boms} 個 BOM 字元")
@@ -1207,6 +1231,8 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self.options_panel.fit_combos()
         self._update_cursor_position_label()
         self._update_toc_count()
+        self._retranslate_gap_rows()
+        self.body_notices.refresh_language()
         self._style_virtual_volumes()
         self._refresh_export_name()
         self._show_status("介面已切換為簡體" if simplified else "介面已切換為繁體")
@@ -1231,40 +1257,6 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
     def _show_status(self, message: str, *, translated: bool = False):
         """本文下緣的狀態文字，一律經過這裡才會跟著介面切換繁簡。新的一句蓋掉舊的，太長的截掉、完整的在滑鼠提示。"""
         self.status_label.setText(message if translated else i18n.T(message))
-
-    def _update_place(self, line_number: int):
-        """本文上緣顯示游標目前落在哪一卷／哪一章、第幾章。"""
-        position = bisect.bisect_right(self._place_rows, line_number + 1) - 1
-        current = self._place_items[position] if position >= 0 else None
-        if current is self._place_current:
-            return          # 還在同一章，連文字都不用重設
-        self._place_current = current
-        names = []
-        node = current
-        while node is not None:
-            names.insert(0, self.toc_full_labels.get(node, node.text(0)))
-            node = node.parent()
-        number = self._chapter_numbers.get(current)
-        self.place_bar.set_place(names, f"{number:,} / {len(self._chapter_numbers):,}" if number else "")
-
-    def _update_toc_count(self):
-        """目錄下緣的章數（卷不算）。"""
-        self.toc_count_label.setText(i18n.T(f"{len(self._chapter_numbers):,} 章") if self._document_open else "")
-
-    def _reveal_current_chapter(self):
-        """目錄裡選到游標所在的那一章、捲到看得見；目錄過期就先重建。窄視窗正在看清單時切到目錄。"""
-        self._ensure_toc_current()
-        self._place_current = None
-        self._update_place(self.editor.textCursor().blockNumber())
-        item = self._place_current
-        if item is None:
-            return
-        if self.toc_column.isHidden():
-            self._view_toc()
-        self.tree.clearSelection()
-        self.tree.setCurrentItem(item)
-        self.tree.scrollToItem(item, QTreeWidget.ScrollHint.PositionAtCenter)
-        self._show_status(i18n.T("目錄已選到：") + self.toc_full_labels.get(item, item.text(0)), translated=True)
 
     @action
     def save_file_as(self, *, strip_markers: bool | None = None, whole_txt: bool = False):
@@ -1505,13 +1497,12 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
     def _filename_missing(self) -> str:
         """檔名的缺章：跟「檢查章節」同一份結果（照缺章檢查範圍）。合集不寫（分不清是哪一部）；
         節、自訂特殊標題各自的編號不算。每卷重新數的書帶卷號，章號全書不重複的只寫章號。"""
-        groups = group_formal_chapters(
-            self.chapter_records, lambda node: node.parent(),
-            lambda node: self.toc_full_labels.get(node, node.text(0)))
-        if any(group["work"] is not None for group in groups):
+        reports = self._find_collection_missing_from_toc()
+        if any(report["group"]["work"] is not None for report in reports):
             return ""
         found, seen, repeated = [], set(), False
-        for group, report in zip(groups, self._find_collection_missing_from_toc()):
+        for report in reports:
+            group = report["group"]
             record = self.chapter_records[group["nodes"][0]]
             if record.get("special") or group["label"].endswith("（節）"):
                 continue
@@ -1621,8 +1612,10 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
             return
         self.close_find_bar()
         self.stop_review()
-        self._drop_line_caches()
         self._document_open = False
+        self._forget_checks()
+        self._drop_line_caches()
+        self.body_notices.clear()
         self.input_file = ""
         self.raw_lines = [""]
         self.chapter_index_map = {}
@@ -1634,6 +1627,8 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self.force_lv2_chapters = set()
         self._set_structure(DEFAULT_STRUCTURE_MODE)
         self.tree.clear()
+        self.tree.set_empty_text(NO_FILE_TOC)
+        self.gap_items = {}
         self._cut_state = None
         self._place_rows = []
         self._place_items = []
@@ -1665,6 +1660,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self._document_dirty = False
         self._saved_text_hash = hash("")
         self._set_document_actions_enabled(False)
+        self._show_cut_notice()
         self._show_status("已關閉檔案，可以重新開啟檔案")
 
     def _title_check(self):
@@ -1769,7 +1765,8 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self._restoring_tree = True
         try:
             if current is not None:
-                self.tree.setCurrentItem(current)
+                # 只設成「目前項目」、不順便選起來：選取的由下面照原樣還原（原本可能只選了別的那一章）
+                self.tree.setCurrentItem(current, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
             for line in view["selected"]:
                 item = nearest(line)
                 if item is not None:
@@ -1791,8 +1788,11 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         """rescan_marks=False：這份目錄是字色標示的背景掃描一起辨識的，掃描結果已經照它排除標題行。"""
         self._toc_fold_timer.start()
         old_title_rows = set(self.chapter_raw_map.values())
+        self._pause_place()
         view = self._capture_tree_view() if self.toc_full_labels else None
         self.tree.clear()
+        self.tree.set_empty_text("目錄沒有章節")
+        self.gap_items = {}
         node_map = {}
 
         def populate(src_parent, dst_parent):
@@ -1802,9 +1802,10 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
                     self.tree.addTopLevelItem(item)
                 else:
                     dst_parent.addChild(item)
-                item.setExpanded(bool(result.tree.item(child, "open")))
                 node_map[child] = item
                 populate(child, item)
+                if item.childCount():
+                    item.setExpanded(True)         # 卷一開始都展開；使用者收起來的由 _restore_tree_view 還原
 
         populate("", None)
         self.virtual_volume_items = {node_map[n]: dict(info) for n, info in result.virtual_volumes.items()}
@@ -1826,6 +1827,9 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self.absorbed_title_items = {item for item, row in self.chapter_raw_map.items() if row in kept_rows}
         self.chapter_index_map = {node_map[n]: row for n, row in result.chapter_index_map.items()}
         self.chapter_records = {node_map[n]: dict(record) for n, record in result.chapter_records.items()}
+        for item, record in self.chapter_records.items():
+            if record.get("kind") == "volume":
+                item.setData(0, TocTree.VOLUME_ROLE, True)
         self.toc_boundary_map = dict(self.chapter_index_map)
 
         self._toc_text_version = self._text_version
@@ -1854,6 +1858,8 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self.toc_compact_labels = {item: short_toc_label(label) for item, label in self.toc_full_labels.items()}
         self._apply_toc_label_mode()
         self._pending_line_maps = []
+        self._refresh_gap_rows()
+        self._show_word_counts()
         if view is not None:
             self._restore_tree_view(view)
         self._apply_title_formats()
@@ -1866,7 +1872,8 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
             self._refresh_missing_report()
         # 目錄剛重建，行號跟本文一致；本文上緣照游標現在的位置重新顯示一次，
         # 不然改了章名、刪了章節之後還是舊的字，要移動游標才會更新。
-        self._update_place(self.editor.textCursor().blockNumber())
+        self._update_place(self._reading_row(), rebuilt=True)
+        self._checks_follow_toc()
         self._export_name_timer.start()
         self._toc_hint_timer.start()
 
@@ -1881,7 +1888,9 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self._toc_hint_template = None
         self._toc_hint_format = None
         if not any(line.strip() for line in self.raw_lines):
-            for bar in (self.file_notice, self.preview_bar, self.toc_hint, self.order_hint):
+            self.body_notices.drop(FILE_NOTICE)
+            self.body_notices.drop(WRAP_NOTICE)
+            for bar in (self.preview_bar, self.toc_hint, self.order_hint):
                 bar.hide()
             return
         self._update_preview_bar()
@@ -1956,14 +1965,75 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         """「這本書不再提示」記在哪本書名下：有書名用書名（接續更新後檔名會換），沒有就用檔名。"""
         return self.metadata_bar.title_input.text().strip() or os.path.basename(self.input_file or "")
 
-    def _show_file_notice(self, warnings: list):
-        """開檔後的警告（沒有就收起來）。按 ✕ 之後同一本書、同樣的警告不再顯示。"""
-        self._file_notice_key = f"{self._book_key()}|file|{'|'.join(warnings)}" if warnings else None
-        if not warnings or self._toc_notice_dismissed(self._file_notice_key):
-            self.file_notice.hide()
+    def _wrap_worth_fixing(self) -> bool:
+        """每一行都照固定寬度斷開，而且一鍵排版沒有開「整理段落換行」。"""
+        return (not self.options_panel.current_options(self.structure_mode).reflow_paragraphs
+                and looks_hard_wrapped(self.raw_lines))
+
+    def _show_file_notices(self, *, damaged: int = 0, cut_tail: bool = False, garbled: bool = False,
+                           hard_wrapped: bool = False):
+        """開檔後的提醒（沒有就收起來）。按 ✕ 之後同一本書、同樣的提醒不再顯示：記的是 mark 那一串，
+        跟畫面上的字分開，改了用詞也不會把已經略過的又叫出來。"""
+        codec = self.detected_encoding.upper()
+        found = []                     # （記錄用的字, 畫面上的字）
+        if damaged:
+            found.append((f"有 {damaged} 個字元無法以 {codec} 解碼（顯示為 �），存檔會永久遺失。",
+                          f"有 {damaged:,} 個字無法以 {codec} 讀取，顯示為 �，匯出後無法復原"))
+        if cut_tail:
+            found.append(("檔案結尾的最後一個字不完整，已略過；檔案可能沒有下載完整。",
+                          "檔案結尾不完整，可能沒有下載完；已略過最後一個字"))
+        if garbled:
+            found.append(("文字看起來像亂碼：編碼可能不對，在本文下方的編碼選單換一種。", "疑似亂碼，請確認編碼"))
+        self._post_book_notice(FILE_NOTICE, "|".join(mark for mark, _text in found),
+                               "；".join(text for _mark, text in found),
+                               ("換編碼…", self._show_encoding_menu) if damaged or garbled else None)
+        self._post_book_notice(WRAP_NOTICE, "hard-wrapped" if hard_wrapped else "",
+                               "本文每行在固定字數換行，段落被切斷", ("整理段落換行", self._show_reflow_option))
+
+    def _post_book_notice(self, key: str, mark: str, text: str, action):
+        """本文上方跟檔案有關的提醒：✕＝這本書不再提示。mark 是空的＝沒有這個問題。"""
+        record = f"{self._book_key()}|{key}|{mark}"
+        if not mark or self._toc_notice_dismissed(record):
+            self.body_notices.drop(key)
             return
-        i18n.set_text(self.file_notice.label, "".join(warnings))
-        self.file_notice.show()
+        self.body_notices.post(key, text, action=action, warn=True, close_tip="這本書不再提示",
+                               on_close=lambda: self._dismiss_toc_notice(record))
+
+    def _show_encoding_menu(self):
+        button = self.encoding_button
+        menu = button.menu()
+        menu.popup(button.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
+
+    def _show_reflow_option(self):
+        """提醒的「整理段落換行」：打開排版設定，焦點放在那個開關上。"""
+        self._open_panel("options")
+        self.options_panel.show_option("reflow_paragraphs")
+
+    def _notify_done(self, text: str, *fields, undo: bool = True, action: tuple | None = None):
+        """做完一個動作：本文上方說改了什麼、附「復原」，狀態文字也寫一份。要在存好復原步驟之後呼叫。
+        text 裡的 {} 依序填 fields（章名這類書的內容，不轉繁簡）；action＝（按鈕文字, 做什麼）可以換掉「復原」。
+        「復原」只退這一步：本文或目錄之後又變過，提示就收起來（_expire_edit_notices）。"""
+        self._done_step = self._history[self._history_position] if undo and self._history_position > 0 else None
+        if action is None and self._done_step is not None:
+            action = ("復原", self._undo_done_step)
+        self.body_notices.post(DONE, text, action=action, fields=fields)
+        self._show_status(fill(text, fields), translated=True)
+
+    def _undo_done_step(self):
+        step, self._done_step = self._done_step, None
+        self.body_notices.drop(DONE)
+        # 本文沒變、只有章節層級變過的操作不會讓提示過期：確認現在還停在那一步
+        if step is not None and self._history_position > 0 and self._history[self._history_position] is step \
+                and not self._typing_checkpoint_timer.isActive():
+            self._undo()
+
+    def _expire_edit_notices(self):
+        """本文又改過：做完的提示收起來（它的「復原」退的會是別的步驟），剪下的範圍也對不上了。"""
+        self.body_notices.drop(DONE)
+        if self._cut_state is not None:
+            self._cut_state = None
+            self._cut_expired = True
+            self._cut_timer.start()
 
     def _toc_notice_dismissed(self, key: str) -> bool:
         return key in self._ui_state.get("dismissed_toc_notices", [])
@@ -2100,7 +2170,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         # 部／卷／章三層：底下沒有章的「第N部」是分隔列，直接收章的部字也一樣（換主題時也走這裡重畫）
         for item in self.part_separator_items | self.part_volume_items:
             item.setForeground(0, QColor(tokens.sub))
-            item.setData(0, TocDelegate.ROLE, True)
+            item.setData(0, TocTree.PART_ROLE, True)
         for item in self.part_separator_items:
             item.setToolTip(0, i18n.T("點左邊的箭頭摺起或展開這一部的卷"))
 
@@ -2151,17 +2221,21 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         # 再建立復原快照，而且完全沒有跡象。
         previous_flag = self._applying_formats
         self._applying_formats = True
+        volumes = self._volume_title_rows()
+        volume_format = self._volume_title_format(title_format, base_font)
         cursor.beginEditBlock()
         try:
-            cursor.select(QTextCursor.SelectionType.Document)
-            cursor.setCharFormat(plain_format)
+            if self._plain_version != self._text_version:       # 整份剛放進來的還沒有任何格式，不用清
+                cursor.select(QTextCursor.SelectionType.Document)
+                cursor.setCharFormat(plain_format)
+            self._plain_version = None
             for raw_index in sorted(set(self.chapter_raw_map.values())):
                 block = document.findBlockByNumber(raw_index)
                 if not block.isValid():
                     continue
                 cursor.setPosition(block.position())
                 cursor.setPosition(block.position() + block.length() - 1, QTextCursor.MoveMode.KeepAnchor)
-                cursor.setCharFormat(title_format)
+                cursor.setCharFormat(volume_format if raw_index in volumes else title_format)
                 # 標題的下一行通常是空行，空行沒有文字、格式是跟著前一行繼承的：
                 # 不把它壓回一般字重，使用者在標題底下打字會打出一整行粗體。
                 following = block.next()
@@ -2174,6 +2248,23 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         finally:
             cursor.endEditBlock()
             self._applying_formats = previous_flag
+
+    def _volume_title_rows(self) -> set:
+        """只有卷、部標題的行；卷和章寫在同一行的算章。"""
+        kinds: dict = {}
+        for item, row in self.chapter_raw_map.items():
+            kinds.setdefault(row, set()).add(self.chapter_records.get(item, {}).get("kind"))
+        return {row for row, found in kinds.items() if found == {"volume"}}
+
+    def _volume_title_format(self, title_format, base_font) -> QTextCharFormat:
+        """本文裡的卷、部標題：比章名小、顏色淡一階。"""
+        volume_format = QTextCharFormat(title_format)
+        volume_format.setForeground(QColor(self.tokens.sub))
+        if base_font.pixelSize() > 0:
+            volume_format.setProperty(QTextFormat.Property.FontPixelSize, round(base_font.pixelSize() * VOLUME_SCALE))
+        else:
+            volume_format.setFontPointSize(base_font.pointSizeF() * VOLUME_SCALE)
+        return volume_format
 
     def _strike_absorbed_titles(self, cursor: QTextCursor):
         """自動合併標題（重複標題）的預覽：會被刪掉的那一行畫刪除線、用非原文色（本文不改）。"""
@@ -2273,25 +2364,6 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
             else:
                 cursor.setCharFormat(hidden)
 
-    def _on_tree_item_clicked(self, item, _column):
-        if item in self.virtual_volume_items and item.childCount():
-            item = item.child(0)   # 推定卷本身沒有標題行，跳到卷內第一章
-        row = self.chapter_index_map.get(item)
-        if not row:
-            return
-        if self._toc_text_version != self._text_version:
-            # 目錄建好之後正文行數變過：換算成目前的行號，不然會跳到別章。
-            self._sync_raw_lines()
-            row = self._map_tree_line(row - 1) + 1
-        block = self.editor.document().findBlockByNumber(row - 1)
-        if not block.isValid():
-            return
-        cursor = self.editor.textCursor()
-        cursor.setPosition(block.position())
-        self.editor.setTextCursor(cursor)
-        self.editor.centerCursor()
-        self.editor.setFocus()
-
     def _apply_toc_label_mode(self):
         labels = self.toc_compact_labels if self.toc_compact_mode else self.toc_full_labels
         for item, label in labels.items():
@@ -2329,6 +2401,10 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
             report["anomaly_rows"] = [(self.chapter_raw_map.get(group["nodes"][index], 0), number, kind, guess)
                                       for index, number, kind, guess in report["anomalies"]]
             report["misplaced_moves"] = self._misplaced_moves(group, report["misplaced"])
+            report["group"] = group
+            # 章底下另外分的節、自訂的特殊標題（續章1、續章2…）各自一組編號：說缺哪一章時要分得出來
+            suffix = _OWN_NUMBERS.search(group["label"])
+            report["unit"] = "章" if suffix is None else "節" if suffix[1] == "節" else f"章{suffix[0]}"
             results.append(report)
             previous[group["work"]] = report["last"]
         return results
@@ -2380,7 +2456,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
                                                      for move in chosen])
         self.editor.setExtraSelections([])
         self._replace_text_from_tool(lines)
-        self._show_status(f"已依章號搬動 {len(chosen)} 章，可以按 Ctrl+Z 復原")
+        self._notify_done(f"已依章號搬動 {len(chosen):,} 章")
 
     def _missing_problems_from_structure(self, result) -> list:
         """直接用 core 的結構結果算缺章，不需要先把目錄畫出來。"""
@@ -2441,97 +2517,27 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         results = self._find_collection_missing_from_toc()
         self._missing_groups = [result["nodes"] for result in results]
         uncollected = self._uncollected_headings() if any(r["missing_ranges"] for r in results) else {}
+        title_rows = set(self.chapter_raw_map.values())
         self.chapter_panel.show_missing_report({
             "mode": self.chapter_panel.missing_mode(),
             "total": sum(result["count"] for result in results),
             "start_unverified": any(result["start_unverified"] for result in results),
-            "groups": [{"label": result["label"], "entries": self._report_entries(result, uncollected)}
+            "groups": [{"label": result["label"], "entries": report_entries(
+                result, uncollected, title_rows, self.raw_lines)}
                        for result in results],
             "words": [entry for entry in self._word_counts()[0] if entry["note"]],
         })
 
-    def _report_entries(self, result, uncollected) -> list:
-        """缺口與重複照本文順序排：缺口放在缺口後面那一章的位置，重複放在第二次出現的位置。
-        缺的章在原文找得到（沒被認成章節）時，附上那幾行。"""
-        nodes = result["nodes"]
-        entries = []
-        first_row = nodes[0][0] if nodes else 0
-        last_row = self._group_end_row(nodes)
-        for start, end in result["missing_ranges"]:
-            # 缺口接在「號碼最接近的前一章」後面；錯放在別處的章號不影響位置
-            previous = max(((number, row) for row, number, _node in nodes if number < start), default=(0, first_row))
-            # 從找到的標題反查，不逐一列出缺的號碼（缺口可能差到上億）
-            found = sorted((number, row, reason) for number, hits in uncollected.items()
-                           if start <= number <= end and float(number).is_integer()
-                           for row, reason in hits if first_row <= row <= last_row)
-            entries.append({"kind": "gap", "start": start, "end": end, "row": previous[1] + 0.5, "found": found})
-        for number in result["duplicates"]:
-            rows = [row for row, value, _node in nodes if value == number]
-            entries.append({"kind": "dup", "start": number, "end": number, "row": rows[1] if len(rows) > 1 else 0,
-                            "found": []})
-        for move in result.get("misplaced_moves", []):
-            entries.append({"kind": "misplaced", "start": int(move["number"]), "end": int(move["number"]),
-                            "row": move["row"], "found": [], "now": move["now"], "to": move["to"]})
-        for row, number, kind, guess in result.get("anomaly_rows", []):
-            entries.append({"kind": kind, "start": int(number), "end": guess, "row": row, "found": [],
-                            "text": self.raw_lines[row].strip()[:16] if 0 <= row < len(self.raw_lines) else ""})
-        return sorted(entries, key=lambda entry: entry["row"])
-
-    def _group_end_row(self, nodes) -> int:
-        """這一組章節（同一卷）在本文裡延伸到哪一行：最後一章之後、下一個目錄項目之前。"""
-        if not nodes:
-            return 0
-        last = nodes[-1][0]
-        later = [row for row in self.chapter_raw_map.values() if row > last]
-        return (min(later) - 1) if later else len(self.raw_lines) - 1
-
     def _uncollected_headings(self) -> dict:
-        """原文裡有章號、但不在目錄的行：{章號: [(行號, 沒收錄的原因)]}。
-
-        一般只看正式章號（第N章）。目錄裡有常用格式、自訂規則認出來的章（「72 標題」這種書）時，
-        也看常用格式的寫法：同一本書常混著「71. 標題」「35 標題。」，沒收錄的原因多半是寫法或結尾標點。"""
-        known = self._handled_title_rows()
-        tail = self._title_check()
-        by_rule = any(record.get("source") == "rule" for record in self.chapter_records.values())
-        enabled = {rule["preset"] for rule in self.user_chapter_rules
-                   if rule.get("preset") and rule.get("enabled", True)}
-        names = {preset["preset"]: preset["name"] for preset in PRESET_RULES}
-        found: dict = {}
-        for row, line in enumerate(self.raw_lines):
-            if row in known or (not by_rule and "第" not in line):
-                continue
-            text, marker = strip_persistent_title_marker(line.strip())
-            number = heading_number(text) if text and "第" in text else None
-            preset = None
-            if number is None and by_rule and text:
-                matched = preset_match(text)
-                if matched is not None:
-                    preset, number = matched[0], matched[1]["number"]
-            if number is None and text and "第" in text:
-                # 「第一百五十七　標題」少了「章」字
-                bare = _NUMBER_WITHOUT_UNIT.match(text)
-                if bare:
-                    value = chinese_to_arabic(bare.group(1))
-                    if value and float(value).is_integer():
-                        found.setdefault(int(value), []).append((row, "少了「章」字"))
-                continue
-            if not number:
-                continue
-            if preset is not None and preset not in enabled and marker != "exclude":
-                found.setdefault(number, []).append((row, f"寫法是「{names[preset]}」，這種常用格式沒打開"))
-                continue
-            if marker == "exclude":
-                reason = "已移出目錄"
-            elif tail is not None and tail.search(text):
-                reason = f"標題以「{text[-1]}」結尾"
-            else:
-                reason = "沒被認成章節"
-            found.setdefault(number, []).append((row, reason))
-        return found
+        """原文裡有章號、但不在目錄的行：{章號: [(行號, 沒收錄的原因)]}（core.collection.uncollected_headings）。"""
+        return uncollected_headings(self.raw_lines, self._handled_title_rows(), self._title_check(),
+                                    self._chapters_by_rule(), self.user_chapter_rules)
 
     def _on_missing_mode_changed(self):
-        """章號檢查方式換了：檢查結果重算，匯出檔名的缺章也跟著換。"""
+        """章號檢查方式換了：檢查結果、目錄的缺章列重算，匯出檔名的缺章也跟著換。"""
         self._refresh_missing_report()
+        self._refresh_gap_rows()
+        self._checks_follow_toc()
         self._export_name_timer.start()
 
     def _on_missing_report_closed(self):
@@ -2549,7 +2555,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
             self.open_word_count_dialog()
             return
         if link.startswith("line|"):
-            self._jump_to_line_and_chapter(int(link.split("|")[1]) + 1)
+            self._jump_to_line(int(link.split("|")[1]) + 1)
             return
         try:
             group_index, number, kind = link.split("|")
@@ -2565,15 +2571,14 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
             target = before[-1] if before else (nodes[0][2] if nodes else None)
         if target is None:
             return
-        self.tree.setCurrentItem(target)
-        self.tree.scrollToItem(target)
-        self._on_tree_item_clicked(target, 0)
+        self._select_and_jump(target)
 
     def _on_toc_folded(self, item, expanded: bool):
         if item in self.part_separator_items:
             for member in toc_ops.part_members(self.tree, item):
                 member.setHidden(not expanded)
         self._toc_fold_timer.start()
+        self._place_timer.start()        # 目前這一章收起來了：改標在看得到的那一卷
 
     def _reveal_folded_part(self, current, _previous):
         """跳到摺起來的部裡面的章（檢查結果、游標所在章…）：先把那一部展開，不能停在看不見的地方。"""
@@ -2582,9 +2587,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         while current.parent() is not None:
             current = current.parent()
         if current.isHidden():
-            tops = toc_ops.tree_children(self.tree, None)
-            part = next((item for item in reversed(tops[:tops.index(current)]) if item in self.part_separator_items),
-                        None)
+            part = toc_ops.part_of(self.tree, current, self.part_separator_items)
             if part is not None:
                 part.setExpanded(True)
 
@@ -2643,7 +2646,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         # 章節管理的預覽先寫進本文，跟排版算同一步；取消時整個退回
         preview = self._toc_preview_lines() if applies_preview else None
         before = None
-        message = "已套用一鍵排版，可以按 Ctrl+Z 復原"
+        message = "已套用一鍵排版"
         if preview is not None:
             before = self._document_state()
             self._set_editor_text("\n".join(preview[0]), "diff")
@@ -2652,7 +2655,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
             self._typing_checkpoint_timer.stop()
             self._sync_raw_lines()
             self._ensure_toc_current()
-            message = "已套用一鍵排版（" + "、".join(preview[1]) + "），可以按 Ctrl+Z 復原"
+            message = "已套用一鍵排版（" + "、".join(preview[1]) + "）"
         # 排版前的檢查直接用排版那一次的辨識結果，不另外再建一次結構（大檔每次要好幾秒）。
         applied = self._apply_format_options(
             options, message, confirm=self._confirm_one_click_warnings)
@@ -2738,7 +2741,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         # 新文字重新辨識一次。
         self._rebuild_toc()
         self._checkpoint_document()
-        self._show_status(status_message)
+        self._notify_done(status_message)
         return True
 
     @action
@@ -2764,15 +2767,6 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
                          "排版設定目前沒有開啟任何項目，先打開要套用的開關或選擇下拉選項。")
             return
         chapter_count = self._selected_chapter_count()
-        lines_count = sum(end - start for start, end in spans)
-        if not dialogs.confirm(
-            self, "套用格式到選取的章",
-            f"將對選取的 {chapter_count} 章（共 {lines_count} 行）套用：\n\n"
-            + "\n".join(f"• {item}" for item in items)
-            + "\n\n只會排版選取的章節，其餘章節維持原樣。可以按 Ctrl+Z 復原。\n\n是否繼續？",
-        ):
-            return
-
         self.format_options = options
         new_lines, moved_titles = self._format_spans(spans, options)
         generated = "\n".join(new_lines)
@@ -2784,7 +2778,8 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self._mark_synced(generated)
         self._rebuild_toc()
         self._checkpoint_document()
-        self._show_status(i18n.T(f"已套用格式到 {chapter_count} 章，可以按 Ctrl+Z 復原"), translated=True)
+        what = "、".join(items[:3]) + (f"等 {len(items)} 項" if len(items) > 3 else "")
+        self._notify_done(f"已套用格式到 {chapter_count:,} 章：{what}")
 
     def _format_spans(self, spans, options):
         """逐段排版並接回原文，回傳（新的整份行, 章節標題的新舊行號對照）。"""
@@ -2884,7 +2879,7 @@ class MainWindow(WindowLayoutMixin, WindowStateMixin, ToolWindowsMixin, TocEditM
         self._sync_raw_lines()
         self._rebuild_toc()
         self._checkpoint_document()
-        self._show_status(i18n.T(f"已取代 {count} 處，可以按 Ctrl+Z 復原"))
+        self._notify_done(f"已取代 {count:,} 處")
 
     def _find_on_matches_changed(self, spans: list[tuple[int, int]], current_index: int):
         if not spans:

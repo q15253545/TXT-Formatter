@@ -32,6 +32,7 @@ import traceback
 
 from PySide6.QtCore import QTimer, QtMsgType, qInstallMessageHandler, qVersion
 
+from core.pacing import foreground
 from core.persistence import APP_DATA_DIR
 
 LOG_DIR = APP_DATA_DIR / "logs"
@@ -241,7 +242,7 @@ def action(func):
 
 
 def timed(func):
-    """內部的重算：超過 SLOW_SECONDS 才記，平常不佔記錄檔。"""
+    """內部的重算：超過 SLOW_SECONDS 才記，平常不佔記錄檔；做的時候背景工作先讓開。"""
     name = func.__name__
     limit = _positional_limit(func)
 
@@ -250,7 +251,8 @@ def timed(func):
         if limit is not None:
             args = args[:limit]
         started = time.perf_counter()
-        result = func(*args, **kwargs)
+        with foreground():
+            result = func(*args, **kwargs)
         elapsed = time.perf_counter() - started
         if elapsed >= SLOW_SECONDS:
             log.info("偏慢 %s：%.2f 秒", name, elapsed)

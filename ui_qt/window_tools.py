@@ -4,13 +4,11 @@
 工具視窗是非模式的：開著也能改本文，切回視窗時照文字版本決定要不要重算（_open_tool_dialog）。
 MainWindow 的一部分（mixin），只用 MainWindow 的屬性與方法。"""
 
-import bisect
 import dataclasses
 import os
-import threading
 
 import shiboken6
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QTableWidget, QTextEdit
 
@@ -32,7 +30,8 @@ from core.structure_builder import build_document_structure
 from core.insert_suggestions import get_insert_suggestions
 
 from . import dialogs, i18n
-from .app_log import action, log, native_dialog
+from .app_log import action, native_dialog, timed
+from .background import QUIET_SECONDS, prefer_foreground, since_input
 from .ad_scan_dialog import AdScanDialog
 from .chapter_update_dialog import APPEND_ALL, OTHER_FILE, ChapterUpdateDialog
 from .duplicate_chapters_dialog import DuplicateChaptersDialog
@@ -41,12 +40,7 @@ from .quote_check_dialog import QuoteCheckDialog
 from .script_convert_dialog import ScriptConvertDialog
 from .recognition_dialog import RecognitionDialog
 from .word_count_dialog import WordCountDialog
-from .window_common import AUTO_TOC_REFRESH_SECONDS, MARK_SCAN_DELAY_MS, OPEN_FILE_FILTER, packaged_encoding, prefer_foreground
-
-# 標點校對預設不勾的檢查項目（只能列出、數量常很多）
-QUOTE_DEFAULT_OFF = frozenset({"masked"})
-# 沒有記「當時有哪些項目」（quote_kinds_known）的舊設定：這些是那之後才加的
-QUOTE_KINDS_ADDED_R103 = frozenset({"empty_quote"})
+from .window_common import AUTO_TOC_REFRESH_SECONDS, MARK_SCAN_DELAY_MS, OPEN_FILE_FILTER, packaged_encoding
 
 
 class ToolWindowsMixin:
@@ -89,8 +83,7 @@ class ToolWindowsMixin:
         self._rebuild_toc()
         for item, raw_index in self.chapter_raw_map.items():
             if raw_index == generated_line:
-                self.tree.setCurrentItem(item)
-                self._on_tree_item_clicked(item, 0)
+                self._select_and_jump(item)
                 break
         self._checkpoint_document()
         self._show_status(f"已新增章節：{generated}")
@@ -199,7 +192,7 @@ class ToolWindowsMixin:
 
         def create():
             dialog = WordCountDialog(*self._word_counts(), self)
-            dialog.chapterSelected.connect(lambda row: self._jump_to_line_and_chapter(row + 1))
+            dialog.chapterSelected.connect(lambda row: self._jump_to_line(row + 1))
             return dialog
 
         def reload(dialog):
@@ -209,17 +202,7 @@ class ToolWindowsMixin:
 
     def _word_counts(self):
         """目錄裡沒有子項目的（章、序章、番外…）各算一段：從標題下一行到下一個目錄項目之前。"""
-        title_rows = sorted(set(self.chapter_raw_map.values()))
-        sections = []
-        for item, row in sorted(self.chapter_raw_map.items(), key=lambda pair: pair[1]):
-            if item.childCount():
-                continue
-            position = bisect.bisect_right(title_rows, row)
-            end = title_rows[position] if position < len(title_rows) else len(self.raw_lines)
-            parent = item.parent()
-            volume = self.toc_full_labels.get(parent, parent.text(0)) if parent is not None else ""
-            sections.append((row, end, self.toc_full_labels.get(item, item.text(0)), volume))
-        return chapter_word_counts(self.raw_lines, sections)
+        return chapter_word_counts(self.raw_lines, self._word_sections())
 
     def _tool_scope(self):
         spans = self._selected_section_spans()
@@ -254,7 +237,7 @@ class ToolWindowsMixin:
         self.editor.setExtraSelections([])
         self._replace_text_from_tool(lines)
         self._refresh_tool_dialog(dialog)
-        self._show_status(f"已刪除未保留的章節（共 {removed} 行），可以按 Ctrl+Z 復原")
+        self._notify_done(f"已刪除未保留的章節（共 {removed:,} 行）")
 
     def _saved_ad_categories(self) -> set:
         """非正文內容視窗「廣告與網頁字元」分頁記住的偵測類型（不含重複段落，那在自己的分頁）；沒記過就全部。"""
@@ -323,6 +306,7 @@ class ToolWindowsMixin:
             self._ui_state["repeat_settings"] = list(dialog.repeat_settings())
             if self.review_bar.marking():
                 self._schedule_mark_scan(0)      # 勾選的類型可能變了，照新的重標
+            self._checks_follow_settings()
 
         self._open_tool_dialog("ad_scan", create, reload, on_closed)
 
@@ -478,7 +462,7 @@ class ToolWindowsMixin:
         self._mark_advance_pending = True
         self._update_mark_position()
         what = f"刪除 {removed} 行" if removed else "刪除夾在正文裡的那一段"
-        self._show_status(i18n.T(f"已{what}，可以按 Ctrl+Z 復原"), translated=True)
+        self._notify_done(f"已{what}")
 
     def _schedule_mark_scan(self, delay_ms: int = MARK_SCAN_DELAY_MS):
         if not self.raw_lines or not any(line.strip() for line in self.raw_lines):
@@ -513,24 +497,18 @@ class ToolWindowsMixin:
         self._mark_scan_running = True
 
         def work():
-            try:
-                structure = None
-                rows = title_rows
-                if toc_ctx is not None:
-                    structure = build_document_structure(toc_ctx, apply_format=False, write_text=False)
-                    rows = set(structure.chapter_raw_map.values())
-                ad_found = scan_ad_candidates(lines, ad_categories, None, rows, repeat_min_length=min_length,
-                                              repeat_min_count=min_count) if ad_categories else []
-                note_found = scan_ad_candidates(lines, note_categories, None, rows) if note_categories else []
-                result = (version, ad_found, note_found, structure)
-            except Exception:          # 背景執行緒的例外不會出現在畫面上：記下來、結束這一輪
-                log.exception("字色標示掃描失敗")
-                result = (-1, [], [], None)
-            # the window may have been closed while scanning (the app is quitting): nothing to report to then
-            if shiboken6.isValid(self._mark_signals):
-                self._mark_signals.finished.emit(*result)
+            structure = None
+            rows = title_rows
+            if toc_ctx is not None:
+                structure = build_document_structure(toc_ctx, apply_format=False, write_text=False)
+                rows = set(structure.chapter_raw_map.values())
+            ad_found = scan_ad_candidates(lines, ad_categories, None, rows, repeat_min_length=min_length,
+                                          repeat_min_count=min_count) if ad_categories else []
+            note_found = scan_ad_candidates(lines, note_categories, None, rows) if note_categories else []
+            return ad_found, note_found, structure
 
-        threading.Thread(target=work, name="mark-scan", daemon=True).start()
+        self._background.start("mark-scan", work, lambda result: self._on_mark_scan_finished(
+            *((version, *result) if result is not None else (-1, [], [], None))))
 
     def _context_snapshot(self, lines):
         """給背景執行緒辨識章節用的設定副本：畫面這邊之後再改規則，也不會改到正在用的那一份。"""
@@ -567,18 +545,15 @@ class ToolWindowsMixin:
         ctx = self._context_snapshot(list(self.raw_lines))
         self._toc_build_running = True
 
-        def work():
-            try:
-                structure = build_document_structure(ctx, apply_format=False, write_text=False)
-            except Exception:          # 背景執行緒的例外不會出現在畫面上：記下來，回到畫面再同步重建一次
-                log.exception("背景辨識章節失敗")
-                structure = None
-            if shiboken6.isValid(self._toc_signals):
-                self._toc_signals.finished.emit(version, structure)
-
-        threading.Thread(target=work, name="toc-build", daemon=True).start()
+        self._background.start(
+            "toc-build", lambda: build_document_structure(ctx, apply_format=False, write_text=False),
+            lambda structure: self._on_toc_build_finished(version, structure))
 
     def _on_toc_build_finished(self, version: int, structure):
+        if structure is not None and version == self._text_version and since_input() < QUIET_SECONDS:
+            # 正在捲動：畫目錄、重套標題格式要零點一秒，等使用者停手再換上去
+            QTimer.singleShot(50, self, lambda: self._on_toc_build_finished(version, structure))
+            return
         self._toc_build_running = False
         if version == self._text_version and self._toc_text_version != version:
             if structure is None:
@@ -589,6 +564,7 @@ class ToolWindowsMixin:
         if self._toc_waiters:
             self._start_toc_build()     # 目錄已經跟上就直接呼叫等待中的；本文又改了就再辨識一次
 
+    @timed
     def _on_mark_scan_finished(self, version: int, ad_found, note_found, structure=None):
         self._mark_scan_running = False
         if (self._mark_scan_pending or version != self._text_version
@@ -646,7 +622,7 @@ class ToolWindowsMixin:
         self._replace_text_from_tool(lines)
         self._refresh_tool_dialog(dialog)
         done = ([f"刪除 {removed} 行"] if removed else []) + ([f"換回 {replaced} 行的網頁字元碼"] if replaced else [])
-        self._show_status(i18n.T("已" + "、".join(done or ["處理完成"]) + "，可以按 Ctrl+Z 復原"), translated=True)
+        self._notify_done("已" + "、".join(done or ["處理完成"]))
 
     def _highlight_ad_candidate(self, start_line: int, end_line: int):
         document = self.editor.document()
@@ -683,17 +659,7 @@ class ToolWindowsMixin:
         self._sync_raw_lines()
         toc_stale = self._toc_behind()
         spans = self._selected_section_spans()
-        # 記住勾了哪些；沒記過時星號遮字關著（只能列出、書裡常有上百處），其餘都開。
-        # 「分隔線不一致」不是勾選框（由視窗裡的下拉決定），一律開著。
-        # 記住的時候還沒有的檢查項目（之後才加的）照預設開著，不然舊設定的人永遠看不到新項目。
-        saved = self._ui_state.get("quote_kinds")
-        if isinstance(saved, list):
-            known = self._ui_state.get("quote_kinds_known")
-            known = set(known) if isinstance(known, list) else set(PROBLEM_LABELS) - QUOTE_KINDS_ADDED_R103
-            enabled = (set(saved) | (set(PROBLEM_LABELS) - known - QUOTE_DEFAULT_OFF)) & set(PROBLEM_LABELS)
-        else:
-            enabled = set(PROBLEM_LABELS) - QUOTE_DEFAULT_OFF
-        enabled |= {"separator_style"}
+        enabled = self._saved_quote_kinds()
 
         def create():
             # 逐行判斷還沒暖好（大檔剛開）：視窗先出來，它自己分批算好再檢查；
@@ -721,6 +687,7 @@ class ToolWindowsMixin:
         def on_closed(dialog, _accepted):
             self._ui_state["quote_kinds"] = sorted(dialog.enabled_kinds())
             self._ui_state["quote_kinds_known"] = sorted(PROBLEM_LABELS)
+            self._checks_follow_settings()
 
         self._open_tool_dialog("quote_check", create, reload, on_closed)
 
@@ -733,7 +700,7 @@ class ToolWindowsMixin:
         self._replace_text_from_tool(lines)
         # 對話框不關：用修正後的本文重新檢查，剩下要手動處理的繼續列著。
         self._refresh_tool_dialog(dialog)
-        self._show_status(f"已修正 {count} 處標點問題，可以按 Ctrl+Z 復原")
+        self._notify_done(f"已修正 {count:,} 處標點問題")
 
     @action
     def open_script_convert_dialog(self):
@@ -797,7 +764,7 @@ class ToolWindowsMixin:
         # 章節標題的字變了，目錄要重新辨識。
         self._rebuild_toc()
         self._checkpoint_document()
-        self._show_status(f"已將{scope_text}做「{mode}」轉換，可以按 Ctrl+Z 復原")
+        self._notify_done(f"已將{scope_text}做「{mode}」轉換")
 
     def _convert_lines_with_progress(self, lines: list, rows, mode: str, keep_words=(),
                                      vocabulary=()) -> list:
@@ -832,26 +799,6 @@ class ToolWindowsMixin:
             self._long_task_running = False
             self.setEnabled(True)
         return lines
-
-    def _jump_to_document_end(self, end: bool):
-        """目錄下緣的到最前面／到最後面：目錄捲到頭並選到第一個／最後一個項目，
-        本文的游標也到開頭／最後一個字。"""
-        target = self.tree.topLevelItem(0)
-        if end and target is not None:
-            target = self.tree.topLevelItem(self.tree.topLevelItemCount() - 1)
-            while target.childCount() and target.isExpanded():
-                target = target.child(target.childCount() - 1)
-        if target is not None:
-            self.tree.setCurrentItem(target)
-        if end:
-            self.tree.scrollToBottom()
-        else:
-            self.tree.scrollToTop()
-        cursor = self.editor.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End if end else QTextCursor.MoveOperation.Start)
-        self.editor.setTextCursor(cursor)
-        self.editor.ensureCursorVisible()
-        self.editor.setFocus()
 
     # ------------------------------------------------------------------ 接續更新章節
 
@@ -955,8 +902,7 @@ class ToolWindowsMixin:
             parts.append(f"加入 {counts[NEW]} 章新章節")
         if counts[LONGER]:
             parts.append(f"換掉 {counts[LONGER]} 章的正文")
-        self._show_status("、".join(parts) + "；目錄已選好這幾章，可以按右鍵「套用格式到這幾章」；"
-                          "可以按 Ctrl+Z 復原")
+        self._notify_done("、".join(parts) + "；目錄已選好這幾章，可以按右鍵套用格式")
 
     def _append_whole_update(self, new_lines, convert_mode):
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -966,21 +912,11 @@ class ToolWindowsMixin:
             QApplication.restoreOverrideCursor()
         self._replace_text_from_tool(lines)
         self._jump_to_line(start + 1)
-        self._show_status(f"已把新檔整份接到最後（從第 {start + 1} 行起）；可以按 Ctrl+Z 復原")
+        self._notify_done(f"已把新檔整份接到最後（從第 {start + 1:,} 行起）")
 
     def _jump_to_line(self, line_number: int):
         """跳到某一行並整行反白（檢查清單點選用，1 起算）。"""
         self._highlight_ad_candidate(line_number - 1, line_number - 1)
-
-    def _jump_to_line_and_chapter(self, line_number: int):
-        """跳到某一行，目錄也選到那一行所屬的章（游標移動時已經算好）。
-        只給章節導向的結果用：非正文內容、標點校對的範圍是照目錄選取算的，不能被點一筆結果改掉。"""
-        self._jump_to_line(line_number)
-        item = self._place_current
-        if item is not None:
-            self.tree.clearSelection()
-            self.tree.setCurrentItem(item)
-            self.tree.scrollToItem(item)
 
     @action
     def open_recognition_dialog(self):

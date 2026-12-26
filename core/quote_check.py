@@ -11,6 +11,7 @@
 import re
 from functools import lru_cache
 
+from .pacing import paced
 from .reflow import QUOTE_PAIRS
 
 QUOTE_PROBLEM_LABELS = {
@@ -677,7 +678,7 @@ def _wrapped_paragraph_rows(lines, segments) -> list:
     而且接起來之後對話引號剛好成對——硬換行，或是沒有縮排的書裡一段話分成好幾行
     （每段開頭沒有再補引號）。回傳每一段的行號清單。"""
     paragraphs = []
-    for start, end in segments:
+    for start, end in paced(segments, 16):
         row = start
         while row < end:
             # 空行用 isspace() 看，不用 strip()：整本每一行都會問，不必每次產生新字串
@@ -714,7 +715,7 @@ def scan_quote_problems(lines, line_ranges=None, title_rows=None, separator_targ
     # （例如「標點在行首」接回上一行時，上一行是章節標題就不能接）。
     segments = _text_segments(len(lines), line_ranges, title_rows)
     segment_of = {}
-    for start, end in segments:
+    for start, end in paced(segments, 16):
         for row in range(start, end):
             segment_of[row] = (start, end)
     # 整本是硬換行（句子被切成兩三行）時，每一段跨行的對話都會變成「引號沒有成對」，清單被灌爆；
@@ -738,7 +739,7 @@ def scan_quote_problems(lines, line_ranges=None, title_rows=None, separator_targ
             if text and ("." in text or "．" in text) and _noise_dot_spans(text):
                 problems.append({"line": row + 1, "kind": "noise_dot", "label": PROBLEM_LABELS["noise_dot"],
                                  "preview": lines[row].strip(), "fix": plan_fix(lines, row, "noise_dot")})
-    for row in sorted(segment_of):
+    for row in paced(sorted(segment_of)):
         line = lines[row]
         segment_start, segment_end = segment_of[row]
         kinds = check_line(line)

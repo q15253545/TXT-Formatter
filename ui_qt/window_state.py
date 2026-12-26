@@ -119,6 +119,7 @@ class WindowStateMixin:
             "side_panel": self._pending_side_panel or panel,
             **{key: self.columns.widths[name] for key, name in _WIDTH_KEYS.items()},
             "toc_compact_mode": self.toc_compact_mode,
+            "toc_word_counts": self.toc_shows_words,
             "one_click_format": self.options_panel.options_state(),
             "missing_mode": self.chapter_panel.missing_mode(),
             "title_tail_allowed": self.title_tail_allowed,
@@ -162,6 +163,8 @@ class WindowStateMixin:
             self.whitespace_action.setChecked(True)
         self.toc_compact_mode = bool(state.get("toc_compact_mode"))
         self.toc_compact_action.setChecked(self.toc_compact_mode)
+        self.toc_shows_words = bool(state.get("toc_word_counts"))
+        self.toc_words_action.setChecked(self.toc_shows_words)
         # 排版設定就是一鍵排版的設定：沒存過就用內建的常用組合
         if isinstance(state.get("one_click_format"), dict):
             self.options_panel.restore_options_state(state["one_click_format"])

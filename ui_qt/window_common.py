@@ -5,9 +5,8 @@ import bisect
 import difflib
 import os
 import re
-import sys
 
-from PySide6.QtCore import QEvent, QObject, QRegularExpression, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QRegularExpression
 
 from core.chapter_parse import CN_NUM_FLOAT_PATTERN, compact_toc_label
 
@@ -73,7 +72,6 @@ WARM_CHUNK_LINES = 600
 # Lines still to warm that are simply warmed on the spot when a scan window opens (about 0.3 s)
 WARM_NOW_LINES = 20000
 WARM_WAITING_SLICE = 0.04
-_NUMBER_WITHOUT_UNIT = re.compile(r"^第\s*(" + CN_NUM_FLOAT_PATTERN + r")[\s　]+\S")
 PENDING_LINE_MAP_LIMIT = 32     # 行號位移累積幾次就折成一張表（見 _push_line_map）
 MERGE_WARN_BYTES = 30_000_000   # 合併的檔合計超過這麼大先問（合成一份後排版、檢查都很慢）
 
@@ -195,40 +193,6 @@ class _ToolDialogWatcher(QObject):
 
 # 字色標示：本文停止變動這麼久之後才重掃
 MARK_SCAN_DELAY_MS = 800
-
-
-# 背景執行緒（字色標示）在跑時，畫面要建、要畫視窗的那一段把 GIL 的切換間隔縮到這麼短，這麼久之後還原。
-FOREGROUND_SWITCH_INTERVAL = 0.0005
-FOREGROUND_PRIORITY_MS = 500
-_saved_switch_interval = None
-
-
-def prefer_foreground():
-    """建、畫視窗時 Qt 會反覆呼叫 Python（事件過濾器等），每次都要跟背景執行緒搶 GIL；預設 5 ms 的切換間隔
-    在 Windows 上被計時器進位成一個 tick（約 15 ms），大檔邊標字色邊開「非正文內容」要等 3 秒（C-24）。
-    低於 1 ms 才不會進位。只縮一小段（視窗畫好為止）：一直縮著的話，主執行緒一忙背景掃描就慢好幾倍。"""
-    global _saved_switch_interval
-    if _saved_switch_interval is None:
-        _saved_switch_interval = sys.getswitchinterval()
-        sys.setswitchinterval(FOREGROUND_SWITCH_INTERVAL)
-    QTimer.singleShot(FOREGROUND_PRIORITY_MS, _restore_switch_interval)
-
-
-def _restore_switch_interval():
-    global _saved_switch_interval
-    if _saved_switch_interval is not None:
-        sys.setswitchinterval(_saved_switch_interval)
-        _saved_switch_interval = None
-
-
-class _TocBuildSignals(QObject):
-    """背景辨識章節（_when_toc_current）完成：本文版本、辨識結果（失敗是 None）。"""
-    finished = Signal(int, object)
-
-
-class _MarkScanSignals(QObject):
-    """背景執行緒掃完後，透過這個訊號回到主執行緒（跨執行緒會自動排隊）。"""
-    finished = Signal(int, object, object, object)     # 本文版本、廣告候選、作者感言候選、目錄（沒重建是 None）
 
 
 def _tree_depth(item) -> int:

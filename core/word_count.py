@@ -5,6 +5,8 @@
 
 from statistics import median
 
+from .pacing import paced
+
 _WHITESPACE = dict.fromkeys(map(ord, " \t　 \r\f\v"), None)
 SHORT_RATIO = 0.3      # 比中位數的三成還少
 LONG_RATIO = 3.0       # 超過中位數的三倍
@@ -28,7 +30,7 @@ def chapter_word_counts(lines, sections):
     """sections：[(標題行號, 結束行號（不含）, 標題, 所屬的卷)]，照本文順序。
     回傳（每章的資料, 總結）。"""
     entries = []
-    for row, end, title, volume in sections:
+    for row, end, title, volume in paced(sections, 32):
         entries.append({"row": row, "title": title, "volume": volume, "count": _joined_count(lines[row + 1:end])})
     counts = [entry["count"] for entry in entries if entry["count"]]
     middle = median(counts) if counts else 0
