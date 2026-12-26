@@ -146,6 +146,49 @@ def native_dialog():
             _arm_fault_timer()
 
 
+_GUARDED = "_error_guarded"
+
+
+def guard_overrides():
+    """把 ui_qt 裡每個元件覆寫的 Qt 函式（paintEvent、resizeEvent、sizeHint…）包一層，出錯時走 _excepthook，不會整個程式消失。
+
+    PySide 6.10 在 Python 3.10 有個錯：這些函式丟出「由 C 產生、只有文字」的例外（索引超出、int("x")、用到已經刪掉的
+    Qt 物件…），而且是從 Python 呼叫進去的（resize()、show()、自己覆寫的 event() 裡呼叫 super()…），PySide 轉存例外時會
+    直接 access violation。例外在 Python 裡接住再丟一次就沒事：進了 except，例外就有了實體。
+    main_window 載入完所有模組後呼叫一次；之後新寫的元件不用另外做什麼。"""
+    for name, module in list(sys.modules.items()):
+        if name.split(".")[0] != "ui_qt" or module is None:
+            continue
+        for cls in list(vars(module).values()):
+            if inspect.isclass(cls) and cls.__module__ == name:
+                _guard_class(cls)
+
+
+def _guard_class(cls):
+    bases = [base for base in cls.__mro__ if base.__module__.startswith("PySide6")]
+    if not bases:
+        return
+    for owner in cls.__mro__:
+        if owner.__module__.split(".")[0] != "ui_qt":            # 主視窗、按鈕共用的 mixin 自己不是 Qt 類別，一起看
+            continue
+        for name, func in list(vars(owner).items()):
+            if (inspect.isfunction(func) and not getattr(func, _GUARDED, False)
+                    and (not name.startswith("__") or name == "__lt__")      # 排序用的 __lt__ 也是 Qt 來叫的
+                    and any(name in vars(base) for base in bases)):
+                setattr(owner, name, _guarded(func))
+
+
+def _guarded(func):
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except Exception:
+            raise                  # 看起來多餘，但接住這一下就是重點（見 guard_overrides）
+    setattr(wrapper, _GUARDED, True)
+    return wrapper
+
+
 def set_error_callback(callback):
     """未攔截的例外發生時，除了寫記錄之外要怎麼告訴使用者（由主視窗提供）。"""
     global _on_unhandled_error

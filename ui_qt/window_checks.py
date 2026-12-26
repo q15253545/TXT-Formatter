@@ -12,6 +12,7 @@ from core.ad_scan import AD_ONLY_CATEGORIES, NOTE_CATEGORIES
 from core.quote_check import PROBLEM_LABELS
 
 from . import checks, i18n
+from .background import menu_open
 from .toc_tree import TocTree
 
 CHECK_DELAY_MS = 800           # 本文停止變動多久才重算
@@ -51,6 +52,9 @@ class ChecksMixin:
         """目錄要跟上本文（大檔在背景辨識），逐行快取要先利用空檔算好（_warm_step）：整本冷著掃，背景也會拖慢畫面。"""
         if self._checks_wait_toc:
             return False
+        if self._toc_text_version != self._text_version and menu_open():       # 右鍵選單記著按到的那一章，先不換目錄
+            QTimer.singleShot(50, self, self.checks.wake)
+            return False
         if self._toc_behind():
             self._checks_wait_toc = True
             self._busy_timer.start()
@@ -78,7 +82,9 @@ class ChecksMixin:
                            self._saved_note_categories(), self._saved_repeat_settings())
         if kind == checks.PUNCT:
             return partial(checks.find_punctuation, lines, title_rows, self._saved_quote_kinds())
-        reports = [{**report, "nodes": [node[:2] for node in report["nodes"]]}
+        # 只帶一般的值進背景：nodes、group 裡有目錄項目（Qt 物件），不能在別的執行緒用、也不能在那裡釋放
+        reports = [{**{key: value for key, value in report.items() if key != "group"},
+                    "nodes": [node[:2] for node in report["nodes"]]}
                    for report in self._find_collection_missing_from_toc()]
         return partial(checks.find_chapter_problems, checks.ChapterInput(
             lines, title_rows, self._handled_title_rows(), reports, self._word_sections(), self._title_check(),
@@ -162,12 +168,7 @@ class ChecksMixin:
     def _refresh_gap_rows(self):
         """在缺的位置各插一列「缺第 37 章」。只是提醒，不算目錄項目：不在 chapter_raw_map、toc_full_labels 裡。"""
         tree = self.tree
-        for item in self.gap_items:
-            parent = item.parent()
-            if parent is not None:
-                parent.removeChild(item)
-            else:
-                tree.takeTopLevelItem(tree.indexOfTopLevelItem(item))
+        tree.remove_gaps(self.gap_items)
         self.gap_items = {}
         if not self.chapter_records:
             return

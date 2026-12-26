@@ -67,7 +67,7 @@ from core.title_markers import strip_export_markers, strip_persistent_title_mark
 
 from . import app_log, dialogs, i18n, icons, toc_ops
 from .app_log import action, log, native_dialog, timed
-from .background import BackgroundJobs
+from .background import BackgroundJobs, menu_open
 from .checks import report_entries
 from .help_dialog import HelpDialog
 from .chapter_order_dialog import ChapterOrderDialog
@@ -1618,37 +1618,21 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         self.body_notices.clear()
         self.input_file = ""
         self.raw_lines = [""]
-        self.chapter_index_map = {}
-        self.chapter_raw_map = {}
-        self.chapter_records = {}
-        self.toc_boundary_map = {}
         self.auto_titles = {}
         self.force_lv1_chapters = set()
         self.force_lv2_chapters = set()
         self._set_structure(DEFAULT_STRUCTURE_MODE)
+        self._drop_toc_items()
         self.tree.clear()
         self.tree.set_empty_text(NO_FILE_TOC)
-        self.gap_items = {}
         self._cut_state = None
-        self._place_rows = []
-        self._place_items = []
-        self._place_current = None
-        self._chapter_numbers = {}
         self._toc_serial += 1
         self._mark_synced("")
-        self.virtual_volume_items = {}
-        self.split_volume_items = set()
-        self.part_separator_items = set()
-        self.part_volume_items = set()
         self.merged_titles = {}
-        self.merged_title_items = set()
         self.absorbed_titles = {}
-        self.absorbed_title_items = set()
         self._missing_report_active = False
         self.chapter_panel.clear_report()
         self._set_editor_text("")
-        self.toc_full_labels = {}
-        self.toc_compact_labels = {}
         self._pending_line_maps = []
         self.metadata_bar.reset()
         self.place_bar.set_place([], "")
@@ -1696,6 +1680,9 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         重建要比較久的大檔照舊等用到目錄時才重建（_ensure_toc_current），打字才不會一停就卡一下。"""
         if (self._toc_text_version != self._text_version and not self._restoring_history
                 and self._toc_rebuild_seconds <= AUTO_TOC_REFRESH_SECONDS):
+            if menu_open():            # 右鍵選單記著按到的那一章：關掉選單再換
+                QTimer.singleShot(50, self, self._refresh_toc_after_typing)
+                return
             self._rebuild_toc()
 
     def _warn_timed_out_rules(self):
@@ -1790,9 +1777,9 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         old_title_rows = set(self.chapter_raw_map.values())
         self._pause_place()
         view = self._capture_tree_view() if self.toc_full_labels else None
+        self._drop_toc_items()
         self.tree.clear()
         self.tree.set_empty_text("目錄沒有章節")
-        self.gap_items = {}
         node_map = {}
 
         def populate(src_parent, dst_parent):
@@ -1876,6 +1863,29 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         self._checks_follow_toc()
         self._export_name_timer.start()
         self._toc_hint_timer.start()
+
+    def _drop_toc_items(self):
+        """目錄要清掉了：所有記著目錄項目的地方先清空。清空之後項目就是已經刪掉的 Qt 物件，這中間送出的訊號、
+        重畫誰去碰都會出錯。新增記著項目的屬性時一起加進來。"""
+        self.chapter_raw_map = {}
+        self.chapter_index_map = {}
+        self.chapter_records = {}
+        self.toc_boundary_map = {}
+        self.toc_full_labels = {}
+        self.toc_compact_labels = {}
+        self.virtual_volume_items = {}
+        self.split_volume_items = set()
+        self.part_separator_items = set()
+        self.part_volume_items = set()
+        self.merged_title_items = set()
+        self.absorbed_title_items = set()
+        self.gap_items = {}
+        self._place_rows = []
+        self._place_items = []
+        self._place_current = None
+        self._chapter_numbers = {}
+        self._missing_groups = []
+        self._missing_cache = (None, [])
 
     def _update_toc_hint(self):
         """目錄上方的提示，按一下把漏掉的章節收進來：
@@ -3011,3 +3021,4 @@ class MainWindow(PlaceMixin, ChecksMixin, WindowLayoutMixin, WindowStateMixin, T
         cursor.insertText(new_text)
 
 
+app_log.guard_overrides()       # 所有元件的模組到這裡都載入了

@@ -31,7 +31,7 @@ from core.insert_suggestions import get_insert_suggestions
 
 from . import dialogs, i18n
 from .app_log import action, native_dialog, timed
-from .background import QUIET_SECONDS, prefer_foreground, since_input
+from .background import menu_open, prefer_foreground, user_busy
 from .ad_scan_dialog import AdScanDialog
 from .chapter_update_dialog import APPEND_ALL, OTHER_FILE, ChapterUpdateDialog
 from .duplicate_chapters_dialog import DuplicateChaptersDialog
@@ -550,8 +550,8 @@ class ToolWindowsMixin:
             lambda structure: self._on_toc_build_finished(version, structure))
 
     def _on_toc_build_finished(self, version: int, structure):
-        if structure is not None and version == self._text_version and since_input() < QUIET_SECONDS:
-            # 正在捲動：畫目錄、重套標題格式要零點一秒，等使用者停手再換上去
+        if structure is not None and version == self._text_version and user_busy():
+            # 正在捲動：畫目錄、重套標題格式要零點一秒，等使用者停手再換上去。右鍵選單開著也等：選單記著按到的那一章
             QTimer.singleShot(50, self, lambda: self._on_toc_build_finished(version, structure))
             return
         self._toc_build_running = False
@@ -566,6 +566,9 @@ class ToolWindowsMixin:
 
     @timed
     def _on_mark_scan_finished(self, version: int, ad_found, note_found, structure=None):
+        if structure is not None and version == self._text_version and menu_open():
+            QTimer.singleShot(50, self, lambda: self._on_mark_scan_finished(version, ad_found, note_found, structure))
+            return
         self._mark_scan_running = False
         if (self._mark_scan_pending or version != self._text_version
                 or self._mark_scan_generation != self._outline_generation):

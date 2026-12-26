@@ -3,9 +3,14 @@
 「目前位置」（set_place：本文正在看的那一章）和「選取」（Qt 的選取：複製、剪下、只檢查選取的章都看它）是兩件事，
 畫法也不同；什麼時候要讓選取跟著目前位置走由主視窗決定（見 window_place.py）。
 缺章列是真的一列（螢幕報讀讀得到），但不能選取、鍵盤會跳過，也不算任何章節操作的對象：
-走訪目錄一律用 toc_ops.tree_children，它會跳過缺章列。"""
+走訪目錄一律用 toc_ops.tree_children，它會跳過缺章列。
 
-from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, QRectF, Qt, QTimer, Signal
+目錄每次重建，舊的項目就整批刪掉，而重建和下一次重畫之間隔多久不一定：跨過一次事件還要用的項目，
+用 QPersistentModelIndex 記（刪掉之後自己變成無效），不要握著 QTreeWidgetItem。"""
+
+from PySide6.QtCore import (
+    QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, QRect, QRectF, Qt, QTimer, Signal,
+)
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QToolTip, QTreeWidget, QTreeWidgetItem, QWidget
 
@@ -40,8 +45,8 @@ class TocTree(QTreeWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._hover = QModelIndex()
-        self._place = None
+        self._hover = QPersistentModelIndex()
+        self._place = None              # 只拿來比對是不是同一項，不讀它的內容
         self._picked = 0                # 選了幾項
         self._pressed = None            # 按在缺章列、箭頭上，還沒放開
         self._empty_text = ""           # 一項都沒有時寫什麼
@@ -65,6 +70,16 @@ class TocTree(QTreeWidget):
         else:
             parent.insertChild(position, item)
         return item
+
+    def remove_gaps(self, items):
+        """拿掉缺章列（換了章號檢查方式，要重新插）。"""
+        self._pressed = None
+        for item in items:
+            parent = item.parent()
+            if parent is not None:
+                parent.removeChild(item)
+            else:
+                self.takeTopLevelItem(self.indexOfTopLevelItem(item))
 
     def set_empty_text(self, text: str):
         self._empty_text = text
@@ -93,7 +108,8 @@ class TocTree(QTreeWidget):
     def clear(self):
         self._place = None
         self._pressed = None
-        self._hover = QModelIndex()
+        self._hover = QPersistentModelIndex()
+        self._pinned.show_for(None)
         super().clear()
         self._pin_timer.start()
 
@@ -173,7 +189,7 @@ class TocTree(QTreeWidget):
     # ------------------------------------------------------------------ 畫
 
     def drawRow(self, painter, option, index):
-        self.paint_row(painter, option.rect.top(), index, index == self._hover)
+        self.paint_row(painter, option.rect.top(), index, self._hover == index)
 
     def drawBranches(self, painter, rect, index):
         pass                            # 箭頭跟字一起畫
@@ -272,8 +288,8 @@ class TocTree(QTreeWidget):
     # ------------------------------------------------------------------ 滑鼠
 
     def _set_hover(self, index):
-        if index != self._hover:
-            self._hover = index
+        if self._hover != index:
+            self._hover = QPersistentModelIndex(index)
             self.viewport().update()
             # 其他列維持箭頭游標（清單），缺章列是連結
             gap = index.isValid() and index.data(self.GAP_ROLE)
@@ -341,8 +357,9 @@ class TocTree(QTreeWidget):
     def itemAt(self, *spot):
         """固定在上緣的卷標題蓋住的地方，算那一卷。"""
         point = spot[0] if len(spot) == 1 else QPoint(*spot)
-        if self._pinned.item is not None and 0 <= point.y() < ROW:
-            return self._pinned.item
+        pinned = self.pinned_item()
+        if pinned is not None and 0 <= point.y() < ROW:
+            return pinned
         return super().itemAt(point)
 
     # ------------------------------------------------------------------ 鍵盤
@@ -381,7 +398,7 @@ class TocTree(QTreeWidget):
         self._pinned.show_for(self._wanted_pin())
 
     def pinned_item(self):
-        return self._pinned.item
+        return self._pinned.item()
 
     def scrollContentsBy(self, dx, dy):
         super().scrollContentsBy(dx, dy)
@@ -402,7 +419,7 @@ class TocTree(QTreeWidget):
             painter.drawText(self.viewport().rect().adjusted(S16, 0, -S8, 0), Qt.TextFlag.TextWordWrap, i18n.T(self._empty_text))
             painter.end()
         # 展開、摺疊、換了內容之後第一列可能不一樣：畫完再換，不在畫的途中動元件
-        if self._wanted_pin() is not self._pinned.item:
+        if self._wanted_pin() is not self.pinned_item():
             self._pin_timer.start()
 
     def scrollTo(self, index, hint=QTreeWidget.ScrollHint.EnsureVisible):
@@ -422,16 +439,19 @@ class _PinnedVolume(QWidget):
     def __init__(self, tree: TocTree):
         super().__init__(tree)
         self._tree = tree
-        self.item = None
-        self._hovered = False
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self._index = QPersistentModelIndex()        # 固定的是哪一卷；目錄清掉之後自己變成無效
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)        # 滑進、滑出 Qt 自己會重畫
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(tree.customContextMenuRequested.emit)
         self.hide()
 
+    def item(self):
+        """固定的那一卷；沒有、或那一卷已經不在了是 None。"""
+        return self._tree.itemFromIndex(QModelIndex(self._index)) if self._index.isValid() else None
+
     def show_for(self, item):
-        self.item = item
+        self._index = QPersistentModelIndex(self._tree.indexFromItem(item)) if item is not None else QPersistentModelIndex()
         if item is None:
             self.hide()
             return
@@ -442,28 +462,23 @@ class _PinnedVolume(QWidget):
         self.update()
 
     def paintEvent(self, _event):
-        if self.item is None:
+        if not self._index.isValid():
             return
         tokens = active_tokens()
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(tokens.sheet))
-        self._tree.paint_row(painter, 0, self._tree.indexFromItem(self.item), self.underMouse())
+        self._tree.paint_row(painter, 0, QModelIndex(self._index), self.underMouse())
         painter.fillRect(0, ROW - LINE, self.width(), LINE, QColor(tokens.line))
         painter.end()
-
-    def event(self, event):
-        if event.type() in (QEvent.Type.Enter, QEvent.Type.Leave):
-            self.update()
-        return super().event(event)
 
     def mousePressEvent(self, event):
         event.accept()
 
     def mouseReleaseEvent(self, event):
-        if event.button() != Qt.MouseButton.LeftButton or self.item is None \
+        tree, item = self._tree, self.item()
+        if event.button() != Qt.MouseButton.LeftButton or item is None \
                 or not self.rect().contains(event.position().toPoint()):
             return
-        tree, item = self._tree, self.item
         index = tree.indexFromItem(item)
         if tree._arrow_box(index, 0).contains(event.position().toPoint()):
             tree.toggle(item)
