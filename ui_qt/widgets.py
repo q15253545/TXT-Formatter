@@ -1,6 +1,6 @@
 """共用元件：按鈕、開關、切換、欄位的標題列與底列、提示列、焦點框，和攔截 Ctrl+Z／Ctrl+Shift+Z 交給自訂復原系統的編輯器。
 
-哪一種情況用哪一個元件見 DESIGN.md 的對照表。顏色在畫的時候才從 active_tokens() 取；換主題時
+哪一種情況用哪一個元件見 DEV_NOTES.md「元件對照」。顏色在畫的時候才從 active_tokens() 取；換主題時
 refresh_theme(視窗) 會叫裡面每個有 refresh_theme 方法的元件重畫，元件不用自己記顏色。"""
 
 import math
