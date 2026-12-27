@@ -312,7 +312,7 @@ class RecognitionDialog(QDialog):
                 self.show_page(self.special)
                 self.special.refresh()
                 self.special.rows[preset_id].combo.setFocus()
-                self.special.say(f"已打開「{dict(SPECIAL_ROWS)[preset_id].split('（')[0]}」，儲存後生效")
+                self.special.say(f"已開啟「{dict(SPECIAL_ROWS)[preset_id].split('（')[0]}」，儲存後生效")
                 return
             level, blocks = template(preset_id)
             rule, others = block_rule(blocks, level), self.combos[level]

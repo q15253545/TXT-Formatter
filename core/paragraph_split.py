@@ -30,7 +30,6 @@ TARGET_PIECE = 300
 
 HIGH, MEDIUM = "high", "medium"
 
-_STRONG_ENDS = set("。！？!?")
 _CLOSERS = set(QUOTE_PAIRS.values()) | set("”’")
 _OPENERS = set(QUOTE_PAIRS)
 _INDENT_CHARS = " \t　"

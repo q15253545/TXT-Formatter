@@ -1462,8 +1462,9 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
     raw_lines = ctx.raw_lines
     drop_blank = apply_format and opts.remove_extra_empty
     pause, next_pause = pace_hook(), 0
-    next_row = (_row_finder(raw_lines, plain_body, plain_blank, named_rows, pause)
-                if toc_only and not apply_format else None)
+    toc_only = toc_only and not apply_format
+    # 剛開檔時還沒有已知的正文行：沒有東西可以跳，每一行多問一次反而慢
+    next_row = _row_finder(raw_lines, plain_body, plain_blank, named_rows, pause) if toc_only and plain_body else None
     while state.idx < state.total:
         if next_row is not None:
             state.idx = next_row(state.idx)
@@ -1624,7 +1625,7 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
         chapter_raw_map=ctx.chapter_raw_map,
         chapter_index_map=ctx.chapter_index_map,
         chapter_records=ctx.chapter_records,
-        processed_render_lines=[] if next_row is not None else state.processed_render_lines,
+        processed_render_lines=[] if toc_only else state.processed_render_lines,
         last_found_vol=state.last_found_vol,
         last_found_ch=state.last_found_ch,
         virtual_volumes=virtual_volumes,

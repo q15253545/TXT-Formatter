@@ -121,7 +121,7 @@ class FilenameDialog(QDialog):
         # 每章一個檔：放進一個資料夾（core/file_split.py），只有 TXT 能選
         self.mode_combo = self._combo(EXPORT_MODES, EXPORT_MODES[1 if split_chapters else 0])
         setting_row(body, "匯出方式", self.mode_combo)
-        self.mode_note = ConditionNote("EPUB 一律整本一個檔，章節做成書裡的目錄")
+        self.mode_note = ConditionNote("EPUB 只能整本一個檔")
         body.addWidget(self.mode_note)
         self.strip_markers_toggle = ToggleSwitch("匯出時移除章節標記")
         self.strip_markers_toggle.setChecked(strip_markers)

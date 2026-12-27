@@ -546,7 +546,7 @@ class LevelPage(QWidget):
             known = next((rule for rule in page.entries() if page.recognizes(rule, sample)), _MISSING)
             if known is not _MISSING:
                 on = page._entry_enabled(known) and (known is not None or word not in self._dialog.disabled)
-                self._go_to(page, known, "已經認得出來" if on else "目前關閉")
+                self._go_to(page, known, "已可辨識" if on else "目前關閉")
                 return
         styles = {page: _style_of(sample, page.level) for page in (self, other)}
         page = max((self, other), key=lambda each: styles[each][1])           # 一樣像的加在這一頁
@@ -558,7 +558,7 @@ class LevelPage(QWidget):
         rule = block_rule(blocks, page.level)
         self._dialog.combos[page.level].append(rule)
         fits = match_user_chapter_rule(sample, [rule], self._dialog.title_check()) is not None
-        self._go_to(page, rule, "已新增" if fits else "已新增；這一行太長，或結尾的標點沒有打開，見「共用設定」")
+        self._go_to(page, rule, "已新增" if fits else "已新增；這一行太長，或結尾的標點沒有開啟，見「共用設定」")
 
     def _go_to(self, page, rule, state: str):
         """選到某一頁的這一種寫法、說明是新增的還是本來就有；不在這一頁時換過去。"""
@@ -585,10 +585,10 @@ class LevelPage(QWidget):
         """新增一條自己寫的規則（從範例產生的，或空白的讓使用者自己寫），放在這一層的最後面。"""
         existing = {item["name"] for item in self._dialog._plain}
         number = len(self._dialog._plain) + 1
-        while f"自訂規則 {number}" in existing:
+        while f"規則 {number}" in existing:
             number += 1
         rule = dict(rule or {"pattern": ""}, level=self.level, enabled=True)
-        rule["name"] = rule.get("name") or f"自訂規則 {number}"
+        rule["name"] = rule.get("name") or f"規則 {number}"
         self._dialog._plain.append(rule)
         self._rebuild_selecting(rule)
         if not rule["pattern"]:

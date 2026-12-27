@@ -32,7 +32,6 @@ from .widgets import (
 from .window_common import ENCODING_CHOICES
 
 # 清單的代號：功能列、設定檔（side_panel）、_open_panel 都用這一組
-PANEL_KEYS = ("chapter", "ad", "punct", "options", "find")
 # 辨識章節視窗開著時照樣能用的快捷鍵：目錄和本文用得到的
 _ALWAYS = {"Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "F5", "F6", "Shift+F6", "Esc"}
 NO_FILE_TOC = "開啟檔案後顯示章節"      # 目錄是空的時寫的字：還沒開檔
@@ -46,7 +45,7 @@ class WindowLayoutMixin:
     # ------------------------------------------------------------------
 
     def _build_ui(self):
-        self._panel_key = None              # 開著哪一張清單（PANEL_KEYS），沒開是 None
+        self._panel_key = None              # 開著哪一張清單（side_panels 的代號），沒開是 None
         self._toc_in_front = False          # 窄視窗：正在看目錄，不是清單
         self._narrow = False
         self._notes_shown = False           # 右側旁註欄：有旁註才讓出位置（set_note_column）

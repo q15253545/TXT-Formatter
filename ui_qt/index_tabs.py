@@ -21,6 +21,25 @@ _MARK = 14                             # 打勾、轉圈的圖示
 _MAX_SHOWN = 999
 
 
+def paint_count(painter, base_font, middle: QPointF, count: int):
+    """標籤上的筆數：淡主色圓角底，中心在 middle。說明視窗也用這個畫。"""
+    tokens, font = active_tokens(), QFont(base_font)
+    font.setPixelSize(FS_SM)
+    painter.setFont(font)
+    many = count > _MAX_SHOWN
+    shown = f"{_MAX_SHOWN}+" if many else str(count)
+    # 「999+」左右只留 1px：再寬會碰到左邊的主色線
+    width = max(BADGE + FOCUS, painter.fontMetrics().horizontalAdvance(shown) + (2 * LINE if many else S8))
+    pill = QRectF(middle.x() - width / 2, middle.y() - BADGE / 2, width, BADGE)
+    painter.setPen(Qt.PenStyle.NoPen)
+    badge = QColor(tokens.key)
+    badge.setAlphaF(0.20)
+    painter.setBrush(badge)
+    painter.drawRoundedRect(pill, BADGE / 2, BADGE / 2)
+    painter.setPen(qcolor(tokens.ink))
+    painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, shown)
+
+
 class IndexTab(QAbstractButton):
     def __init__(self, key: str, text: str, unit: str, bar: "IndexTabs"):
         super().__init__(bar)
@@ -149,21 +168,7 @@ class IndexTab(QAbstractButton):
             icon.paint(painter, QRect(-_MARK // 2, -_MARK // 2, _MARK, _MARK))
             painter.restore()
         elif self.count:
-            font = QFont(self.font())
-            font.setPixelSize(FS_SM)
-            painter.setFont(font)
-            many = self.count > _MAX_SHOWN
-            shown = f"{_MAX_SHOWN}+" if many else str(self.count)
-            # 「999+」左右只留 1px：再寬會碰到左邊的主色線
-            width = max(BADGE + FOCUS, painter.fontMetrics().horizontalAdvance(shown) + (2 * LINE if many else S8))
-            pill = QRectF(middle.x() - width / 2, top, width, BADGE)
-            painter.setPen(Qt.PenStyle.NoPen)
-            badge = QColor(tokens.key)
-            badge.setAlphaF(0.20)
-            painter.setBrush(badge)
-            painter.drawRoundedRect(pill, BADGE / 2, BADGE / 2)
-            painter.setPen(qcolor(tokens.ink))
-            painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, shown)
+            paint_count(painter, self.font(), middle, self.count)
 
 
 class IndexTabs(QWidget):

@@ -153,7 +153,7 @@ class ChapterUpdateDialog(QDialog):
         layout = QVBoxLayout(page)
         layout.setSpacing(S8)
         layout.addStretch(1)
-        for text, name in (("新檔案認不出章節", "sectionTitle"), ("可以整份接到最後，再自己整理", "stateText")):
+        for text, name in (("新檔案認不出章節", "sectionTitle"), ("可整份接到最後", "stateText")):
             label = QLabel(text)
             label.setObjectName(name)
             layout.addWidget(label, 0, Qt.AlignmentFlag.AlignHCenter)

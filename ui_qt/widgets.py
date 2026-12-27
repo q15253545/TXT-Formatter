@@ -1373,11 +1373,6 @@ class Editor(QPlainTextEdit):
     def has_title_preview(self) -> bool:
         return bool(self._preview_blocks or self._hidden_blocks)
 
-    def preview_texts(self) -> list:
-        """目前接在標題後面的章名（依行序）。"""
-        return [block.layout().preeditAreaText()[1:] for block in self._preview_blocks
-                if block.isValid() and block.layout().preeditAreaText()]
-
     def _color_title_preview(self):
         document = self.document()
         preview_format = QTextCharFormat()

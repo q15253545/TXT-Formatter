@@ -2,13 +2,15 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt, QUrl
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget
 
-from . import i18n
+from . import i18n, icons
+from .index_tabs import paint_count
 from .proof_marks import wave_path
-from .theme import BODY_FONTS, BODY_PX, LINE, S4, S8, S12, S16, S24, active_tokens
+from .theme import BODY_FONTS, BODY_PX, ICON, LINE, S4, S8, S12, S16, S24, active_tokens
+from .top_bar import DirtyMark
 from .widgets import Divider, PanelScroll
 from .window_frame import WindowSize, add_button, dialog_frame
 
@@ -16,22 +18,25 @@ from .window_frame import WindowSize, add_button, dialog_frame
 SHORTCUTS = (
     (("檔案", (("開啟檔案", "Ctrl+O"), ("匯出", "Ctrl+S"), ("貼上文字成新文件", "Ctrl+V"))),
      ("編輯", (("復原", "Ctrl+Z"), ("重做", "Ctrl+Y"), ("一鍵排版", "Ctrl+Enter"), ("尋找", "Ctrl+F"), ("取代", "Ctrl+H"),
-              ("尋找：下一個、上一個", "Enter、Shift+Enter"), ("放大、縮小", "Ctrl＋滾輪"), ("縮放回到 100%", "Ctrl+0"),
-              ("重新掃描目錄", "F5"), ("到最前面", "Ctrl+Home"), ("到最後面", "Ctrl+End")))),
+              ("尋找：下一個、上一個", "Enter、Shift+Enter"), ("放大、縮小", "Ctrl+滾輪"), ("縮放回到 100%", "Ctrl+0"),
+              ("重新掃描目錄", "F5"), ("到最前面", "Ctrl+Home"), ("到最後面", "Ctrl+End"))),
+     ("閱讀版面", (("上一章", "←"), ("下一章", "→"), ("離開", "Esc")))),
     (("檢查清單", (("下一筆", "F8"), ("上一筆", "Shift+F8"), ("移動", "↑ ↓"), ("到本文那一行", "Enter"), ("收合、展開分組", "← →"),
-                ("勾選", "空白鍵"), ("只處理這一筆", "Delete"))),
-     ("閱讀版面", (("上一章", "←"), ("下一章", "→"), ("離開", "Esc"))),
+                ("勾選", "空白鍵"), ("只處理這一筆", "Delete"), ("全部選取", "Ctrl+A"))),
+     ("目錄", (("移動，本文一起跳", "↑ ↓"), ("收起、展開卷", "← →"), ("到本文", "Enter"), ("選取全部的章", "Ctrl+A"),
+             ("選取多章", "Shift+↑ ↓"))),
      ("視窗", (("換到下一區", "F6"), ("收起清單、關閉視窗", "Esc"), ("說明", "F1"), ("開啟記錄檔資料夾", "Ctrl+Shift+L")))),
 )
-_CUT, _MAYBE, _WAVE, _HIT, _ADDED = range(5)
+_CUT, _MAYBE, _WAVE, _HIT, _ADDED, _COUNT, _DONE = range(7)
 _MARKS = ((_CUT, "勾選後會刪去或改掉的字，理由在右側旁註"), (_MAYBE, "找到了，沒有勾選"),
           (_WAVE, "要分段、要加入目錄，或需手動處理的字"), (_HIT, "目前這一筆"),
           (_ADDED, "程式加上去、檔案裡沒有的字：章節標記、預覽中的標題"))
+_STATES = ((_COUNT, "標籤上的筆數：待處理的項目"), (_DONE, "檢查完成，沒有待處理的項目"))
 _MARK_W = 84
 
 
 class _Sample(QWidget):
-    """「文字」兩個字，畫上本文裡的那一種標記。"""
+    """「文字」兩個字，畫上本文裡的那一種標記；標籤上的筆數、打勾照標籤的畫法。"""
 
     def __init__(self, kind: int):
         super().__init__()
@@ -50,6 +55,14 @@ class _Sample(QWidget):
         tokens, text = active_tokens(), i18n.T("文字")
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._kind in (_COUNT, _DONE):
+            middle = self.height() // 2
+            if self._kind == _COUNT:
+                paint_count(painter, self.font(), QPointF(ICON / 2 + S4, middle), 32)
+            else:
+                icons.make_icon("check", tokens.ok, ICON).paint(painter, QRect(S4, middle - ICON // 2, ICON, ICON))
+            painter.end()
+            return
         painter.setFont(self._face())
         metrics = painter.fontMetrics()
         wide, base = metrics.horizontalAdvance(text), metrics.ascent()
@@ -88,7 +101,7 @@ class HelpDialog(QDialog):
         root.addWidget(self.tabs, 1)
         footer.addStretch(1)
         self.default_button = add_button(footer, "關閉", self.accept)
-        self._size = WindowSize(self, "help", 620, 560)
+        self._size = WindowSize(self, "help", 620, 648)
         self.default_button.setFocus()
 
     @staticmethod
@@ -152,6 +165,9 @@ class HelpDialog(QDialog):
         layout.addWidget(self._heading("校對標記"))
         layout.addLayout(self._table((_Sample(kind), text) for kind, text in _MARKS))
         layout.addWidget(self._small("校對標記只在畫面上，不會寫進檔案；可以在本文的「顯示」關閉"))
+        self._part(layout)
+        layout.addWidget(self._heading("狀態"))
+        layout.addLayout(self._table([*((_Sample(kind), text) for kind, text in _STATES), (DirtyMark(), "有修改還沒有匯出")]))
         layout.addStretch(1)
         return scroll
 

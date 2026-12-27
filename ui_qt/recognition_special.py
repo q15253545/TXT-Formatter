@@ -184,7 +184,7 @@ class SpecialPage(PanelScroll):
         if not word:
             self.say("先輸入標題開頭的字")
         elif any(char.isspace() for char in word) or not any(char.isalpha() for char in word):
-            self.say("要是文字，不能有空白")
+            self.say("只能是文字，不能有空白")
         elif word_key(word) is not None or word in existing or any(word == label for _key, label in SPECIAL_ROWS):
             self.say(f"「{word}」已經在清單裡")
         else:

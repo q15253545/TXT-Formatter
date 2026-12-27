@@ -642,7 +642,7 @@ class FilesMixin:
                 except _READ_ERRORS as error:
                     log.warning("開啟 %s 失敗：%r（%r）", path, error, error.__cause__)
                     if isinstance(error, PdfPasswordError):
-                        reason = "需要密碼，請先單獨開啟"
+                        reason = "需要密碼，請單獨開啟"
                     else:                   # 原因只留第一句
                         reason = (describe_file_error(error) if isinstance(error, OSError) else str(error)).split("。")[0]
                     skipped.append((name, i18n.T(reason)))

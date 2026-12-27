@@ -177,6 +177,8 @@ class ProofMarks(QWidget):
             return
         if mark.style == Mark.MAYBE:
             color.setAlphaF(_FAINT)
+        if not mark.spans and not text:            # 整段要刪的裡面有空行：沒有字可以劃，不能當成補字
+            return
         for start, end in mark.spans or ((len(text) - len(text.lstrip()), len(text.rstrip())),):
             self._paint_span(painter, layout, origin, mark.style, positions.to_qt(start), positions.to_qt(end), color, strike)
 

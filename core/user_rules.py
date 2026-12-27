@@ -159,7 +159,7 @@ def rule_from_sample(sample: str):
     if title:
         name += " 標題"
     return {
-        "name": name[:30] or "自訂規則",
+        "name": name[:30] or "自己寫的規則",
         "pattern": pattern,
         # 卷級：單位是卷／部／篇／集，或編號前面就是這些字（「卷二 風起」）。
         "level": 1 if (unit[:1] or prefix[-1:]) in _VOLUME_UNITS_IN_SAMPLE else 2,

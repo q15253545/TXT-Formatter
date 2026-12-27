@@ -52,7 +52,6 @@ class ScriptConvertDialog(QDialog):
         self.setWindowTitle("繁簡轉換")
         self._lines, self._scope, self._at = lines, scope, at
         self._idle_check = None                 # 正在檢查需不需要轉換的 generator
-        self._nothing: bool = False             # 檢查完了：沒有要轉的字
         root, footer = dialog_frame(self, margins=(0, 0, 0, 0), enter_submits=True)       # 詞表的文字框自己吃掉 Enter（換行）
         self._scroll = FitScroll()
         root.addWidget(self._scroll)
@@ -292,7 +291,6 @@ class ScriptConvertDialog(QDialog):
             self._check_a_while()
 
     def _say_nothing(self, nothing: bool):
-        self._nothing = nothing
         what = "選取的章" if self.selected_only() else "本文"
         i18n.set_text(self.same_label, f"{what}已經是{'繁體' if self.direction.value() == TO_TRAD else '簡體'}" if nothing else "")
         self.convert_button.setEnabled(not nothing)

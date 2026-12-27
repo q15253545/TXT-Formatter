@@ -798,8 +798,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         """自訂規則的正則在期限內跑不完：這次開啟期間已停用，告訴使用者是哪一條。"""
         names = pop_timed_out_rules()
         if names:
-            self._show_status(f"自己寫的章節規則「{'、'.join(names)}」執行太久，已暫停使用；"
-                              "請到「辨識章節」修改寫法")
+            self._show_status(f"自己寫的規則「{'、'.join(names)}」執行太久，已暫停使用；可在「辨識章節」修改")
 
     def _label_path(self, item) -> tuple:
         path = []
@@ -1049,7 +1048,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         self.chapter_panel.set_infer_volumes(False)
         self._merge_titles = self._infer_volumes = False
         self._rebuild_preview_toc()
-        self._show_status("已取消這本書的預覽；開下一本書時照原本的開關預覽")
+        self._show_status("已取消預覽（只限這本書）")
 
     def _resume_previews(self):
         """換書：取消預覽時暫時關掉的開關恢復（不重建目錄：開檔接著就會建）。"""
@@ -1243,32 +1242,30 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         self.toc_hint.hide()
         self.rescan_toc()
         if len(self.chapter_raw_map) > before:
-            self._show_status(f"已加入辨識章節的組合「{rule['name']}」，目錄收進 {len(self.chapter_raw_map)} 項")
+            self._show_status(f"已加入寫法「{rule['name']}」，目錄共 {len(self.chapter_raw_map):,} 項")
             return
         # 組合加了目錄還是沒變（那幾行被 [::X]、標題結尾或長度限制擋掉）：直接給使用者看是哪幾行
-        self._show_status(f"已加入組合「{rule['name']}」，但目錄項目沒有增加；沒收進來的列在章節問題的「可能漏掉」")
+        self._show_status(f"已加入寫法「{rule['name']}」，目錄沒有增加；未加入的行列在章節問題的「可能漏掉」")
         self.show_missed_titles(f"preset:{template_id}")
 
     def _style_virtual_volumes(self):
         """推定卷用斜體＋「非原文色」（跟顯示中的章節標記同色）：本文裡沒有這個卷標題，
         是推算出來的（藍筆＝程式加上去的，見 DESIGN.md）。"""
         tokens = self.tokens
-        tooltip = i18n.T("推算出來的卷：本文沒有這個卷標題。\n"
-                         "確認沒問題後，在目錄上方的預覽列按「套用到本文」寫進本文。")
+        tooltip = i18n.T("推算的卷（預覽），本文沒有這個標題；按「套用到本文」寫入")
         for item in list(self.virtual_volume_items) + list(self.split_volume_items):
             font = item.font(0)
             font.setItalic(True)
             item.setFont(0, font)
             item.setForeground(0, QColor(tokens.pencil))
             item.setToolTip(0, tooltip)
-        merged_tip = i18n.T("接上了下一行的章名（預覽）：本文還沒改。\n"
-                            "確認沒問題後，在目錄上方的預覽列按「套用到本文」寫進本文。")
+        merged_tip = i18n.T("接上下一行的章名（預覽）；按「套用到本文」寫入")
         for item in self.absorbed_title_items:
             font = item.font(0)
             font.setItalic(True)
             item.setFont(0, font)
             item.setForeground(0, QColor(tokens.pencil))
-            item.setToolTip(0, i18n.T("後面重複的標題（預覽）會併進這一章；按「套用到本文」才刪掉那一行。"))
+            item.setToolTip(0, i18n.T("併入後面重複的標題（預覽）；按「套用到本文」寫入"))
         for item in self.merged_title_items:
             font = item.font(0)
             font.setItalic(True)
@@ -1431,7 +1428,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
             # 視窗留著讓使用者存檔：關閉時照樣問要不要匯出，但不把舊設定寫回去
             self._settings_reset = True
             app_log.log.warning("還原預設：無法重新開啟 %s %s", program, arguments)
-            if dialogs.ask(parent, "還原預設", "設定已還原，程式沒有重新開啟", "請關閉程式，再重新打開一次。",
+            if dialogs.ask(parent, "還原預設", "設定已還原，程式沒有重新開啟", "請關閉程式後重新開啟。",
                            buttons=[("quit", "關閉程式")], cancel="稍後"):
                 if parent is not self:
                     parent.reject()

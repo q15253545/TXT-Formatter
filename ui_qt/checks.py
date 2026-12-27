@@ -124,10 +124,6 @@ class CheckResult:
         """每個分類標題幾筆（0 筆的也在）。"""
         return {group: self._sizes[group] for group, _name in GROUPS[self.kind]}
 
-    def of(self, group: str) -> list:
-        return [item for item in self.items if item.group == group]
-
-
 # ---------------------------------------------------------------- 非正文
 
 def find_ads(lines, title_rows, ad_types, note_types, repeat) -> tuple:

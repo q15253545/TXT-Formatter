@@ -575,7 +575,7 @@ class ToolWindowsMixin:
         if counts[NEW]:
             parts.append(f"加入 {counts[NEW]} 章新章節")
         if counts[LONGER]:
-            parts.append(f"換掉 {counts[LONGER]} 章的正文")
+            parts.append(f"更新 {counts[LONGER]} 章的正文")
         self._notify_done("、".join(parts) + "；目錄已選好這幾章，可以按右鍵套用格式")
 
     def _append_whole_update(self, new_lines, convert_mode):

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 # ---------------------------------------------------------------- 尺寸（px，介面縮放由 Qt 處理）
 CTL, CTL_SM, CTL_XS = 32, 28, 24                  # 控制項高：一般、欄位標題列與底列裡的、清單列裡的
 ICON, ICON_LG = 16, 20
-R_IN, R_SM, R_MD, R_LG, R_XL = 3, 4, 6, 8, 12     # 圓角；R_IN 只給控制項裡面的小方塊（勾選框、切換浮起的一格）
+R_IN, R_SM, R_MD, R_LG = 3, 4, 6, 8     # 圓角；R_IN 只給控制項裡面的小方塊（勾選框、切換浮起的一格）
 ROW, ROW_2 = 32, 48                               # 清單、目錄、表格的列高：單行、兩行
 BAR = 48                                          # 標題列、底列
 S4, S8, S12, S16, S24 = 4, 8, 12, 16, 24          # 間距
@@ -77,7 +77,6 @@ def rgba(color: str, amount: float) -> str:
 class Tokens:
     name: str         # 主題代號（存在 ui_state.json，不能改）
     label: str        # 選單上的名稱
-    is_dark: bool
     desk: str         # 桌面：上方列、視窗最底層
     sheet: str        # 校對單：清單、目錄、視窗
     paper: str        # 稿紙：本文、輸入欄、選單、預覽文字
@@ -171,7 +170,7 @@ class Tokens:
 
 
 SIMPLE_WHITE = Tokens(
-    name="simple_white", label="青瓷", is_dark=False,
+    name="simple_white", label="青瓷",
     desk="#DDE3E0", sheet="#EEF1EF", paper="#FCFCFA", tab="#E4E9E6", at="#FCFCFA", up="#FCFCFA",
     ink="#1E2A2B", sub="#46585A", line="#C3CDC9", edge="#75837F",
     mark="#B02418", pencil="#235C94", key="#24474A", key_text="#FFFFFF",
@@ -180,7 +179,7 @@ SIMPLE_WHITE = Tokens(
 )
 
 SIMPLE_BLUE = Tokens(
-    name="simple_blue", label="霧藍", is_dark=False,
+    name="simple_blue", label="霧藍",
     desk="#D8E1EE", sheet="#EBF0F8", paper="#FBFCFE", tab="#E0E8F3", at="#FBFCFE", up="#FBFCFE",
     ink="#1C2A42", sub="#445470", line="#BAC7DB", edge="#6C7A94",
     mark="#B4231C", pencil="#0C6660", key="#284F94", key_text="#FFFFFF",
@@ -189,7 +188,7 @@ SIMPLE_BLUE = Tokens(
 )
 
 LIGHT_BROWN = Tokens(
-    name="light_brown", label="宣紙", is_dark=False,
+    name="light_brown", label="宣紙",
     desk="#E2D5BC", sheet="#F0E6D2", paper="#FBF6EA", tab="#E8DCC6", at="#FBF6EA", up="#FBF6EA",
     ink="#3A3122", sub="#5D5139", line="#CBBB9B", edge="#83765C",
     mark="#A82713", pencil="#2C5A80", key="#68431F", key_text="#FFFFFF",
@@ -198,7 +197,7 @@ LIGHT_BROWN = Tokens(
 )
 
 YELLOW_SCROLL = Tokens(
-    name="yellow_scroll", label="黃卷", is_dark=False,
+    name="yellow_scroll", label="黃卷",
     desk="#D5C598", sheet="#E6D9B4", paper="#F0E5C6", tab="#DCCDA3", at="#F0E5C6", up="#F6EED6",
     ink="#43341D", sub="#574622", line="#BDAA79", edge="#77673B",
     mark="#952A17", pencil="#234F74", key="#62490F", key_text="#FAF2DA",
@@ -207,7 +206,7 @@ YELLOW_SCROLL = Tokens(
 )
 
 DARK = Tokens(
-    name="dark", label="墨綠夜", is_dark=True,
+    name="dark", label="墨綠夜",
     desk="#101516", sheet="#1F282A", paper="#262E30", tab="#161D1E", at="#354245", up="#46565A",
     ink="#D9D5CB", sub="#A9ADA5", line="#3C484A", edge="#788583",
     mark="#F39580", pencil="#93C0EA", key="#A9CDC7", key_text="#10201F",
@@ -216,7 +215,7 @@ DARK = Tokens(
 )
 
 BLACK = Tokens(
-    name="black", label="玄墨", is_dark=True,
+    name="black", label="玄墨",
     desk="#000000", sheet="#181818", paper="#212121", tab="#0A0A0A", at="#303030", up="#5A5A5A",
     ink="#D6D6D6", sub="#B4B4B4", line="#3A3A3A", edge="#767676",
     mark="#FF8F83", pencil="#92BEEA", key="#9DBBB4", key_text="#0F1C1B",
@@ -937,10 +936,6 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QHeaderView::down-arrow {{
         image: url({img["down"]});
     }}
-    QTableCornerButton::section {{
-        background: {t.sheet};
-        border: none;
-    }}
     /* 直向、橫向捲軸交會的那一格：不處理的話會畫成一個有框的小方塊 */
     QAbstractScrollArea::corner {{
         background: transparent;
@@ -948,7 +943,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
 
     /* ---------------- 本文、預覽 */
-    QLabel, QTextEdit, QTextBrowser {{
+    QLabel, QTextEdit {{
         selection-background-color: {t.find_now};
         selection-color: {t.ink};
     }}

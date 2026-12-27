@@ -5,7 +5,7 @@ Python 的字串位置以「字元」計算，Qt 的 QTextCursor 位置以 UTF-1
 Qt 算 2，所以只要文件前面出現過一個這種字，後面每一個位置都會差 1 格：
 搜尋到的「甲」會取代到前一個字，修復換行會切在字的中間。
 
-一般小說完全沒有這種字，這時候 needed 是 False，換算直接原樣回傳，不會有
+一般小說完全沒有這種字，這時候換算直接原樣回傳，不會有
 任何額外成本。真的有的時候才建立索引表，用二分搜尋換算。
 """
 
@@ -24,11 +24,6 @@ class PositionMap:
             self._wide: list[int] = []
         else:
             self._wide = [match.start() for match in _ASTRAL.finditer(text)]
-
-    @property
-    def needed(self) -> bool:
-        """False 代表這份文字裡兩種位置完全一致。"""
-        return bool(self._wide)
 
     def to_qt(self, position: int) -> int:
         if not self._wide:

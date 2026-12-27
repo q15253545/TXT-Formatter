@@ -311,11 +311,11 @@ class ZoomStepper(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.out_button = IconButton("minus", "縮小（Ctrl＋滾輪）", ctl="sm")
+        self.out_button = IconButton("minus", "縮小（Ctrl+滾輪）", ctl="sm")
         self.value_button = QPushButton("100%")
         self.value_button.setObjectName("stepValue")
         self.value_button.setToolTip("回到 100%（Ctrl+0）")
-        self.in_button = IconButton("plus", "放大（Ctrl＋滾輪）", ctl="sm")
+        self.in_button = IconButton("plus", "放大（Ctrl+滾輪）", ctl="sm")
         for button, step in ((self.out_button, -1), (self.value_button, 0), (self.in_button, 1)):
             button.setProperty("filled", False)
             button.clicked.connect(lambda _checked=False, step=step: self.stepped.emit(step))

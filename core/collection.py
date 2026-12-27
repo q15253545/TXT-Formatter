@@ -664,16 +664,11 @@ def misplaced_chapters(numbers) -> dict:
     return found
 
 
-def move_chapter_blocks(lines, moves) -> list:
-    """moves：[(開始行, 結束行（不含）, 放到哪一行前面)]，行號都是搬之前的。
-
-    同一個位置有好幾章要放時照 moves 的順序放。搬走的那段原本沒有以空行結尾、
-    放進去的位置後面還有內容時補一個空行，免得跟下一章的標題黏在一起。"""
-    return [lines[row] if row >= 0 else "" for row in moved_rows(lines, range(len(lines)), moves)]
-
-
 def moved_rows(lines, rows, moves) -> list:
-    """move_chapter_blocks 的行號版：lines 裡只剩 rows 這幾行（由小到大），搬完之後依序是哪幾行；補上去的空行是 -1。"""
+    """整章搬到別處。lines 裡只剩 rows 這幾行（由小到大），搬完之後依序是哪幾行；補上去的空行是 -1。
+
+    moves：[(開始行, 結束行（不含）, 放到哪一行前面)]，行號都是搬之前的；同一個位置有好幾章要放時照 moves 的順序。
+    搬走的那段原本沒有以空行結尾、放進去的位置後面還有內容時補一個空行，免得跟下一章的標題黏在一起。"""
     if not moves:
         return list(rows)
     kept = list(rows)
@@ -809,7 +804,7 @@ def uncollected_headings(lines, known_rows, tail, by_rule: bool, rules) -> dict:
         if not number:
             continue
         if preset is not None and preset not in enabled and marker != "exclude":
-            found.setdefault(number, []).append((row, f"寫法是「{names[preset]}」，這種常用格式沒打開"))
+            found.setdefault(number, []).append((row, f"寫法是「{names[preset]}」，尚未開啟"))
             continue
         if marker == "exclude":
             reason = "已移出目錄"

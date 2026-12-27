@@ -351,7 +351,7 @@ class TocEditMixin:
                 item.setFont(0, font)
             if inside:
                 item.setForeground(0, QColor(tokens.sub))
-                item.setToolTip(0, i18n.T("已剪下，貼上後才會真的移動；按 Esc 取消"))
+                item.setToolTip(0, i18n.T("已剪下；貼上後移動，按 Esc 取消"))
             elif item in self.part_separator_items or item in self.part_volume_items:
                 item.setForeground(0, QColor(tokens.sub))
                 item.setToolTip(0, i18n.T("點左邊的箭頭摺起或展開這一部的卷") if item in self.part_separator_items else "")

@@ -13,7 +13,7 @@ from .theme import CTL, CTL_SM, HEAD, HEAD_ROWS, HEAD_ROWS_LOW, LINE, NARROW_BEL
 from .widgets import MiddleElidedLabel
 
 
-class _DirtyMark(QLabel):
+class DirtyMark(QLabel):
     """「未匯出」：主色圓點＋文字。藏起來時照樣佔位置，出現時檔名不會跳。"""
 
     def __init__(self, parent=None):
@@ -57,7 +57,7 @@ class ExportName(QWidget):
         self.name_label.setObjectName("exportName")
         i18n.skip(self.name_label)             # 檔名自己有繁簡設定，不跟著介面轉
         layout.addWidget(self.name_label)
-        self.dirty_mark = _DirtyMark()
+        self.dirty_mark = DirtyMark()
         layout.addWidget(self.dirty_mark)
         layout.addStretch(1)
         self._dirty = False

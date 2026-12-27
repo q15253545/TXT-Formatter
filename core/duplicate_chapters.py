@@ -9,12 +9,12 @@
 - 合併後保留第一個標題的位置。標題文字預設用第一個；只有在兩個標題除了尾端
   一段括號附註（求票、月票、加更…）以外完全相同時，才改用沒有附註的那個。
 - 標題不同的（「第12章 風起」「第12章 雲湧」）多半是作者編號打錯、其實是兩章，
-  清單裡列出來但預設不勾。
-- 兩個標題之間的內容原封不動併進同一章；其中的作者的話交給非正文內容「作者感言與作品資訊」分頁的
+  清單裡列出來，預設全部保留。
+- 兩個標題之間的內容原封不動併進同一章；其中的作者的話交給非正文內容的
   「作者感言」處理。
 
 每一章另外比對正文（find_duplicate_groups 的 relations、default_keep），清單上顯示
-「重貼標題」「幾乎相同」「包含上一個」…，使用者勾選要保留的章（apply_keep_choices）：
+「重貼標題」「幾乎相同」「包含上一個」…，使用者選要保留的章（keep_choice_edits）：
 - 組裡有正文不到 DUPLICATE_BODY_LIMIT 字的章（重貼標題）：不保留的只刪標題行，
   內容照上面的規則併進同一章（跟以前的合併一樣）。
 - 每章都有正文：不保留的章標題連正文整章刪除（同一章貼了兩份完整正文時，只留一份）。
@@ -278,19 +278,6 @@ def merges_titles(group) -> bool:
     """這一組沒保留的只刪標題行、正文併在一起（有重貼標題的）；其他的整章刪除。
     中間隔著別章的不能併：正文會接到別的章裡面。"""
     return group.get("adjacent", True) and any(count < DUPLICATE_BODY_LIMIT for count in group["counts"])
-
-
-def apply_keep_choices(lines, choices) -> list:
-    """choices：[(group, keep)]，keep 是跟 group["rows"] 對齊的 bool。一組全部保留或全部不保留：不動。
-
-    組裡有重貼標題：沒保留的只刪標題行，正文全部併在一起
-    （標題在第一個標題的位置、文字用留下的那個）。沒有重貼標題（每章都有正文）、或中間隔著別章：
-    沒保留的章標題連正文整章刪除。"""
-    replace, delete, _dropped = keep_choice_edits(lines, choices)
-    result = list(lines)
-    for row, text in replace.items():
-        result[row] = text
-    return [result[row] for row in rows_after_delete(result, delete)]
 
 
 def keep_choice_edits(lines, choices) -> tuple:

@@ -121,5 +121,5 @@ def read_pdf_text(path: str, password: str = "", progress=None):
         raise PdfError("檔案已損壞，或不是有效的 PDF。") from error
     text = clean_pages(pages)
     if not text.strip():
-        raise PdfError("PDF 裡沒有文字，可能是掃描的圖片。請先用其他工具轉成文字。")
+        raise PdfError("PDF 裡沒有文字，可能是掃描的圖片。請用其他工具轉成文字。")
     return text
