@@ -1339,6 +1339,7 @@ def _build_with_reflow(ctx: BuildContext, write_text: bool) -> StructureResult:
 # 同一本書每次重建目錄（改字、開關預覽、套用、重新掃描）絕大多數的行都不用再判斷一次。
 # 設定一變（_plain_key）就整組換新；集合一律換新的、不就地清空，背景辨識的那一輪手上還拿著舊的。
 _PLAIN_LIMIT = 1_500_000
+_FIND_LINES = 4096                             # _row_finder 一次看幾行；背景辨識每次之間讓路
 _plain_state = (None, set(), set())            # （設定, 正文行, 空白行）
 
 
@@ -1362,6 +1363,28 @@ def clear_plain_lines():
     """換檔、關檔：上一本書的行不用留著。"""
     global _plain_state
     _plain_state = (None, set(), set())
+
+
+def _row_finder(raw_lines, plain_body, plain_blank, named_rows, pause):
+    """回傳函式：第 row 行起（含），第一個不是已知正文、空白的行；沒有了就是總行數。row 只能愈來愈大。"""
+    total, rows, position, stop = len(raw_lines), [], 0, 0
+
+    def next_row(row):
+        nonlocal rows, position, stop
+        while True:
+            while position < len(rows):
+                if rows[position] >= row:
+                    return rows[position]
+                position += 1
+            if stop >= total:
+                return total
+            if pause is not None:
+                pause()
+            start, position = max(stop, row), 0
+            stop = min(total, start + _FIND_LINES)
+            rows = [index for index, line in enumerate(raw_lines[start:stop], start)
+                    if (line not in plain_body and line not in plain_blank) or index in named_rows]
+    return next_row
 
 
 def _render_body(ctx: BuildContext, state: RenderState, opts, apply_format: bool, raw_line: str):
@@ -1390,7 +1413,7 @@ def _render_body(ctx: BuildContext, state: RenderState, opts, apply_format: bool
 
 
 def build_document_structure(ctx: BuildContext, apply_format: bool = False,
-                              write_text: bool = True) -> StructureResult:
+                              write_text: bool = True, toc_only: bool = False) -> StructureResult:
     """協調辨識與輸出；各類標題由獨立處理函式更新 RenderState。
 
     write_text 只影響 chapter_index_map 的意義：write_text 為 False（或
@@ -1399,6 +1422,8 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
     「假設要重新輸出」位置——呼叫端若真的要重新輸出格式化文字，也必須自行
     重新以 apply_format=True、write_text=True 呼叫一次，那一輪算出的位置
     才是實際輸出後的正確位置。
+
+    toc_only：不排版、只要目錄（畫面重建目錄時用）。已知的正文行一次跳過，processed_render_lines 是空的。
     """
     if apply_format and (ctx.options.reflow_paragraphs or ctx.options.long_paragraph != SPLIT_OFF):
         return _build_with_reflow(ctx, write_text)
@@ -1437,7 +1462,13 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
     raw_lines = ctx.raw_lines
     drop_blank = apply_format and opts.remove_extra_empty
     pause, next_pause = pace_hook(), 0
+    next_row = (_row_finder(raw_lines, plain_body, plain_blank, named_rows, pause)
+                if toc_only and not apply_format else None)
     while state.idx < state.total:
+        if next_row is not None:
+            state.idx = next_row(state.idx)
+            if state.idx >= state.total:
+                break
         title_raw_idx = state.idx
         if pause is not None and title_raw_idx >= next_pause:
             pause()
@@ -1593,7 +1624,7 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
         chapter_raw_map=ctx.chapter_raw_map,
         chapter_index_map=ctx.chapter_index_map,
         chapter_records=ctx.chapter_records,
-        processed_render_lines=state.processed_render_lines,
+        processed_render_lines=[] if next_row is not None else state.processed_render_lines,
         last_found_vol=state.last_found_vol,
         last_found_ch=state.last_found_ch,
         virtual_volumes=virtual_volumes,

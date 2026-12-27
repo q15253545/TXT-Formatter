@@ -58,10 +58,10 @@ from .toc_tree import TocTree
 from .widgets import AppWidgetPolisher, refresh_theme
 from .window_common import (
     AUTO_TOC_REFRESH_SECONDS, DEFAULT_STRUCTURE_MODE, EDITOR_BASE_FONT_PX, EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN,
-    MARKER_GUIDE, MAX_HIGHLIGHT_SPANS, MAX_HISTORY_CHARS, MAX_HISTORY_STEPS, MIN_HISTORY_STEPS, PENDING_LINE_MAP_LIMIT,
+    MARKER_GUIDE, MAX_HIGHLIGHT_SPANS, MAX_HISTORY_CHARS, MAX_HISTORY_STEPS, MIN_HISTORY_STEPS, PATCH_LIMIT, PENDING_LINE_MAP_LIMIT,
     TYPING_CHECKPOINT_DELAY_MS, WARM_CHUNK_LINES, WARM_NOW_LINES, WARM_START_DELAY_MS, _MARKER_REGEX,
-    _ToolDialogWatcher, _chapter_line_mapper, _diff_line_mapper, _format_line_mapper, _line_opcodes, _tree_depth,
-    encoding_label, same_row, short_toc_label,
+    _ToolDialogWatcher, _chapter_line_mapper, _diff_line_mapper, _format_line_mapper, _line_opcodes, _put_lines,
+    _select_line, _tree_depth, encoding_label, followed_rows, kept_rows, same_row, short_toc_label,
 )
 from .window_checks import CHECK_DELAY_MS, ChecksMixin
 from .window_files import QUIT, RESTORE, FilesMixin
@@ -225,7 +225,10 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         self._synced_text = ""
         self._position_map = PositionMap("")
         self._position_map_version = -1
-        self._plain_version = None          # 哪一版本文剛整份放進來、還沒套過任何標題格式
+        # 本文上的標題格式：（哪一版本文, 什麼配色與字級, 行號 → 那一行畫成什麼）；對不上就整份洗掉重畫
+        self._title_looks = (None, None, {})
+        # 剛就地改好、逐字核對過的那一份：（哪一版, 文字, 每一行, 改之前的每一行, 新舊比對）
+        self._placed = None
         self._done_step = None              # 本文上方「復原」對應的那一步
         self._undo_reset = None             # 剛還原排版設定：怎麼換回來
         # 這份本文在磁碟上有哪幾份：沒有跟現在一樣的完整一份，換檔案、關視窗前要先問（window_files）
@@ -409,7 +412,24 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         if map_row is not None and self.editor.document().characterCount() > 1:
             view = self._capture_view()
             if map_row == "diff":
-                old_lines = self.editor.toPlainText().split("\n")
+                old_lines = (self.raw_lines if self._synced_text_version == self._text_version
+                             else self.editor.toPlainText().split("\n"))
+                new_lines = text.split("\n")
+                opcodes = _line_opcodes(old_lines, new_lines)
+        if old_lines is None or not self._patch_text(text, old_lines, new_lines, opcodes):
+            self._replace_whole_text(text)
+        runs = None
+        if view is not None and map_row == "diff":
+            map_row = _diff_line_mapper(opcodes)
+            runs = [(a, c, b - a) for tag, a, b, c, _d in opcodes if tag == "equal"]
+        elif map_row is same_row:
+            runs = [(0, 0, self.editor.document().blockCount())]
+        self.checks.lines_replaced(runs)
+        if view is not None:
+            self._restore_view(view, map_row)
+
+    def _replace_whole_text(self, text: str):
+        self._placed = None
         cursor = self.editor.textCursor()
         self._replacing_text = True
         try:
@@ -419,17 +439,38 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
             cursor.endEditBlock()
         finally:
             self._replacing_text = False
-        self._plain_version = self._text_version
-        runs = None
-        if view is not None and map_row == "diff":
-            opcodes = _line_opcodes(old_lines, text.split("\n"))
-            map_row = _diff_line_mapper(opcodes)
-            runs = [(a, c, b - a) for tag, a, b, c, _d in opcodes if tag == "equal"]
-        elif map_row is same_row:
-            runs = [(0, 0, self.editor.document().blockCount())]
-        self.checks.lines_replaced(runs)
-        if view is not None:
-            self._restore_view(view, map_row)
+        self._title_looks = self._text_version, None, {}
+
+    def _patch_text(self, text: str, old_lines: list, new_lines: list, opcodes: list) -> bool:
+        """整份改本文只動到幾行：只換那幾行，其他的字、標題格式都不碰（24MB 整份換要三、四百毫秒）。
+        換完跟 text 逐字核對，不一樣就回傳 False，由呼叫的人整份換——行號、比對哪裡想錯了，也不會多字少字。"""
+        self._placed = None
+        changes = [opcode for opcode in opcodes if opcode[0] != "equal"]
+        document = self.editor.document()
+        if (len(changes) > PATCH_LIMIT or document.blockCount() != len(old_lines)
+                or self.editor.has_title_preview()):         # 預覽記在段落上（藏起來的行、接上去的章名）
+            return False
+        version, look, rows = self._title_looks
+        looks = (look, {there: rows[row] for row, there in kept_rows(opcodes, rows).items()}) \
+            if version == self._text_version else None
+        if changes:
+            plain = QTextCharFormat()
+            cursor = QTextCursor(document)
+            self._replacing_text = True
+            cursor.beginEditBlock()
+            try:
+                for _tag, first, last, start, stop in reversed(changes):      # 從後面改起，前面的行號不會動
+                    _put_lines(cursor, first, last, new_lines[start:stop], plain)
+            finally:
+                cursor.endEditBlock()
+                self._replacing_text = False
+        else:
+            self._on_editor_text_changed()          # 只有章節層級不同的一步：照樣當成換過一次
+        if self.editor.toPlainText() != text:
+            return False
+        self._title_looks = (self._text_version, *looks) if looks is not None else (None, None, {})
+        self._placed = self._text_version, text, new_lines, old_lines, opcodes
+        return True
 
     def _capture_view(self) -> tuple:
         cursor = self.editor.textCursor()
@@ -534,7 +575,8 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         try:
             self._set_editor_text(state[0], "diff")
             # 先記下行號位移（目錄選取要用），再用快照整組覆蓋章節狀態。
-            self._adopt_lines(state[0].split("\n"), remap_state=False)
+            if not self._adopt_placed(remap_state=False):
+                self._adopt_lines(state[0].split("\n"), remap_state=False)
             self.force_lv1_chapters = set(state[1])
             self.force_lv2_chapters = set(state[2])
             self.auto_titles = dict(state[3])
@@ -737,7 +779,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
     def _rebuild_toc(self):
         started = time.perf_counter()
         ctx = self._build_context()
-        result = build_document_structure(ctx, apply_format=False, write_text=False)
+        result = build_document_structure(ctx, write_text=False, toc_only=True)
         self._populate_tree(result)
         self._toc_rebuild_seconds = time.perf_counter() - started
         self._warn_timed_out_rules()
@@ -1266,14 +1308,14 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         """把章節標題那幾行加粗放大，本文區塊才看得出層次。
 
         純粹是顯示用的字元格式，不動到任何一個字：復原快照比對的是文字與
-        章節狀態，格式改變不會多存一步歷史。先把整份格式清乾淨再重畫，
-        否則使用者把標題改成內文後，那行還會繼續粗體。
-        （150,000 行、1,000 章的檔案實測：清除 0.03 秒、重畫 0.01 秒。）
+        章節狀態，格式改變不會多存一步歷史。知道哪幾行畫成什麼時（_title_looks）只改不一樣的；
+        打過字、換過配色或字級就先把整份格式清乾淨再重畫，否則使用者把標題改成內文後，那行還會繼續粗體。
         """
         document = self.editor.document()
+        tokens = self.tokens
         title_format = QTextCharFormat()
         title_format.setFontWeight(QFont.Weight.DemiBold)
-        title_format.setForeground(QColor(self.tokens.ink))
+        title_format.setForeground(QColor(tokens.ink))
         # 樣式表用 px 指定字級，這時 pointSizeF() 是 -1；要照字型實際用的單位放大。
         base_font = self.editor.font()
         if base_font.pixelSize() > 0:
@@ -1289,18 +1331,29 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         self._applying_formats = True
         volumes = self._volume_title_rows()
         volume_format = self._volume_title_format(title_format, base_font)
+        titles = set(self.chapter_raw_map.values())
+        marked = {row for row, line in enumerate(self.raw_lines) if "[::" in line}      # 通常只有幾十行
+        wanted = {row: (row in titles, row in volumes, row in self.absorbed_titles, row in marked)
+                  for row in titles | marked | set(self.absorbed_titles)}
+        look = (tokens.name, base_font.pixelSize(), base_font.pointSizeF(), self._show_title_markers)
+        version, drawn_look, drawn = self._title_looks
+        self._title_looks = (None, None, {})        # 中途出錯的話，下次整份重畫
+        if version != self._text_version or (drawn and drawn_look != look):
+            drawn = None
+        stale = [] if drawn is None else [row for row, kind in drawn.items() if wanted.get(row) != kind]
+        fresh = wanted if drawn is None else {row for row, kind in wanted.items() if drawn.get(row) != kind}
         cursor.beginEditBlock()
         try:
-            if self._plain_version != self._text_version:       # 整份剛放進來的還沒有任何格式，不用清
+            if drawn is None:
                 cursor.select(QTextCursor.SelectionType.Document)
                 cursor.setCharFormat(plain_format)
-            self._plain_version = None
-            for raw_index in sorted(set(self.chapter_raw_map.values())):
+            for row in stale:
+                if _select_line(cursor, row):
+                    cursor.setCharFormat(plain_format)
+            for raw_index in sorted(titles & fresh if drawn is not None else titles):
                 block = document.findBlockByNumber(raw_index)
-                if not block.isValid():
+                if not _select_line(cursor, raw_index):
                     continue
-                cursor.setPosition(block.position())
-                cursor.setPosition(block.position() + block.length() - 1, QTextCursor.MoveMode.KeepAnchor)
                 cursor.setCharFormat(volume_format if raw_index in volumes else title_format)
                 # 標題的下一行通常是空行，空行沒有文字、格式是跟著前一行繼承的：
                 # 不把它壓回一般字重，使用者在標題底下打字會打出一整行粗體。
@@ -1308,11 +1361,12 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
                 if following.isValid():
                     cursor.setPosition(following.position())
                     cursor.setBlockCharFormat(plain_format)
-            self._strike_absorbed_titles(cursor)
-            self._hide_title_markers(cursor)
+            self._strike_absorbed_titles(cursor, [row for row in self.absorbed_titles if row in fresh])
+            self._hide_title_markers(cursor, [row for row in sorted(marked) if row in fresh])
         finally:
             cursor.endEditBlock()
             self._applying_formats = previous_flag
+        self._title_looks = self._text_version, look, wanted
 
     def _volume_title_rows(self) -> set:
         """只有卷、部標題的行；卷和章寫在同一行的算章。"""
@@ -1331,19 +1385,15 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
             volume_format.setFontPointSize(base_font.pointSizeF() * VOLUME_SCALE)
         return volume_format
 
-    def _strike_absorbed_titles(self, cursor: QTextCursor):
+    def _strike_absorbed_titles(self, cursor: QTextCursor, rows: list):
         """自動合併標題（重複標題）的預覽：會被刪掉的那一行畫刪除線、用非原文色（本文不改）。"""
-        if not self.absorbed_titles:
+        if not rows:
             return
         strike = QTextCharFormat()
         strike.setFontStrikeOut(True)
         strike.setForeground(QColor(self.tokens.pencil))
-        document = self.editor.document()
-        for row in self.absorbed_titles:
-            block = document.findBlockByNumber(row)
-            if block.isValid():
-                cursor.setPosition(block.position())
-                cursor.setPosition(block.position() + block.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+        for row in rows:
+            if _select_line(cursor, row):
                 cursor.mergeCharFormat(strike)
 
     def _on_markers_toggled(self, shown: bool):
@@ -1399,17 +1449,13 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         dialogs.run(dialog)
         dialog.deleteLater()
 
-    def _hide_title_markers(self, cursor: QTextCursor):
+    def _hide_title_markers(self, cursor: QTextCursor, rows: list):
         """行尾的 [::]／[::X]／[::W]／[::T] 標記只給程式辨識用，閱讀時是雜訊：
         預設縮成 1px 並設成透明，畫面上等於看不到，但字還在文字裡——存檔、
         復原、章節辨識都照舊。
 
         打開「章節標記」之後改成用藍筆畫出來，一眼就看得出
-        「這是工具加的，不是作者寫的」。
-
-        先用 raw_lines 找出「哪幾行有標記」（純字串比對，很快），再只在那幾
-        行上比對正則；原本是讓 QTextDocument 掃過整份文件，檔案愈大愈慢，
-        而有標記的通常只有幾十行。"""
+        「這是工具加的，不是作者寫的」。rows：有標記的是哪幾行。"""
         hidden = QTextCharFormat()
         if self._show_title_markers:
             tokens = self.tokens
@@ -1418,9 +1464,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
             hidden.setForeground(QColor(0, 0, 0, 0))
             hidden.setProperty(QTextFormat.Property.FontPixelSize, 1)
         document = self.editor.document()
-        for row, line in enumerate(self.raw_lines):
-            if "[::" not in line:
-                continue
+        for row in rows:
             block = document.findBlockByNumber(row)
             if not block.isValid():
                 continue
@@ -1884,6 +1928,8 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
             # _checkpoint_document 會停掉計時器並同步，不會再回到這裡。
             self._checkpoint_document()
             return
+        if self._adopt_placed():
+            return
         # 留著這份字串：快照要用同一份，不必再把整份文字複製一次。
         text = self.editor.toPlainText()
         self._adopt_lines(text.split("\n"))
@@ -1896,9 +1942,21 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         再跟編輯器要一次——不能把舊的字串留著，快照會存到錯的內容。"""
         self._synced_text = text
         self._synced_text_version = self._text_version
+        self._placed = None
+
+    def _adopt_placed(self, *, remap_state: bool = True) -> bool:
+        """本文剛就地改好（_patch_text）：文字、每一行、新舊比對都是現成的，不用再拿一次整份本文。
+        那之後又變過、或改之前的不是現在的 raw_lines 就回傳 False。"""
+        placed, self._placed = self._placed, None
+        if placed is None or placed[0] != self._text_version or placed[3] is not self.raw_lines:
+            return False
+        _version, text, lines, _old, opcodes = placed
+        self._adopt_lines(lines, remap_state=remap_state, opcodes=opcodes)
+        self._mark_synced(text)
+        return True
 
     @timed
-    def _adopt_lines(self, new_lines: list, *, remap_state: bool = True):
+    def _adopt_lines(self, new_lines: list, *, remap_state: bool = True, opcodes: list | None = None):
         """換成新的 raw_lines，並把所有「以行號為 key」的章節狀態搬到新行號。
 
         忽略／強制層級集合、自動標題快取，全都是記「第幾行」。正文只要多一行
@@ -1908,7 +1966,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         比對新舊兩版，把行號搬過去。
 
         remap_state=False 只記錄行號位移（重畫目錄時對回原本的選取用），不動
-        任何章節狀態：復原／重做時這些狀態會直接用快照整組覆蓋。
+        任何章節狀態：復原／重做時這些狀態會直接用快照整組覆蓋。opcodes：已經比對好的話就給。
         """
         old_lines = self.raw_lines
         self.raw_lines = new_lines
@@ -1916,23 +1974,10 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         self._synced_text_version = self._text_version
         if new_lines == old_lines:
             return
-        opcodes = _line_opcodes(old_lines, new_lines)
-        mapping = {}
-        for tag, a, b, c, d in opcodes:
-            # 整段改寫即使行數相同，也不能假定標題還在同一行；只有單行改寫才對應。
-            if tag == "equal":
-                mapping.update((a + k, c + k) for k in range(b - a))
-            elif tag == "replace" and b - a == d - c == 1:
-                # 只改了一行（例如章名改一個字）：位置明確，強制層級、移出目錄
-                # 這些人工設定跟著這一行走。改成空行就不算了。
-                if new_lines[c].strip():
-                    mapping[a] = c
-            elif tag == "replace" and b - a == d - c:
-                # 等長改寫：只有「內容完全一樣」的行才對應得起來。重複行多的
-                # 文件（大量空行、重複台詞）只改一行也會被整段判成 replace，
-                # 中間沒動過的章節標記就這樣被丟掉。
-                mapping.update((a + k, c + k) for k in range(b - a)
-                               if old_lines[a + k] == new_lines[c + k])
+        if opcodes is None:
+            opcodes = _line_opcodes(old_lines, new_lines)
+        mapping = followed_rows(opcodes, old_lines, new_lines, set().union(
+            self.auto_titles, self.force_lv1_chapters, self.force_lv2_chapters, *self._scoped.values()))
         self._push_line_map(_diff_line_mapper(opcodes))
         self._remap_scopes(mapping)
         if not remap_state:

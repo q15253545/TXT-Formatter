@@ -1101,6 +1101,7 @@ class Editor(QPlainTextEdit):
         self._forwarding = False         # 正在把留白上的事件轉給文字區
         self._margin_drag = False        # 從留白按下去、還沒放開：拖進文字區也繼續轉
         self._reading = False            # 閱讀版面（set_reading）
+        self.fitting = False             # 正在換寬度、高度：這時的捲動不是使用者捲的
         document = QTextDocument(self)
         self._layout = _BodyLayout(document)
         document.setDocumentLayout(self._layout)
@@ -1189,8 +1190,34 @@ class Editor(QPlainTextEdit):
             self.port_changed.emit()
 
     def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.port_changed.emit()
+        # 寬度變了，Qt 先把每一段都當成一行再慢慢排：捲軸的範圍一時變小，靠近最後面時會被夾到別的地方
+        top = self.top_place() if event.size().width() != event.oldSize().width() else None
+        outer, self.fitting = self.fitting, True
+        try:
+            super().resizeEvent(event)
+            self.port_changed.emit()
+            if top is not None and self.top_place() != top:
+                self.show_place_top(top)
+        finally:
+            self.fitting = outer
+
+    def top_place(self) -> tuple:
+        """（哪一段, 那一段的第幾個字）：畫面最上面那一行從哪裡開始。"""
+        block = self.firstVisibleBlock()
+        line = self.verticalScrollBar().value() - block.firstLineNumber()
+        layout = block.layout()
+        return block.blockNumber(), layout.lineAt(line).textStart() if 0 < line < layout.lineCount() else 0
+
+    def show_place_top(self, place: tuple):
+        """捲到那一行在最上面；換了欄寬、行距之後，同一個字可能在別的行。"""
+        block = self.document().findBlockByNumber(place[0])
+        if not block.isValid():
+            return
+        line = 0
+        if place[1]:
+            self.lay_out(block)
+            line = max(0, block.layout().lineForTextPosition(place[1]).lineNumber())
+        self.verticalScrollBar().setValue(block.firstLineNumber() + line)
 
     # --- 疊在文字上的標記 -----------------------------------------------
 
@@ -1342,6 +1369,9 @@ class Editor(QPlainTextEdit):
                 document.markContentsDirty(block.position(), block.length())
                 self._hidden_blocks.append(block)
         self.viewport().update()
+
+    def has_title_preview(self) -> bool:
+        return bool(self._preview_blocks or self._hidden_blocks)
 
     def preview_texts(self) -> list:
         """目前接在標題後面的章名（依行序）。"""

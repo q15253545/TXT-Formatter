@@ -27,7 +27,7 @@ class PlaceMixin:
         return first
 
     def _on_body_scrolled(self):
-        if not self._place_rows:
+        if not self._place_rows or self.editor.fitting:
             return
         self._update_place(self._reading_row())
 
@@ -140,7 +140,7 @@ class PlaceMixin:
             self.editor.setTextCursor(cursor)
             self.editor.centerCursor()
             if self._reading:                      # 標題放在最上面，不會先看到半頁前一章
-                self._show_place_top((block.blockNumber(), 0))
+                self.editor.show_place_top((block.blockNumber(), 0))
         finally:
             self._jumping_from_toc = False
 

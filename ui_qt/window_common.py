@@ -7,6 +7,7 @@ import os
 import re
 
 from PySide6.QtCore import QEvent, QObject, QRegularExpression
+from PySide6.QtGui import QTextCursor
 
 from core.chapter_parse import CN_NUM_FLOAT_PATTERN, compact_toc_label
 
@@ -78,6 +79,7 @@ WARM_START_DELAY_MS = 500
 WARM_CHUNK_LINES = 600
 # Lines still to warm that are simply warmed on the spot when a scan window opens (about 0.3 s)
 WARM_NOW_LINES = 20000
+PATCH_LIMIT = 20000             # 整份改本文只動到這麼多處以內：只換那幾行（main_window._patch_text），更多就整份換
 PENDING_LINE_MAP_LIMIT = 32     # 行號位移累積幾次就折成一張表（見 _push_line_map）
 MERGE_WARN_BYTES = 30_000_000   # 合併的檔合計超過這麼大先問（合成一份後排版、檢查都很慢）
 
@@ -129,6 +131,11 @@ def _line_opcodes(old: list, new: list) -> list:
     return opcodes
 
 
+def in_order(rows: list) -> bool:
+    """rows（新的每一行原本是第幾行）由小到大：沒有整段搬過位置。"""
+    return rows == sorted(rows)
+
+
 _BACKWARDS = {"equal": "equal", "replace": "replace", "delete": "insert", "insert": "delete"}
 
 
@@ -136,7 +143,7 @@ def remember_line_rows(old: list, new: list, rows: list):
     """改本文的函式知道新的每一行原本是第幾行（rows，由小到大；一行拆成好幾行時重複）：先記下來，接著的
     _line_opcodes(old, new) 就不用比對。刪了上萬處的大檔，difflib 要七、八秒，而且相鄰兩行一樣時分不出刪的是哪一行。
     反過來的（復原）一起記。整段搬過位置的（rows 不是由小到大）當成一處刪掉、一處新增。"""
-    if any(after < before for before, after in zip(rows, rows[1:])):
+    if not in_order(rows):
         rows = _staying_rows(rows)
     opcodes, row, position = [], 0, 0
     while position < len(new):
@@ -216,9 +223,86 @@ def _diff_line_mapper(opcodes):
     return map_line
 
 
+def kept_rows(opcodes, rows) -> dict:
+    """rows（舊行號）裡一字不變留下來的：舊行號 → 新行號。"""
+    starts = [opcode[1] for opcode in opcodes]
+    kept = {}
+    for row in rows:
+        position = bisect.bisect_right(starts, row) - 1
+        if position >= 0:
+            tag, a, b, c, _d = opcodes[position]
+            if tag == "equal" and row < b:
+                kept[row] = c + row - a
+    return kept
+
+
+def followed_rows(opcodes, old: list, new: list, rows) -> dict:
+    """rows（舊行號）裡看得出現在在哪一行的：舊行號 → 新行號；人工設定的層級、移出目錄照這個搬。"""
+    starts = [opcode[1] for opcode in opcodes]
+    found = {}
+    for row in rows:
+        position = bisect.bisect_right(starts, row) - 1
+        if position < 0 or row >= opcodes[position][2]:
+            continue
+        tag, a, b, c, d = opcodes[position]
+        there = c + row - a
+        if tag == "equal":
+            found[row] = there
+        elif tag == "replace" and b - a == d - c == 1:
+            # 只改了一行（例如章名改一個字）：位置明確，強制層級、移出目錄
+            # 這些人工設定跟著這一行走。改成空行就不算了。
+            if new[c].strip():
+                found[row] = c
+        elif tag == "replace" and b - a == d - c and old[row] == new[there]:
+            # 等長改寫：只有「內容完全一樣」的行才對應得起來。重複行多的
+            # 文件（大量空行、重複台詞）只改一行也會被整段判成 replace，
+            # 中間沒動過的章節標記就這樣被丟掉。
+            found[row] = there
+    return found
+
+
 def same_row(row: int) -> int:
     """整份替換、但行數和順序都沒變（繁簡轉換）：第幾行還是第幾行。"""
     return row
+
+
+def _select_line(cursor: QTextCursor, row: int, last: int | None = None) -> bool:
+    """選取第 row 行（到第 last 行）的字，不含行尾的換行；沒有這一行回傳 False。"""
+    document = cursor.document()
+    block, end = document.findBlockByNumber(row), document.findBlockByNumber(row if last is None else last)
+    if not block.isValid() or not end.isValid():
+        return False
+    # 用 block.length()-1 而不是 len(block.text())：長度是 Qt 的單位，
+    # 行裡有 emoji 或擴充漢字時兩者不一樣，行尾會切在字的中間。
+    cursor.setPosition(block.position())
+    cursor.setPosition(end.position() + end.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+    return True
+
+
+def _put_lines(cursor: QTextCursor, first: int, last: int, lines: list, char_format):
+    """第 first 行到第 last 行（不含）換成 lines；lines 空的就是刪掉，first＝last 是插入。"""
+    document, text = cursor.document(), "\n".join(lines)
+    if first == last:
+        if first:                              # 接在前一行後面：原本那一行還是同一個段落
+            _select_line(cursor, first - 1)
+            cursor.setPosition(cursor.selectionEnd())
+            cursor.insertText("\n" + text, char_format)
+        else:
+            cursor.setPosition(0)
+            cursor.insertText(text + "\n", char_format)
+    elif lines:
+        _select_line(cursor, first, last - 1)
+        cursor.insertText(text, char_format)
+    else:
+        following = document.findBlockByNumber(last)
+        if following.isValid():
+            cursor.setPosition(document.findBlockByNumber(first).position())
+            cursor.setPosition(following.position(), QTextCursor.MoveMode.KeepAnchor)
+        else:                                  # 刪到最後一行：連前一行行尾的換行一起
+            before = document.findBlockByNumber(max(0, first - 1))
+            cursor.setPosition(before.position() + (before.length() - 1 if first else 0))
+            cursor.setPosition(document.characterCount() - 1, QTextCursor.MoveMode.KeepAnchor)
+        cursor.removeSelectedText()
 
 
 def _chapter_line_mapper(old_to_new: dict):

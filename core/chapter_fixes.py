@@ -95,6 +95,8 @@ def fix_chapters(lines, title_rows, adds=(), keeps=(), moves=()) -> ChapterFixes
 
 def _origins(rows: list) -> list:
     """補上去的空行（-1）算是前一行來的。"""
+    if -1 not in rows:
+        return rows
     origins, previous = [], 0
     for row in rows:
         previous = row if row >= 0 else previous

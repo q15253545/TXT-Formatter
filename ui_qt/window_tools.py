@@ -34,7 +34,7 @@ from .recognition_dialog import RecognitionDialog
 from .theme import active_tokens, rgba
 from .widgets import qcolor
 from .window_common import (
-    AUTO_TOC_REFRESH_SECONDS, _chapter_line_mapper, remember_line_rows, same_row,
+    AUTO_TOC_REFRESH_SECONDS, _chapter_line_mapper, in_order, remember_line_rows, same_row,
 )
 from .window_files import UPDATE
 
@@ -252,18 +252,18 @@ class ToolWindowsMixin:
         """清單、工具視窗改完的整份本文：拆行、接行、刪行會改變行數，交給
         _sync_raw_lines 比對新舊兩版搬章節狀態。rows：新的每一行原本是第幾行，知道就給，不用比對；
         整段搬過位置的（不是由小到大）也可以。volumes：目錄上要當成卷的是哪幾行（原本的行號）。"""
-        places = None                      # 原本的第幾行 → 現在的第幾行
+        places, moved = None, False        # 原本的第幾行 → 現在的第幾行
         if rows is not None:
             lines, rows = (lines, rows) if lines else ([""], [0])
             remember_line_rows(self.raw_lines, lines, rows)
-            places = {}
-            for position, row in enumerate(rows):
-                places.setdefault(row, position)
+            moved = not in_order(rows)
+            if moved or volumes:           # 一行拆成好幾行時算第一段：倒著放，前面的蓋掉後面的
+                places = dict(zip(reversed(rows), range(len(rows) - 1, -1, -1)))
         text = "\n".join(lines)
         self._set_editor_text(text, "diff")
         # 換完就存成一步（在最後）：計時器還在跑的話，下面同步時會先把「文字換了、層級還沒設」存成多出來的一步
         self._typing_checkpoint_timer.stop()
-        if places is not None and any(after < before for before, after in zip(rows, rows[1:])):
+        if moved:
             self._adopt_moved_lines(lines, text, places)
         else:
             self._sync_raw_lines()
@@ -323,7 +323,7 @@ class ToolWindowsMixin:
         self._toc_build_running = True
 
         self._background.start(
-            "toc-build", lambda: build_document_structure(ctx, apply_format=False, write_text=False),
+            "toc-build", lambda: build_document_structure(ctx, write_text=False, toc_only=True),
             lambda structure: self._on_toc_build_finished(version, structure))
 
     def _on_toc_build_finished(self, version: int, structure):
@@ -537,7 +537,7 @@ class ToolWindowsMixin:
                                       force_lv1_chapters=set(), force_lv2_chapters=set())
             if not step(0.1):
                 return None
-            result = build_document_structure(ctx, apply_format=False, write_text=False)
+            result = build_document_structure(ctx, write_text=False, toc_only=True)
             if not step(0.4):
                 return None
             new_entries = toc_entries(new_lines, result.chapter_raw_map, result.chapter_records)

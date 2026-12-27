@@ -46,10 +46,9 @@ def analyze_collection_structure(lines, mode="自動判斷"):
 
     combined = {}
     work_counts = Counter()
-    for index, raw_line in enumerate(lines):
-        if "第" not in raw_line:          # 合集表頭一定有「第N卷」：整本每一行都會問，沒有「第」的不用再看
-            continue
-        text, marker = strip_persistent_title_marker(raw_line.strip())
+    numbered = [index for index, line in enumerate(lines) if "第" in line]      # 合集表頭一定有「第N卷」
+    for index in numbered:
+        text, marker = strip_persistent_title_marker(lines[index].strip())
         if marker == "exclude" or not text:
             continue
         combined_match = COLLECTION_COMBINED_REGEX.match(text)
@@ -82,14 +81,13 @@ def analyze_collection_structure(lines, mode="自動判斷"):
     # 或位於第一卷／集前。不再把第二卷前的任意正文當作書名。
     work_lines = {}
     # 作品名稱的下一行（中間可以隔空行）一定是「第N卷」：只看有「第」的行的上一行，不必每一行都當成作品名稱試一次
-    previous = None
-    for peek, next_line in enumerate(lines):
-        if not next_line or next_line.isspace():
+    for peek in numbered:
+        index = peek - 1
+        while index >= 0 and (not lines[index] or lines[index].isspace()):
+            index -= 1
+        if index < 0:
             continue
-        index, previous = previous, peek
-        if index is None or "第" not in next_line:
-            continue
-        next_text, next_marker = strip_persistent_title_marker(next_line.strip())
+        next_text, next_marker = strip_persistent_title_marker(lines[peek].strip())
         volume_data = parse_lv1(next_text)
         if next_marker == "exclude" or not volume_data or volume_data[2] <= 0:
             continue
@@ -687,19 +685,14 @@ def moved_rows(lines, rows, moves) -> list:
         if destination <= last and block and lines[block[-1]].strip():
             block = [*block, -1]
         waiting.setdefault(destination, []).append(block)
-    places = sorted(waiting)
     result, position = [], 0
-    for row in kept:
-        while position < len(places) and places[position] <= row:
-            for block in waiting[places[position]]:
-                result.extend(block)
-            position += 1
-        if row not in taken:
-            result.append(row)
-    for place in places[position:]:
+    for place in sorted(waiting):
+        stop = bisect.bisect_left(kept, place)
+        result += [row for row in kept[position:stop] if row not in taken]
+        position = stop
         for block in waiting[place]:
             result.extend(block)
-    return result
+    return result + [row for row in kept[position:] if row not in taken]
 
 
 # 前後兩個號碼都可以是全形（辨識章號時全形、半形一樣看待）

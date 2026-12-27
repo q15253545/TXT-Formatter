@@ -35,7 +35,7 @@ class ReadingMixin:
         on = self.reading_action.isChecked() and self._document_open
         if on == self._reading:
             return
-        top = self._top_place()
+        top = self.editor.top_place()
         if on:
             if self._panel_key == "find":
                 self.close_find_bar()
@@ -60,32 +60,12 @@ class ReadingMixin:
         QTimer.singleShot(0, self, lambda: self._settle_top(top))       # 清單收起來，欄寬下一輪才定下來
 
     def _settle_top(self, top: tuple):
-        self._show_place_top(top)
+        self.editor.show_place_top(top)
         if self._reading:
-            self._came_from = top, self._top_place()
+            self._came_from = top, self.editor.top_place()
 
     def leave_reading(self):
         self.reading_action.setChecked(False)
-
-    # ------------------------------------------------------------------ 畫面最上面是哪裡
-
-    def _top_place(self) -> tuple:
-        """（哪一段, 那一段的第幾個字）：畫面最上面那一行從哪裡開始。"""
-        block = self.editor.firstVisibleBlock()
-        line = self.editor.verticalScrollBar().value() - block.firstLineNumber()
-        layout = block.layout()
-        return block.blockNumber(), layout.lineAt(line).textStart() if 0 < line < layout.lineCount() else 0
-
-    def _show_place_top(self, place: tuple):
-        """捲到那一行在最上面；換了欄寬、行距之後，同一個字可能在別的行。"""
-        block = self.editor.document().findBlockByNumber(place[0])
-        if not block.isValid():
-            return
-        line = 0
-        if place[1]:
-            self.editor.lay_out(block)
-            line = max(0, block.layout().lineForTextPosition(place[1]).lineNumber())
-        self.editor.verticalScrollBar().setValue(block.firstLineNumber() + line)
 
     # ------------------------------------------------------------------ 換章
 
