@@ -17,6 +17,7 @@ from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
 
 from core import safe_regex
+from core.line_diff import replaced_rows
 from core.user_rules import RISKY_REGEX as _RISKY_REGEX
 from . import i18n, icons
 from .hit_list import HitList
@@ -78,6 +79,10 @@ REPLACE_SNIPPETS = (
 
 # Many editors write group references as $1 / ${name}; accept those too (not when escaped as \$).
 _DOLLAR_GROUP = re.compile(r"(?<!\\)\$(?:(\d+)|\{(\w+)\})")
+
+# 全部取代之後行數會不會變：可能對到換行的搜尋寫法（不認得的反斜線、「除了…以外」、括號問號開頭的都算）、可能多出換行的取代寫法
+_MAY_CROSS_LINES = re.compile(r"\\[^dwSbB.()\[\]{}*+?^$|/\\-]|\[\^|\(\?|\n")
+_MAY_BREAK_LINE = re.compile(r"\\[^g\d]")
 
 
 def _dollar_groups(replacement: str) -> str:
@@ -758,8 +763,10 @@ class FindBar(QWidget):
             # 否則「全部取代」會變成「取代前面幾筆」。
             if self.regex_button.isChecked():
                 new_content, count = safe_regex.subn(pattern, _dollar_groups(replacement), content)
+                rows = self._replaced_rows(pattern, content, new_content)
             else:
                 new_content, count = pattern.subn(lambda _m: replacement, content)
+                rows = range(content.count("\n") + 1)           # 兩格都打不出換行：一行還是一行
         except safe_regex.RegexTimeout:
             self._replace_failed = "取代逾時，本文沒有變更"
             self._show_state()
@@ -769,5 +776,21 @@ class FindBar(QWidget):
             return
         if not count:
             return
-        self._on_replace_all_text(new_content, count)
+        self._on_replace_all_text(new_content, count, rows)
         self._run_search()
+
+    def _replaced_rows(self, pattern, content: str, new_content: str):
+        """正則的全部取代：新的每一行原本是第幾行（可能接行、拆行）；找太久是 None，由本文自己比對。"""
+        if new_content.count("\n") == content.count("\n") and not _MAY_CROSS_LINES.search(pattern.pattern):
+            return range(content.count("\n") + 1)
+        breaking = _MAY_BREAK_LINE.search(_dollar_groups(self.replace_input.text()))
+        edits, deadline = [], time.monotonic() + SEARCH_DEADLINE
+        try:
+            for number, match in enumerate(safe_regex.finditer(pattern, content, timeout=SEARCH_DEADLINE + 1.0)):
+                if breaking or "\n" in match.group():
+                    edits.append((*match.span(), (self._expand(match) or "").count("\n")))
+                if not number % 512 and time.monotonic() > deadline:
+                    return None
+        except safe_regex.RegexTimeout:
+            return None
+        return replaced_rows(content, edits)

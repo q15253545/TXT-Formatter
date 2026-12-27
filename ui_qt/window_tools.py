@@ -21,6 +21,7 @@ from core.script_convert import (
     DEFAULT_VOCABULARY, convert_with_word_lists, opencc_available, parse_keep_words, parse_vocabulary,
 )
 from core.structure_builder import build_document_structure
+from core.line_diff import in_order
 from core.insert_suggestions import get_insert_suggestions, taken_numbers
 
 from . import dialogs, i18n
@@ -34,7 +35,7 @@ from .recognition_dialog import RecognitionDialog
 from .theme import active_tokens, rgba
 from .widgets import qcolor
 from .window_common import (
-    AUTO_TOC_REFRESH_SECONDS, _chapter_line_mapper, in_order, remember_line_rows, same_row,
+    AUTO_TOC_REFRESH_SECONDS, _chapter_line_mapper, remember_line_rows, same_row,
 )
 from .window_files import UPDATE
 
@@ -429,7 +430,8 @@ class ToolWindowsMixin:
 
         # 逐字轉換，行數與行的順序都沒變，所以 raw_lines 直接換掉就好，
         # 不用跑 _adopt_lines 的 difflib 比對，章節狀態的行號也原封不動。
-        self.raw_lines = generated.split("\n")
+        old_lines, self.raw_lines = self.raw_lines, generated.split("\n")
+        remember_line_rows(old_lines, self.raw_lines, range(len(old_lines)))
         self._set_editor_text(generated, same_row)
         self._mark_synced(generated)
         # 章節標題的字變了，目錄要重新辨識。

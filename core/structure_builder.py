@@ -302,6 +302,9 @@ class RenderState:
     collection_combined: dict = field(default_factory=dict)
     collection_work_lines: dict = field(default_factory=dict)
     processed_render_lines: list = field(default_factory=list)
+    # 排版時：正文寫到輸出的第幾行、原本是第幾行（標題看 chapter_index_map、chapter_raw_map）
+    body_places: list = field(default_factory=list)
+    body_rows: list = field(default_factory=list)
     opts: FormatOptions = field(default_factory=FormatOptions)
     # 卷結尾行（第一卷終、【第二卷终】…）與推定卷需要的資料
     last_chapter_number: float = None
@@ -335,6 +338,8 @@ class StructureResult:
     merged_titles: dict = field(default_factory=dict)
     # 重複標題的預覽：重複那一行的行號 → 保留的標題行號
     absorbed_titles: dict = field(default_factory=dict)
+    # 排版後的每一行原本是第幾行（core.line_diff.opcodes_from_rows 的 rows）；不排版是空的
+    render_rows: list = field(default_factory=list)
 
 
 DUPLICATE_CONTENT_LIMIT = 100
@@ -1329,6 +1334,11 @@ def _build_with_reflow(ctx: BuildContext, write_text: bool) -> StructureResult:
     for row in sorted(row_map):
         original.setdefault(row_map[row], row)
     result.chapter_raw_map = {node: original.get(row, row) for node, row in result.chapter_raw_map.items()}
+    before, last = [], -1                      # 整理之後的每一行原本是第幾行；拆出來的第二段以後跟第一段同一行
+    for row in range(len(new_lines)):
+        last = original.get(row, last)
+        before.append(last)
+    result.render_rows = [before[row] if row >= 0 else -1 for row in result.render_rows]
     ctx.tree, ctx.chapter_raw_map = target.tree, result.chapter_raw_map
     ctx.chapter_index_map, ctx.chapter_records = target.chapter_index_map, target.chapter_records
     return result
@@ -1407,9 +1417,41 @@ def _render_body(ctx: BuildContext, state: RenderState, opts, apply_format: bool
         body = ('    ' if opts.halfwidth_indent else '　　') + body.lstrip()
     elif opts.remove_indent:
         body = body.lstrip()
+    state.body_places.append(len(state.processed_render_lines))
+    state.body_rows.append(state.idx)
     state.processed_render_lines.append(body)
     if opts.add_paragraph_empty:
         state.processed_render_lines.append('')
+
+
+def _render_rows(ctx: BuildContext, state: RenderState) -> list:
+    """排版寫出去的每一行原本是第幾行。有字的行寫的時候就知道；空行依序對到前後兩行之間原本的空行，
+    比原本多的算是加在前一行後面的（跟前一行同一個號碼，最前面是 -1）。"""
+    lines, raw_lines = state.processed_render_lines, ctx.raw_lines
+    rows = [-1] * len(lines)
+    for place, row in zip(state.body_places, state.body_rows):
+        rows[place] = row
+    for node, row in ctx.chapter_raw_map.items():
+        rows[ctx.chapter_index_map[node] - 1] = row
+    last, place, total = -1, 0, len(lines)
+    while place < total:
+        if rows[place] >= 0:
+            last = rows[place]
+            place += 1
+            continue
+        stop = place
+        while stop < total and rows[stop] < 0:
+            stop += 1
+        row, following = last + 1, rows[stop] if stop < total else len(raw_lines)
+        for blank in range(place, stop):
+            while row < following and raw_lines[row].strip():
+                row += 1
+            if row < following:
+                last = row
+                row += 1
+            rows[blank] = last
+        place = stop
+    return rows
 
 
 def build_document_structure(ctx: BuildContext, apply_format: bool = False,
@@ -1617,6 +1659,7 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
         state.last_found_ch = ctx.format_punctuation_and_dialogue(state.last_found_ch)
     build_chapter_records(ctx, state.collection_info)
     virtual_volumes = infer_virtual_volumes(ctx, state)
+    render_rows = _render_rows(ctx, state) if write_text and apply_format else []
     if not (write_text and apply_format):
         for item_id, raw_index in ctx.chapter_raw_map.items():
             ctx.chapter_index_map[item_id] = raw_index + 1
@@ -1632,4 +1675,5 @@ def build_document_structure(ctx: BuildContext, apply_format: bool = False,
         split_volumes=set(state.split_volumes),
         merged_titles=dict(state.merged_titles),
         absorbed_titles=dict(state.absorbed_titles),
+        render_rows=render_rows,
     )

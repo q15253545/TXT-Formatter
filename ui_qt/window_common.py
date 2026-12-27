@@ -2,14 +2,15 @@
 版面監看。"""
 
 import bisect
-import difflib
 import os
 import re
+from array import array
 
 from PySide6.QtCore import QEvent, QObject, QRegularExpression
 from PySide6.QtGui import QTextCursor
 
 from core.chapter_parse import CN_NUM_FLOAT_PATTERN, compact_toc_label
+from core.line_diff import backwards, line_opcodes, opcodes_from_rows
 
 from .theme import BODY_PX
 
@@ -91,124 +92,59 @@ _MARKER_REGEX = QRegularExpression(r"\s*\[::[XxWwTt]?\]\s*$")
 _HEADING_NUMBER_REGEX = re.compile(r"^第\s*" + CN_NUM_FLOAT_PATTERN + r"\s*[章回節节折幕卷集篇部]")
 
 
-_KEEP_OPCODES = 6
-_known_opcodes: dict = {}          # 最近幾次的比對：復原、重做會再比一次同樣的兩份（方向相反）
+KNOWN_ROWS = 40                    # 記得最近幾次「每一行從哪裡來」：比復原的步數多一些，退到最舊的一步也不用比對
+_KEEP_COMPARISONS, _KEEP_OPCODES = 8, 400_000      # 算好的比對留幾份、合計幾段（整份排版過的一份就有二十幾萬段）；最近的一定留著
+_known_rows: dict = {}             # （改之前, 改之後）→ 改之後的每一行原本是第幾行
+_known_opcodes: dict = {}          # 最近幾次的比對：換完本文，同一次操作還會再問一次
 
 
 def _opcodes_key(old: list, new: list) -> tuple:
     return len(old), len(new), hash(tuple(old)), hash(tuple(new))
 
 
-def _keep_opcodes(key: tuple, opcodes: list):
-    _known_opcodes.pop(key, None)
-    _known_opcodes[key] = opcodes
-    while len(_known_opcodes) > _KEEP_OPCODES:
-        del _known_opcodes[next(iter(_known_opcodes))]
-
-
 def _line_opcodes(old: list, new: list) -> list:
-    """difflib 的 opcodes，但先跳過頭尾相同的行：打字、刪幾行廣告通常只動到中間一小段，
-    整份十幾萬行交給 SequenceMatcher 要 0.15 秒，停下來存一步復原時會頓一下。
-    autojunk 要開著（預設）：小說大量空行會讓比對退化成平方時間。"""
+    """新舊兩份逐行的差別（difflib 的 opcodes 格式）。改本文的函式說過每一行從哪裡來的（remember_line_rows）照那份算，
+    復原是反過來；沒說過的才比對。"""
     key = _opcodes_key(old, new)
     known = _known_opcodes.get(key)
     if known is not None:
         return known
-    limit = min(len(old), len(new))
-    start = 0
-    while start < limit and old[start] == new[start]:
-        start += 1
-    end_old, end_new = len(old), len(new)
-    while end_old > start and end_new > start and old[end_old - 1] == new[end_new - 1]:
-        end_old -= 1
-        end_new -= 1
-    opcodes = [("equal", 0, start, 0, start)] if start else []
-    middle = difflib.SequenceMatcher(None, old[start:end_old], new[start:end_new]).get_opcodes()
-    opcodes += [(tag, a + start, b + start, c + start, d + start) for tag, a, b, c, d in middle]
-    if end_old < len(old):
-        opcodes.append(("equal", end_old, len(old), end_new, len(new)))
-    _keep_opcodes(key, opcodes)
+    back = key[1], key[0], key[3], key[2]
+    if key in _known_rows:
+        opcodes = opcodes_from_rows(old, new, _known_rows[key])
+    elif back in _known_rows:
+        opcodes = backwards(opcodes_from_rows(new, old, _known_rows[back]))
+    else:
+        opcodes = line_opcodes(old, new)
+    _known_opcodes[key] = opcodes
+    while len(_known_opcodes) > 1 and (len(_known_opcodes) > _KEEP_COMPARISONS
+                                       or sum(map(len, _known_opcodes.values())) > _KEEP_OPCODES):
+        del _known_opcodes[next(iter(_known_opcodes))]
     return opcodes
 
 
-def in_order(rows: list) -> bool:
-    """rows（新的每一行原本是第幾行）由小到大：沒有整段搬過位置。"""
-    return rows == sorted(rows)
+def remember_line_rows(old: list, new: list, rows):
+    """改本文的函式知道新的每一行原本是第幾行（rows，見 opcodes_from_rows）：先記下來，_line_opcodes(old, new) 和反過來的（復原）
+    就不用比對。比對分不出相鄰兩行一樣時刪的是哪一行，整份排版過的也比不出誰對誰；自己知道的一定對。"""
+    if len(rows) != len(new):
+        return
+    key = _opcodes_key(old, new)
+    for known in (_known_rows, _known_opcodes):              # 同樣兩份的舊看法不算了
+        known.pop(key, None)
+        known.pop((key[1], key[0], key[3], key[2]), None)
+    _known_rows[key] = rows if isinstance(rows, range) else array("i", rows)
+    while len(_known_rows) > KNOWN_ROWS:
+        del _known_rows[next(iter(_known_rows))]
 
 
-_BACKWARDS = {"equal": "equal", "replace": "replace", "delete": "insert", "insert": "delete"}
-
-
-def remember_line_rows(old: list, new: list, rows: list):
-    """改本文的函式知道新的每一行原本是第幾行（rows，由小到大；一行拆成好幾行時重複）：先記下來，接著的
-    _line_opcodes(old, new) 就不用比對。刪了上萬處的大檔，difflib 要七、八秒，而且相鄰兩行一樣時分不出刪的是哪一行。
-    反過來的（復原）一起記。整段搬過位置的（rows 不是由小到大）當成一處刪掉、一處新增。"""
-    if not in_order(rows):
-        rows = _staying_rows(rows)
-    opcodes, row, position = [], 0, 0
-    while position < len(new):
-        origin = rows[position]
-        if origin > row:
-            opcodes.append(("delete", row, origin, position, position))
-            row = origin
-        start, first = position, row
-        if origin < row:                                       # 拆出來的第二段以後
-            while position < len(new) and rows[position] < row:
-                position += 1
-            opcodes.append(("insert", row, row, start, position))
-        elif old[row] != new[position]:
-            opcodes.append(("replace", row, row + 1, position, position + 1))
-            row, position = row + 1, position + 1
-        else:
-            while position < len(new) and rows[position] == row and old[row] == new[position]:
-                row, position = row + 1, position + 1
-            opcodes.append(("equal", first, row, start, position))
-    if row < len(old):
-        opcodes.append(("delete", row, len(old), len(new), len(new)))
-    _keep_opcodes(_opcodes_key(new, old), [(_BACKWARDS[tag], c, d, a, b) for tag, a, b, c, d in opcodes])
-    _keep_opcodes(_opcodes_key(old, new), opcodes)
-
-
-def _staying_rows(rows: list) -> list:
-    """搬動之後的 rows 裡，留在原地的照舊（由小到大），搬走的改成前一行的號碼＝新加的。留在原地的取行數最多的那一種看法。"""
-    runs, start = [], 0                    # 一段一段連著的：（從第幾個, 到第幾個）
-    for position in range(1, len(rows) + 1):
-        if position == len(rows) or not 0 <= rows[position] - rows[position - 1] <= 1:
-            runs.append((start, position))
-            start = position
-    order = {row: index for index, row in enumerate(sorted({rows[first] for first, _stop in runs}), 1)}
-    best = [(0, -1)] * (len(order) + 1)    # 樹狀陣列：開頭不超過第幾名的，最多留得住幾行、最後一段是哪一段
-    before = []
-    for index, (first, stop) in enumerate(runs):
-        rank, most = order[rows[first]] - 1, (0, -1)
-        while rank:
-            most = max(most, best[rank])
-            rank &= rank - 1
-        before.append(most[1])
-        total, rank = (most[0] + stop - first, index), order[rows[first]]
-        while rank < len(best):
-            best[rank] = max(best[rank], total)
-            rank += rank & -rank
-    staying, index, rank, most = set(), -1, len(order), (0, -1)
-    while rank:
-        most = max(most, best[rank])
-        rank &= rank - 1
-    index = most[1]
-    while index >= 0:
-        staying.add(index)
-        index = before[index]
-    result, last = [], -1
-    for index, (first, stop) in enumerate(runs):
-        if index in staying:
-            result += rows[first:stop]
-            last = rows[stop - 1]
-        else:
-            result += [last] * (stop - first)
-    return result
+def forget_line_rows():
+    """換檔、關檔：上一本書的不用留著。"""
+    _known_rows.clear()
+    _known_opcodes.clear()
 
 
 def _diff_line_mapper(opcodes):
-    """由 difflib 的比對結果產生「舊行號 → 新行號」的換算函式。
+    """由比對結果（opcodes）產生「舊行號 → 新行號」的換算函式。
 
     沒變的行照位移換算；被刪掉或整段改寫的行，對應到那段改動之前的最後
     一行——目錄選取回復時就會自然落在前一個章節。"""

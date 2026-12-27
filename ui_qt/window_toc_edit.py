@@ -18,7 +18,7 @@ from core.title_markers import strip_persistent_title_marker
 from . import dialogs, i18n, toc_ops
 from .app_log import action
 from .toc_tree import TocTree
-from .window_common import _PREVIEW_NOTE, _chapter_line_mapper
+from .window_common import _PREVIEW_NOTE, _chapter_line_mapper, remember_line_rows
 
 
 class TocEditMixin:
@@ -151,12 +151,12 @@ class TocEditMixin:
         if preview is None:
             self._show_status("沒有可以套用的內容：預覽開關（自動合併標題、自動補齊卷號與卷名）沒有要改的地方")
             return
-        lines, done = preview
-        self._replace_text_from_tool(lines)
+        lines, done, rows = preview
+        self._replace_text_from_tool(lines, rows)
         self._notify_done("已套用到本文：" + "、".join(done))
 
     def _toc_preview_lines(self):
-        """章節問題「選項」的預覽開關的結果寫進本文後的整份行，與做了哪些事；沒有東西可以套用時回傳 None。
+        """章節問題「選項」的預覽開關的結果寫進本文後的整份行、做了哪些事、每一行原本是第幾行；沒有東西可以套用時回傳 None。
 
         - 自動合併標題：章名接到標題行後面，原本放章名的行（和中間的空行）拿掉；重複的標題、
           只有章號又緊接著另一章標題的那一行拿掉。
@@ -212,7 +212,7 @@ class TocEditMixin:
             done.append(f"刪掉 {len(self.absorbed_titles)} 行多餘的標題")
         if inserts:
             done.append(f"寫入 {len(inserts)} 個卷標題")
-        result = []
+        result, rows = [], []
         for row, line in enumerate(lines):
             if row in removed:
                 continue
@@ -220,8 +220,10 @@ class TocEditMixin:
                 if result and result[-1].strip():
                     result.append("")
                 result.extend([inserts[row], ""])
+                rows.extend([row - 1] * (len(result) - len(rows)))
             result.append(replaces.get(row, line))
-        return result, done
+            rows.append(row)
+        return result, done, rows
 
     def _show_toc_context_menu(self, pos):
         menu = self._build_toc_context_menu(pos)
@@ -401,6 +403,14 @@ class TocEditMixin:
         self._cut_state = None
 
         text = "\n".join(new_lines)
+        rows = [-1] * len(new_lines)
+        for row, there in mapping.items():
+            if there < len(rows):                  # 檔尾的空行重新補過，少掉的不算
+                rows[there] = row
+        for there in range(1, len(rows)):          # 接縫補的空行算在前一行後面
+            if rows[there] < 0:
+                rows[there] = rows[there - 1]
+        remember_line_rows(self.raw_lines, new_lines, rows)
         self._set_editor_text(text, lambda row: mapping.get(row, row))
         # 行號是自己算出來的，不必也不能靠 difflib 猜：搬移在比對時會變成
         # 「一處刪掉、一處新增」，被搬走章節的強制層級、自動標題記錄都會遺失。
@@ -509,30 +519,35 @@ class TocEditMixin:
         others = sections[1:]
         moved = []
         for start, end, _ in others:
-            body = lines[start + 1:end]           # 跳過標題行，只取正文
-            while body and not body[0].strip():    # 去掉正文前後的空行，稍後統一補
+            body = list(range(start + 1, end))     # 跳過標題行，只取正文；記的是第幾行
+            while body and not lines[body[0]].strip():    # 去掉正文前後的空行，稍後統一補
                 body.pop(0)
-            while body and not body[-1].strip():
+            while body and not lines[body[-1]].strip():
                 body.pop()
             if body:
                 moved.append(body)
 
-        new_lines = list(lines)
+        rows = list(range(len(lines)))             # 新的每一行原本是第幾行；補的空行是 None
         for start, end, _ in reversed(others):     # 由後往前刪除，避免行號位移
-            del new_lines[start:end]
+            del rows[start:end]
 
         block = []
         for body in moved:
             if block:
-                block.append("")
+                block.append(None)
             block.extend(body)
         if block:
-            if keep_end > 0 and new_lines[keep_end - 1].strip():
-                block.insert(0, "")
-            if keep_end < len(new_lines) and new_lines[keep_end].strip():
-                block.append("")
-            new_lines[keep_end:keep_end] = block
+            if keep_end > 0 and lines[rows[keep_end - 1]].strip():
+                block.insert(0, None)
+            if keep_end < len(rows) and lines[rows[keep_end]].strip():
+                block.append(None)
+            rows[keep_end:keep_end] = block
 
+        new_lines = ["" if row is None else lines[row] for row in rows]
+        for place, row in enumerate(rows):         # 補的空行算在前一行後面；前面一定有標題那一行
+            if row is None:
+                rows[place] = rows[place - 1]
+        remember_line_rows(lines, new_lines, rows)
         self._set_editor_text("\n".join(new_lines), "diff")
         self._sync_raw_lines()
         self._rebuild_toc()

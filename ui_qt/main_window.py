@@ -61,7 +61,8 @@ from .window_common import (
     MARKER_GUIDE, MAX_HIGHLIGHT_SPANS, MAX_HISTORY_CHARS, MAX_HISTORY_STEPS, MIN_HISTORY_STEPS, PATCH_LIMIT, PENDING_LINE_MAP_LIMIT,
     TYPING_CHECKPOINT_DELAY_MS, WARM_CHUNK_LINES, WARM_NOW_LINES, WARM_START_DELAY_MS, _MARKER_REGEX,
     _ToolDialogWatcher, _chapter_line_mapper, _diff_line_mapper, _format_line_mapper, _line_opcodes, _put_lines,
-    _select_line, _tree_depth, encoding_label, followed_rows, kept_rows, same_row, short_toc_label,
+    _select_line, _tree_depth, encoding_label, followed_rows, forget_line_rows, kept_rows, remember_line_rows, same_row,
+    short_toc_label,
 )
 from .window_checks import CHECK_DELAY_MS, ChecksMixin
 from .window_files import QUIT, RESTORE, FilesMixin
@@ -353,6 +354,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         self._warm_lines = None
         self._hint_after_warm = False
         clear_line_caches()
+        forget_line_rows()
 
     def _caches_cold(self, phase: int = 0) -> bool:
         """Are the scan windows' caches (WARM_PHASES up to `phase`: 0 for the ad / note scans, 1 for the punctuation
@@ -1640,9 +1642,11 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         self._sync_raw_lines()
         ads = self._high_confidence_ads()
         # 選項的預覽先寫進本文，跟排版算同一步
+        before = self.raw_lines
         preview = self._toc_preview_lines() if applies_preview else None
         message = "已套用一鍵排版"
         if preview is not None:
+            remember_line_rows(before, preview[0], preview[2])
             self._set_editor_text("\n".join(preview[0]), "diff")
             # the replacement restarts the typing timer: stopped here, the sync below would save the
             # preview as a step of its own (typed text was already saved by _set_editor_text)
@@ -1650,7 +1654,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
             self._sync_raw_lines()
             self._ensure_toc_current()
             message = "已套用一鍵排版（" + "、".join(preview[1]) + "）"
-        self._apply_format_options(options, message, ads=ads, previewed=preview is not None)
+        self._apply_format_options(options, message, ads=ads, preview=(before, preview[2]) if preview is not None else None)
 
     def _hint_no_options(self):
         self._hint("排版設定沒有開啟任何項目", action=("排版設定", lambda: self._open_next_panel("options")))
@@ -1700,8 +1704,8 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         return result.count if result is not None else 0
 
     @timed
-    def _apply_format_options(self, options: FormatOptions, message: str, *, ads: int = 0, previewed: bool = False):
-        """一鍵排版。previewed：預覽的內容剛寫進本文，還沒存成一步。"""
+    def _apply_format_options(self, options: FormatOptions, message: str, *, ads: int = 0, preview: tuple | None = None):
+        """一鍵排版。preview：預覽的內容剛寫進本文，還沒存成一步（寫進去之前的每一行, 現在的每一行原本是其中的第幾行）。"""
         self.format_options = options
         ctx = self._build_context()
         result = build_document_structure(ctx, apply_format=True, write_text=True)
@@ -1709,7 +1713,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         more = ("查看", lambda: self._open_next_panel(panel)) if panel else None
 
         generated = "\n".join(result.processed_render_lines)
-        if not previewed and generated == "\n".join(self.raw_lines):       # 沒有改到字：不多存一步，也不算修改
+        if preview is None and generated == "\n".join(self.raw_lines):       # 沒有改到字：不多存一步，也不算修改
             self._notify_done("本文已符合排版設定" + remarks, undo=False, action=more)
             return
         auto_titles = {
@@ -1728,6 +1732,9 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         self._remap_scopes(moved_titles)
         old_lines = self.raw_lines
         self.raw_lines = generated.split("\n")
+        # 復原、重做不用比對：整份的縮排、標點都變了，比也比不出誰是誰
+        before, rows = preview or (old_lines, range(len(old_lines)))
+        remember_line_rows(before, self.raw_lines, [rows[row] if row >= 0 else -1 for row in result.render_rows])
 
         self._set_editor_text(generated, _format_line_mapper(old_lines, self.raw_lines, moved_titles))
         self._mark_synced(generated)
@@ -1761,12 +1768,13 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
             return
         chapter_count = self._selected_chapter_count()
         self.format_options = options
-        new_lines, moved_titles = self._format_spans(spans, options)
+        new_lines, moved_titles, rows = self._format_spans(spans, options)
         generated = "\n".join(new_lines)
         self._push_line_map(_chapter_line_mapper(moved_titles))
         self._remap_chapter_state(moved_titles)
         old_lines = self.raw_lines
         self.raw_lines = list(new_lines)
+        remember_line_rows(old_lines, self.raw_lines, rows)
         self._set_editor_text(generated, _format_line_mapper(old_lines, self.raw_lines, moved_titles))
         self._mark_synced(generated)
         self._rebuild_toc()
@@ -1775,9 +1783,10 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         self._notify_done(f"已套用格式到 {chapter_count:,} 章：{what}")
 
     def _format_spans(self, spans, options):
-        """逐段排版並接回原文，回傳（新的整份行, 章節標題的新舊行號對照）。"""
+        """逐段排版並接回原文，回傳（新的整份行, 章節標題的新舊行號對照, 新的每一行原本是第幾行）。"""
         new_lines: list = []
         moved_titles: dict = {}
+        rows: list = []
         cursor_row = 0
         # 先算好一次：它是每次呼叫都重建的集合，放進迴圈裡等於每一行都掃一遍全部章節。
         title_rows = self._title_rows
@@ -1787,11 +1796,13 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
                 if old_row in title_rows:
                     moved_titles[old_row] = len(new_lines) + (old_row - cursor_row)
             new_lines.extend(self.raw_lines[cursor_row:start])
+            rows.extend(range(cursor_row, start))
 
             segment_start = len(new_lines)
             result = build_document_structure(
                 self._segment_context(start, end, options), apply_format=True, write_text=True)
             new_lines.extend(result.processed_render_lines)
+            rows.extend(start + row for row in result.render_rows)
             for node, local_old in result.chapter_raw_map.items():
                 moved_titles[start + local_old] = segment_start + result.chapter_index_map[node] - 1
             cursor_row = end
@@ -1800,7 +1811,8 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
             if old_row in title_rows:
                 moved_titles[old_row] = len(new_lines) + (old_row - cursor_row)
         new_lines.extend(self.raw_lines[cursor_row:])
-        return new_lines, moved_titles
+        rows.extend(range(cursor_row, len(self.raw_lines)))
+        return new_lines, moved_titles, rows
 
     def _segment_context(self, start: int, end: int, options) -> BuildContext:
         """把整份文件的章節狀態裁成這一段的區域座標。"""
@@ -1870,9 +1882,12 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         cursor.endEditBlock()
 
     @action
-    def _find_on_replace_all_text(self, new_content: str, count: int):
-        """全部取代直接換掉整份文字：結果清單有筆數上限，逐筆套用會變成
-        「只取代前面幾筆」，而且上萬次游標操作也慢。"""
+    def _find_on_replace_all_text(self, new_content: str, count: int, rows=None):
+        """全部取代直接換掉整份文字：結果清單有筆數上限，逐筆套用會變成「只取代前面幾筆」。
+        rows：新的每一行原本是第幾行，尋找列算得出來就給，不用比對。"""
+        self._sync_raw_lines()
+        if rows is not None:
+            remember_line_rows(self.raw_lines, new_content.split("\n"), rows)
         self._set_editor_text(new_content, "diff")
         self._sync_raw_lines()
         self._rebuild_toc()

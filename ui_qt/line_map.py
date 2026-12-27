@@ -77,6 +77,12 @@ class LineMap:
 
     def replace(self, runs):
         """整份換掉了：runs 是沒有變的那幾段（換之前從哪一行, 換之後從哪一行, 幾行）；None＝對不起來，全部當作不見了。"""
+        if not self.changed():                   # 還沒動過：照單全收，不用一段一段對
+            self._runs = []
+            for old, new, size in runs or ():
+                _add(self._runs, old, new, size)
+            self._index()
+            return
         kept, mine, theirs = [], self._runs, list(runs or ())
         i = j = 0
         while i < len(mine) and j < len(theirs):
