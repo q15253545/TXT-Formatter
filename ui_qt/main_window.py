@@ -1021,6 +1021,9 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
                 return
             self._toc_hint_key, self._toc_hint_result = key, self._find_toc_hint()
         text, self._toc_hint_template, self._toc_hint_format = self._toc_hint_result
+        if self._toc_hint_template and self._has_template_rule(self._toc_hint_template):
+            # 已經加過、還是收不進目錄（標題結尾、長度擋掉的）：再加一次也沒有用，改成帶使用者去看是哪幾行
+            self._toc_hint_template, self._toc_hint_format = None, f"preset:{self._toc_hint_template}"
         self._toc_hint_notice = f"{self._book_key()}|hint|{self._toc_hint_template or self._toc_hint_format}"
         if text is None or self._toc_notice_dismissed(self._toc_hint_notice):
             self.toc_hint.hide()
@@ -1220,6 +1223,11 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
             return (f"目錄到{name}為止，後面有 {missed['count']} 行是「{TEMPLATE_LABELS[missed['key']]}」這種寫法",
                     missed["key"], None)
         return f"目錄到{name}為止，後面還有 {missed['count']} 行像章節標題", None, missed["format"]
+
+    def _has_template_rule(self, template_id: str) -> bool:
+        level, blocks = template(template_id)
+        pattern = block_rule(blocks, level)["pattern"]
+        return any(rule.get("pattern") == pattern and rule.get("enabled", True) for rule in self.user_chapter_rules)
 
     @action
     def _accept_toc_hint(self):

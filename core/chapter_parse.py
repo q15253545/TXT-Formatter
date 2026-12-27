@@ -194,8 +194,15 @@ _LEADING_DOT = re.compile(r"(?<=第)(\s*)[.．]\s*(?=[0-9０-９])")
 _OCR_ZERO = re.compile(r"(?<=第)(\s*)([0-9][0-9oO]*[oO][0-9oO]*)(?=\s*[章回節节])")
 
 
-_LEADING_CHAPTER = re.compile(rf"^\s*第\s*(?P<number>{CN_NUM_FLOAT_PATTERN})\s*(?P<unit>[章回節节折幕])"
+_LEADING_CHAPTER = re.compile(rf"\s*第\s*(?P<number>{CN_NUM_FLOAT_PATTERN})\s*(?P<unit>[章回節节折幕])"
                              r"[\s:：、·\-—]*(?P<title>.*)$")
+
+
+def _outer_chapter(line: str, unit: str):
+    """章號後面的章名裡又有一個同一種單位的章號：回傳前面那個（「正文」這類雜訊前綴不算在內），沒有是 None。"""
+    lead = strip_noise_lead(line)
+    outer = _LEADING_CHAPTER.match(line, len(line) - len(lead) if lead else 0)
+    return outer if outer and outer.group("unit") == unit else None
 
 
 def _valid_range(start, end) -> bool:
@@ -230,12 +237,47 @@ def _unframe(line: str) -> str:
     return line
 
 
+_WIDE_FRAMES = {"（": "）", "〔": "〕"}
+_WIDE_TITLE = re.compile(r"第\s*[0-9０-９" + CN_UPPER_DIGITS + r"一二兩两三四五六七八九十百千萬万〇零.．\-—~～]{1,12}\s*[章回節节折幕部卷篇集季]"
+                         r"[\s　:：、·・\-—]+(?P<name>[^，。；,;]+)")
+# 括號裡是附註，不是標題：「（第一卷 完）」「（第3章 已修改）」「（第二章：全文完結）」
+_WIDE_NOTE = re.compile(r"(?:已|待|未|全|本|正|大|小)?[修改補补](?:[改正訂订完好過过]|重貼|重贴)?|[上中下終终續续]|.*(?:[完終终]|完結|完结|終了|终了|結束|结束"
+                        r"|[待未][續续完]|[修改]改|修正|修訂|修订|重寫|重写|更新|補上|补上|防盜章?|防盗章?|版|[字更])")
+
+
+def _one_pair(text: str, opening: str, closing: str) -> bool:
+    """第一個括號到最後一個字才關：「（第3章 山路（上））」是，「（第3章）山路（上）」不是。"""
+    depth = 0
+    for index, char in enumerate(text):
+        depth += (char == opening) - (char == closing)
+        if not depth:
+            return index == len(text) - 1
+    return False
+
+
+def _narrow_frame(line: str) -> str:
+    """「（第3章 山路）」整行包在全形括號裡：換成半形再比，字數不變，算出來的位置照樣能用。
+    文章裡的全形括號多半是附註，所以只收「第N章＋分隔＋章名」，章名是「完」「已修改」這類的不算。"""
+    text = line.strip()
+    close = _WIDE_FRAMES.get(text[:1])
+    if not close or not text.endswith(close) or not _one_pair(text, text[0], close):
+        return line
+    match = _WIDE_TITLE.fullmatch(text[1:-1].strip())
+    name = match.group("name").strip() if match else ""
+    if not name or _WIDE_NOTE.fullmatch(name) or _NOTE_TITLE_WORDS.search(name):
+        return line
+    start = line.index(text)
+    return line[:start] + "(" + text[1:-1] + ")" + line[start + len(text):]
+
+
 def _framed(parse):
     """整行包在一對括號裡的標題：照原樣認得出來才拿掉外框重比一次（章名不帶結尾的括號）。
     先拿掉再比的話，「【一、山路】」這種括號訊息會被當成弱格式的標題，多出目錄項。"""
     def parse_line(line):
         if len(line) > HEADING_MAX_LENGTH:
             return None
+        if "（" in line or "〔" in line:         # 每一行都會走到這裡：沒有的不多做事
+            line = _narrow_frame(line)
         result = parse(line)
         if result is not None:
             inner = _unframe(line)
@@ -261,8 +303,8 @@ def parse_lv2(line):
             if fields["arc"] and prefix == "第":
                 # 「第572章 番外之二：第一章 山路」：前面那段本身就是同一種單位的章號，這一章是第 572 章，
                 # 後面的「第一章」是章名的一部分（「第一章 第二節」這種章加節照舊當成節）
-                outer = _LEADING_CHAPTER.match(line)
-                if outer and outer.group("unit") == fields.get("unit"):
+                outer = _outer_chapter(line, fields.get("unit"))
+                if outer:
                     return ("", "", "第", chinese_to_arabic(outer.group("number")), outer.group("unit"),
                             outer.group("title"))
             number = chinese_to_arabic(fields["number"]) if fields["number"] else 0.0
@@ -626,6 +668,7 @@ def locate_chapter_number(text):
     篇／部）；卷層級有兩種語序：「第X卷」（number 群組）或「卷X」
     （trailing_number 群組），要分開處理。
     """
+    text = _narrow_frame(text)
     for regex in _CHAPTER_NUMBER_REGEXES:
         match = regex.match(text)
         if not match:
@@ -637,6 +680,9 @@ def locate_chapter_number(text):
         number_text = match.group("number")
         if not number_text:
             continue
+        outer = _outer_chapter(text, match.group("unit")) if regex is COMBO_LV2_REGEX and match.group("arc") else None
+        if outer:
+            return outer.start("number"), outer.end("number"), outer.group("number")
         return start, end, number_text
     match = LV1_A_REGEX.match(text)
     if match:
@@ -750,6 +796,7 @@ def chapter_unit_signature(text):
     變成連續數字沒有意義。找不到就回傳 None；呼叫端會把 None 當成「跟任何
     簽章都不同」，保守地不允許混選。
     """
+    text = _narrow_frame(text)
     match = COMBO_LV2_REGEX.match(text)
     if match:
         return ("第", match.group("unit"))
@@ -798,7 +845,7 @@ def preserve_title_separator(title, original):
             gap = re.match(r"[ \t　:：·、\-—]*", text[end:]).group()
             return text[:end], gap, text[end + len(gap):]
         return None
-    new, old = parts(title), parts(original)
+    new, old = parts(title), parts(_narrow_frame(original))
     if new is None or old is None or not new[2]:
         return title
     # 無同行章名時沒有可保留的間隔；合併下行章名沿用產生的間隔。

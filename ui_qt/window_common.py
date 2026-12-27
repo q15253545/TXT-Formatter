@@ -26,6 +26,13 @@ AUTO_TOC_REFRESH_SECONDS = 0.15   # 重建目錄在這之內的書，打字停�
 
 DEFAULT_STRUCTURE_MODE = "自動判斷"
 
+
+def file_size_text(size: int) -> str:
+    """檔案多大（位元組）：一兩章的小檔寫 MB 會是 0.0，用 KB。"""
+    kb = size / 1024
+    return f"{kb / 1024:.1f} MB" if kb >= 1000 else f"{max(1, round(kb)):,} KB"
+
+
 # 能開的檔案：TXT，和只取文字的 Word（.docx）、EPUB、PDF；存檔一律是 TXT（或匯出 EPUB）
 OPENABLE_EXTENSIONS = (".txt", ".docx", ".epub", ".pdf")
 OPEN_FILE_FILTER = "文字檔 (*.txt *.docx *.epub *.pdf);;所有檔案 (*)"

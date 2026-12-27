@@ -4,15 +4,18 @@
 會改本文的操作一律走 MainWindow._set_editor_text／_adopt_lines，游標、目錄選取與復原歷史才對得上。
 MainWindow 的一部分（mixin），只用 MainWindow 的屬性與方法。"""
 
+from dataclasses import replace
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QTextCursor
 from PySide6.QtWidgets import QApplication, QMenu
 
 from core.cn_numerals import chinese_to_arabic
 from core.chapter_parse import (
-    chapter_unit_signature, locate_chapter_number, looks_like_auto_chapter, parse_mixed_volume_chapter_header,
-    render_chapter_number_like,
+    chapter_unit_signature, locate_chapter_number, looks_like_auto_chapter, looks_like_heading, parse_lv1,
+    parse_mixed_volume_chapter_header, render_chapter_number_like,
 )
+from core.structure_builder import build_document_structure
 from core.title_markers import strip_persistent_title_marker
 
 from . import dialogs, i18n, toc_ops
@@ -164,7 +167,8 @@ class TocEditMixin:
         - 每章都帶著卷的寫法（「卷一 山路 第一章 出發」）：換卷的地方插一行卷標題，章節行只留
           「第一章 出發」。卷標題寫成正式的「第一卷 山路」——單獨一行的「卷一」預設不算卷（避免誤判），
           寫成「第…卷」重新整理後才認得出來。
-        寫進去之後就是一般的卷標題，排版、匯出都會帶著它。"""
+        寫進去之後就是一般的卷標題，排版、匯出都會帶著它。照現在的設定認不出來的（「卷」關掉了…）加上手動收錄的標記；
+        前一行已經是這一卷的標題就只加標記：不然目錄看不到寫進去的卷，每按一次又多插一行。"""
         self._sync_raw_lines()
         self._ensure_toc_current()
         lines = list(self.raw_lines)
@@ -203,6 +207,14 @@ class TocEditMixin:
             # 「第1章」底下的「第一章 出發」才是標題：中間的空行一起拿掉，不然刪掉之後多一個空行
             if kept > row and all(not lines[between].strip() for between in range(row + 1, kept)):
                 removed.update(range(row + 1, kept))
+        volumes = len(inserts)
+        for row, title in list(inserts.items()):
+            above = next((index for index in range(row - 1, -1, -1) if lines[index].strip() and index not in removed), None)
+            if above is not None and above not in replaces and self._is_unlisted_volume(above, lines[above], title):
+                replaces[above] = lines[above].rstrip() + "[::]"
+                del inserts[row]
+            elif not self._is_recognized(title):
+                inserts[row] = title + "[::]"
         if not inserts and not replaces and not removed:
             return None
         done = []           # 寫進去之前先數好：寫完目錄就重建了，預覽資料會清掉
@@ -210,8 +222,8 @@ class TocEditMixin:
             done.append(f"合併 {len(self.merged_titles)} 個標題")
         if self.absorbed_titles:
             done.append(f"刪掉 {len(self.absorbed_titles)} 行多餘的標題")
-        if inserts:
-            done.append(f"寫入 {len(inserts)} 個卷標題")
+        if volumes:
+            done.append(f"寫入 {volumes} 個卷標題")
         result, rows = [], []
         for row, line in enumerate(lines):
             if row in removed:
@@ -224,6 +236,19 @@ class TocEditMixin:
             result.append(replaces.get(row, line))
             rows.append(row)
         return result, done, rows
+
+    def _is_recognized(self, title: str) -> bool:
+        """單獨一行 title，照現在的設定（關掉的單位、標題結尾、長度…）會不會進目錄。"""
+        ctx = replace(self._build_context(), raw_lines=[title], auto_titles={}, force_lv1_chapters=set(),
+                      force_lv2_chapters=set(), infer_volumes=False, merge_titles=False)
+        return bool(build_document_structure(ctx, write_text=False, toc_only=True).chapter_raw_map)
+
+    def _is_unlisted_volume(self, row: int, line: str, title: str) -> bool:
+        """這一行就是 title 那一卷的標題（單位、卷號一樣），只是沒有收進目錄。使用者自己排除的（[::X]）不算。"""
+        clean, marker = strip_persistent_title_marker(line.strip())
+        found, wanted = parse_lv1(clean), parse_lv1(title)
+        return bool(not marker and found and wanted and found[2:4] == wanted[2:4]
+                    and row not in self.chapter_raw_map.values() and looks_like_heading(clean, self.max_title_length))
 
     def _show_toc_context_menu(self, pos):
         menu = self._build_toc_context_menu(pos)

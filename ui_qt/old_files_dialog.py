@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QGridLayout, QLabel
 from . import i18n
 from .theme import ICON, ICON_LG, S4, S8, S16
 from .widgets import WrapAnywhereLabel
+from .window_common import file_size_text
 from .window_frame import FitScroll, WindowSize, add_button, dialog_frame, natural_height
 
 _WIDTH, _HIGHEST = 600, 560
@@ -27,9 +28,7 @@ def _facts(path: str) -> str:
         info = os.stat(path)
     except OSError:
         return ""
-    kb = info.st_size / 1024
-    size = f"{kb / 1024:.1f} MB" if kb >= 1000 else f"{max(1, round(kb)):,} KB"          # 一兩章的小檔寫 MB 會是 0.0
-    return f"{time.strftime('%Y-%m-%d', time.localtime(info.st_mtime))}，{size}"
+    return f"{time.strftime('%Y-%m-%d', time.localtime(info.st_mtime))}，{file_size_text(info.st_size)}"
 
 
 class OldFilesDialog(QDialog):

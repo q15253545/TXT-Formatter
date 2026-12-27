@@ -43,7 +43,7 @@ from .session import allow_shutdown, block_shutdown
 from .widgets import breakable_path, dropped_paths
 from .window_common import (
     DEFAULT_STRUCTURE_MODE, ENCODING_CODECS, EPUB_ENCODING, MERGE_WARN_BYTES, OPENABLE_NAMES, OPEN_FILE_FILTER, PDF_ENCODING,
-    WORD_ENCODING, encoding_label, openable, packaged_encoding,
+    WORD_ENCODING, encoding_label, file_size_text, openable, packaged_encoding,
 )
 from .window_layout import NO_FILE_TOC
 
@@ -424,11 +424,11 @@ class FilesMixin:
         if is_epub(path):
             self._fill_epub_metadata()
         try:
-            size_mb = os.path.getsize(path) / (1024 * 1024)
+            size = os.path.getsize(path)
         except OSError:      # 讀完之後檔案被移走或改名（合併的沒有檔案）
-            size_mb = len(content.encode("utf-8" if packaged else encoding, "replace")) / (1024 * 1024)
+            size = len(content.encode("utf-8" if packaged else encoding, "replace"))
         display_name = merged[1] if merged is not None else os.path.basename(path)
-        self.metadata_bar.set_filename(display_name, f"{size_mb:.2f} MB")
+        self.metadata_bar.set_filename(display_name, file_size_text(size))
         if packaged:
             self._show_encoding("", "這種檔案沒有編碼可以換")
         elif merged is not None:
@@ -451,7 +451,7 @@ class FilesMixin:
             status += i18n.T(f"；已將 {line_breaks} 個特殊換行字元換成一般換行")
         self._show_status(status, translated=True)
         log.info("載入 %s：%.2f MB、編碼 %s、%d 行、目錄 %d 項（推定卷 %d）、移除 BOM %d 個、零寬字元 %d 個、換行字元 %d 個",
-                 display_name, size_mb, encoding, len(self.raw_lines), len(self.chapter_raw_map),
+                 display_name, size / (1024 * 1024), encoding, len(self.raw_lines), len(self.chapter_raw_map),
                  len(self.virtual_volume_items), removed_boms, removed_zero_width, line_breaks)
         focus = QApplication.focusWidget()
         self.state_page.show_start()          # 關閉檔案之後要回到開始，不是停在編碼不符
@@ -988,7 +988,7 @@ class FilesMixin:
     def _follow_new_file(self, new_path: str):
         """開的那個檔已經丟進資源回收筒：之後就當成開的是剛匯出的新檔。"""
         self.input_file = new_path
-        self.metadata_bar.set_filename(os.path.basename(new_path), f"{_file_size(new_path) / (1024 * 1024):.2f} MB")
+        self.metadata_bar.set_filename(os.path.basename(new_path), file_size_text(_file_size(new_path)))
 
     # ------------------------------------------------------------------ 匯出檔名、匯出設定
 
