@@ -5,7 +5,7 @@
 MainWindow 的一部分（mixin），只用 MainWindow 的屬性與方法。"""
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QKeySequence, QTextCursor
+from PySide6.QtGui import QColor, QTextCursor
 from PySide6.QtWidgets import QApplication, QMenu
 
 from core.cn_numerals import chinese_to_arabic
@@ -819,7 +819,7 @@ class TocEditMixin:
         「加入目錄」「移出目錄」只列現在能用的那一個（看目標那一行在不在目錄裡）；
         空行、選了好幾行時兩個都不列。"""
         menu = QMenu(self)
-        insert_action = menu.addAction("新增章節")
+        insert_action = menu.addAction("新增章節…")
         insert_action.triggered.connect(self.open_insert_title_dialog)
 
         target = self._editor_target_line()
@@ -835,12 +835,9 @@ class TocEditMixin:
         standard = self.editor.createStandardContextMenu()
         # 去掉 Qt 自己的復原／重做：Qt 的復原已經關掉（復原走自訂快照系統），
         # 留著只會是兩個永遠灰掉的項目。Ctrl+Z／Ctrl+Y 與上方的按鈕照常可用。
-        undo_keys = {QKeySequence(QKeySequence.StandardKey.Undo).toString(),
-                     QKeySequence(QKeySequence.StandardKey.Redo).toString()}
-        # Qt 把快捷鍵直接寫在動作文字裡（「復原(&U)	Ctrl+Z」），shortcut() 是空的，
-        # 所以從文字尾端取快捷鍵來比對。
+        # 認 Qt 給動作取的名字：文字後面的快捷鍵不一定有（視窗在最前面時不寫）。
         editing_actions = [action for action in standard.actions()
-                           if action.text() and action.text().rpartition("	")[2] not in undo_keys]
+                           if action.text() and action.objectName() not in ("edit-undo", "edit-redo")]
         if editing_actions:
             menu.addSeparator()
             # 只把「動作」接過來，改由這個選單持有；標準選單本身要丟掉，

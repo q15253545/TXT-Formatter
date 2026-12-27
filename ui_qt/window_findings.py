@@ -95,7 +95,7 @@ class FindingsMixin:
             if items:
                 self._process_findings(kind, items)
                 return
-            self._show_status("本文已變更，剛才選的內容已不存在，未處理")
+            self._show_status("本文已變更，未處理")
         if self._queued_step and self._panel_visible() == kind:
             direction, self._queued_step = self._queued_step, 0
             self._step_panel(panel, direction)

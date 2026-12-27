@@ -102,7 +102,7 @@ NUL_MIN_RATIO = 0.005         # 一般文字（UTF-8、Big5、GB18030）不會�
 ENDIAN_DOMINANCE = 8          # 沒有換行可看時，NUL 幾乎都落在同一種奇偶位才判得出位元組順序
 
 
-def _utf16_without_bom(raw: bytes):
+def utf16_without_bom(raw: bytes):
     """沒有 BOM 的 UTF-16（PowerShell、部分 Windows 程式存出來的）：英數字、換行的另一個位元組是 0。
     位元組順序先看換行：用 LE 解，LE 檔的換行是 \\n，BE 檔的換行會變成 U+0A00（反過來也一樣）。
     不能只看 NUL 落在奇數位還是偶數位：段首的全形空格（U+3000）的 0 落在另一邊，
@@ -173,6 +173,11 @@ _COMMON_CHARS = frozenset(
     "走義义各入幾几口認认條条平系氣气題题活爾尔更別别打女變变四神總总何電电數数安少報报才結结反受目太量再感建務务做接必場场件計计管期市直德資资命山金指克許许統统區区保至隊队形社便空決决治展馬马科司五基眼書书非則则聽听白卻却界達达光放強强即像難难且權权思王象完設设式色路記记南品住告類类求據据程北邊边死張张該该交規规萬万取拉格望覺觉術术領领共確确傳传師师觀观清今切院讓让識识候帶带導导爭争運运笑飛飞風风步改收根幹干造言聯联持組组每濟济車车親亲極极林服快辦办議议往元英士證证近失轉转夫令準准布始怎呢吧啊嗎吗")
 
 
+def common_chars(text: str) -> int:
+    """有幾個中文常用字：編碼（或位元組順序）解對的文字佔三四成，解錯的幾乎沒有。"""
+    return sum(char in _COMMON_CHARS for char in text)
+
+
 def smart_detect_encoding(file_path: str) -> str:
     """全部試解後計分取最佳。
 
@@ -191,7 +196,7 @@ def smart_detect_encoding(file_path: str) -> str:
         return "utf-8-sig"
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         return "utf-16"
-    utf16 = _utf16_without_bom(raw)
+    utf16 = utf16_without_bom(raw)
     if utf16:
         return utf16
     if _strict_utf8_with_cjk(raw):
@@ -212,7 +217,7 @@ def smart_detect_encoding(file_path: str) -> str:
                  - noise_ratio * 400)
         # GBK 的位元組大多也湊得成合法的 Big5（反過來也是），解出來一樣是漢字，上面兩項分不出來：
         # 短檔（一兩百字）會平手、先試的 Big5 贏。解對的文字裡常用字佔三四成，解錯的幾乎沒有。
-        score += sum(char in _COMMON_CHARS for char in decoded) / size * 100
+        score += common_chars(decoded) / size * 100
         # UTF-8 幾乎不可能誤判成功，但這個加分只有在「幾乎沒有替換字元」
         # 時才給，否則會讓 UTF-8 硬是壓過正確的中文編碼。
         if encoding == "utf-8" and noise_ratio < 0.0005:

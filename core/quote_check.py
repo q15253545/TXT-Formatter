@@ -10,7 +10,7 @@
 """
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from functools import lru_cache
 
 from .pacing import paced
@@ -563,59 +563,71 @@ def _plan_fix(lines, row: int, kind: str):
     return None
 
 
-# Fixes that only rewrite characters inside one line: two of them on the same line are independent, so the
-# second one is re-planned on the line the first one produced instead of being dropped.
+# Fixes that only rewrite characters inside one line: planning one again on a line where nothing is left to fix gives None
 _LINE_LOCAL_KINDS = frozenset({"separator_line", "repeated_punct", "dash_run", "homoglyph", "noise_dot"})
+_FIX_ROUNDS = 6                        # 同一行最多幾種問題疊在一起
 
 
 def apply_fixes(lines, plans) -> tuple:
-    """套用多個修正計畫，回傳（新的行, 新的每一行原本是第幾行, 實際套用了幾個）。
+    """套用多個修正計畫，回傳（新的行, 新的每一行原本是第幾行, 修好了幾個）。
 
-    兩個計畫改到同一行時只套用前面那一個（例如「對話中途斷行」與下一行的
-    「少了開引號」其實是同一件事，接一次就好）。只改一行裡的字的修正
-    （重複標點、破折號…）例外：被擋下來的那個照套完之後的那一行重新算一次，再套上去。"""
-    accepted, skipped, last_end = [], [], -1
-    for plan in sorted(plans, key=lambda item: (item["start"], item["end"])):
-        if plan["start"] < last_end:
-            skipped.append(plan)
-            continue
-        accepted.append(plan)
-        last_end = plan["end"]
-    result, rows, placed, cursor = [], [], [], 0
-    for plan in accepted:
+    兩個計畫改到同一行時先套前面那一個，另一個照套完之後的那一行重新算一次再套。問題已經跟著不見的（「對話中途斷行」
+    與下一行的「少了開引號」是同一件事，接一次就好）也算修好了。"""
+    result, rows, waiting, total = list(lines), list(range(len(lines))), list(plans), len(plans)
+    planned = [(plan, plan) for plan in plans]            # （照現在這幾行算的, 原本的）
+    for _round in range(_FIX_ROUNDS):
+        accepted, waiting, last_end = [], [], -1
+        for plan, asked in sorted(planned, key=lambda pair: (pair[0]["start"], pair[0]["end"])):
+            if plan["start"] < last_end:
+                waiting.append(asked)
+            else:
+                accepted.append(plan)
+                last_end = plan["end"]
+        result, moved = _apply_apart(result, accepted)
+        rows = [rows[row] for row in moved]
+        if not waiting:
+            break
+        planned = [(plan, asked) for asked in waiting for plan in _plan_again(lines, result, rows, asked)]
+    left = {id(asked) for asked in waiting}
+    return result, rows, total - len(left)
+
+
+def _apply_apart(lines, plans) -> tuple:
+    """套用彼此不重疊、照順序排好的計畫：（新的行, 新的每一行原本是第幾行）。"""
+    result, rows, cursor = [], [], 0
+    for plan in plans:
         result += lines[cursor:plan["start"]]
         rows += range(cursor, plan["start"])
-        placed.append(len(result))
         result += plan["after"]
         rows += [plan["start"]] * len(plan["after"])
         cursor = plan["end"]
     result += lines[cursor:]
     rows += range(cursor, len(lines))
-    applied, starts = len(accepted), [plan["start"] for plan in accepted]
+    return result, rows
 
-    def new_rows(row):
-        """The lines an original row ended up in: one line, or every line of the block that replaced it
-        (a line split into two dialogues, two lines joined into one)."""
-        index = bisect_right(starts, row) - 1
-        if index < 0:
-            return range(row, row + 1)
-        plan, first = accepted[index], placed[index]
-        if row < plan["end"]:
-            return range(first, first + len(plan["after"]))
-        now = first + len(plan["after"]) + row - plan["end"]
-        return range(now, now + 1)
 
-    for plan in skipped:
-        if plan.get("kind") not in _LINE_LOCAL_KINDS or "row" not in plan:
+def _plan_again(before, lines, rows, asked) -> list:
+    """同一行的別的問題修過之後，asked 這個問題還在的話怎麼修；原本的一行可能拆成好幾行，每一行都看。
+    只能動到原本就要動的那幾行：再往外可能是章節標題。"""
+    def now(row) -> range:
+        """原本的第 row 行現在是哪幾行。"""
+        origin = rows[max(0, bisect_right(rows, row) - 1)]
+        return range(bisect_left(rows, origin), bisect_right(rows, origin))
+
+    first, last = now(asked["start"]).start, now(asked["end"] - 1).stop
+    if "kind" not in asked:                    # 分隔線換符號：那一行沒動過才照原本的
+        same = lines[first:last] == before[asked["start"]:asked["end"]]
+        return [{**asked, "start": first, "end": last}] if same else []
+    found, end = [], -1
+    for row in now(asked["row"]):
+        kind = asked["kind"]
+        if kind not in _LINE_LOCAL_KINDS and kind not in {_refine_unclosed(lines, row, each) for each in _check_line(lines[row])}:
             continue
-        fixed_any = False
-        for row in new_rows(plan["row"]):
-            again = plan_fix(result, row, plan["kind"]) if 0 <= row < len(result) else None
-            if again is not None:          # line-local: one line in, one line out, so later rows don't move
-                result[again["start"]:again["end"]] = again["after"]
-                fixed_any = True
-        applied += fixed_any
-    return result, rows, applied
+        plan = plan_fix(lines, row, kind)
+        if plan is not None and first <= plan["start"] and plan["end"] <= last and plan["start"] >= end:
+            found.append(plan)
+            end = plan["end"]
+    return found
 
 
 # ---------------------------------------------------------------- 動到哪幾個字（清單和本文上的標記）

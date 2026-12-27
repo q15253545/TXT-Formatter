@@ -490,6 +490,11 @@ class WindowLayoutMixin:
         self.editor.document().contentsChange.connect(self._track_lines)
         self.editor.textChanged.connect(self._on_editor_text_changed)
         self.editor.verticalScrollBar().valueChanged.connect(self._on_body_scrolled)
+        # 視窗、欄寬變了：原本看得到的游標可能到了畫面外面。排好之後再看，拖曳途中連著好幾次只算一次
+        self._port_timer = QTimer(self)
+        self._port_timer.setSingleShot(True)
+        self._port_timer.timeout.connect(self._on_body_scrolled)
+        self.editor.port_changed.connect(lambda: self._port_timer.start(0))
         layout.addWidget(self.editor, 1)
         self._body_foot = self._build_body_foot()
         layout.addWidget(self._body_foot)

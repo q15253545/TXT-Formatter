@@ -8,11 +8,14 @@
 再存回去。確定要容錯開啟時才呼叫 read_text_lossy。
 """
 
+import codecs
 import errno
 import io
 import os
 import shutil
 import tempfile
+
+from .encoding import common_chars, utf16_without_bom
 
 _TEMPORARY = ".txt-formatter-"
 
@@ -105,8 +108,17 @@ def _try_replace(source: str, target: str):
 _WIDER_CODECS = {"big5": "cp950"}
 
 
+def _utf16_order(path: str) -> str | None:
+    """檔案開頭沒有 BOM 的 UTF-16，Python 不肯用 "utf-16" 讀：回傳看得出來的位元組順序，看不出來是空字串；有 BOM 是 None。"""
+    with open(path, "rb") as source:
+        head = source.read(128 * 1024)
+    return None if head[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) else utf16_without_bom(head) or ""
+
+
 def read_text(path: str, encoding: str) -> str:
     """嚴格解碼；編碼不符時拋出 UnicodeError。"""
+    if encoding.lower() == "utf-16":
+        encoding = _utf16_order(path) or encoding
     try:
         with open(path, "r", encoding=encoding, errors="strict") as source:
             return source.read()
@@ -137,11 +149,17 @@ def read_text_cut_tail(path: str, encoding: str):
 
 def read_text_lossy(path: str, encoding: str) -> tuple[str, int]:
     """容錯解碼，回傳（內容, 解不開而被替換掉的字元數）。走到這裡表示嚴格解碼（含 cp950）都失敗了：
-    Big5 直接用 cp950，少掉幾個字算幾個。"""
-    encoding = _WIDER_CODECS.get(encoding.lower(), encoding)
-    with open(path, "r", encoding=encoding, errors="replace") as source:
-        content = source.read()
-    return content, content.count("�")
+    Big5 直接用 cp950，少掉幾個字算幾個。沒有 BOM 的 UTF-16 兩種位元組順序都試，取比較像中文的。"""
+    choices = [_WIDER_CODECS.get(encoding.lower(), encoding)]
+    if encoding.lower() == "utf-16":
+        order = _utf16_order(path)
+        choices = [encoding] if order is None else [order] if order else ["utf-16-le", "utf-16-be"]
+    found = []
+    for codec in choices:
+        with open(path, "r", encoding=codec, errors="replace") as source:
+            content = source.read()
+        found.append((content, content.count("�")))
+    return max(found, key=lambda one: common_chars(one[0][:20000]))
 
 
 def disk_full(error: Exception) -> bool:

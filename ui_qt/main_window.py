@@ -1694,8 +1694,8 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
             if count:
                 remarks.append(f"{count:,} 章{what}")
         panel = "chapter" if remarks else "ad" if ads else None
-        if ads:
-            remarks.append(f"高信心非正文內容 {ads:,} 筆")
+        if ads:                      # 不寫幾筆：這是排版之前數的，排版後標籤上的可能不一樣
+            remarks.append("高信心非正文內容")
         return ("；待確認：" + "、".join(remarks) if remarks else ""), panel
 
     def _high_confidence_ads(self) -> int:

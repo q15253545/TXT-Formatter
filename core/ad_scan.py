@@ -876,6 +876,9 @@ def scan_ad_candidates(lines, enabled_categories=None, line_ranges=None, title_r
         entities = {candidate["start"]: candidate for candidate in entity_candidates(lines)}
         for candidate in candidates:
             if candidate.get("fix") is not None and candidate["start"] in entities:
+                if candidate["confidence"] == "低":        # 字元碼換回來一定對，不能跟著變成不先勾；這一筆照樣整行列
+                    del candidate["fix"]
+                    continue
                 entities.pop(candidate["start"])
                 candidate["types"] = candidate["types"] | {"entity"}
                 candidate["fix"] = _decode_entities(strip_html_tags(candidate["fix"]))
@@ -1187,6 +1190,124 @@ def _inline_ads(lines, rows):
     return candidates
 
 
+# 一行裡同時有正文和廣告（「他走了。山路書屋www.example.com」）：只拿掉廣告那一段
+_MARK_WORDS = PUBLISH_WORDS + SOURCE_WORDS + WECHAT_WORDS + QQ_WORDS + ("qq",)
+_SENTENCE_END = re.compile(r"[。！？…]+[」』”）)]*|[」』”]+")
+_CJK = re.compile("[㐀-鿿豈-﫿𠀀-𱍏]")
+# 廣告詞裡常見的字：前一種一個就算，後一種平常說話也會用（「請坐。」「手機響了」），要有兩個。有「他、了、著」這些字的是正文
+_AD_COPY = re.compile("本站|本[書书]|小[說说]|[書书][屋院苑城友庫库吧]|文[學学]|[論论][壇坛]|[網网]$|最[新快]|首[發发]|收藏|推[薦荐]|[閱阅][讀读]"
+                      "|[訂订][閱阅]|下[載载]|章[節节]|正版|精彩|[鏈链][接結结]")
+_AD_HINT = re.compile("[請请]|手[機机]|加入|支持|地址|更新|中文|全文|[電电]子|免[費费]|[資资]源|[歡欢]迎|[訪访][問问]|搜[索尋寻]|[關关]注|[點点][擊击]"
+                      "|[連连][結结]|(?i:txt|app)")
+_NAME_LENGTH = 6                               # 廣告裡不認得的字：這麼短多半是網站、群組的名稱
+_STORY_WORDS = re.compile("[他她它咱了着著過过]|我(?![們们])")
+_QUOTES = re.compile("[「」『』“”]")
+_WRAPPED_AD = re.compile(r"[\[【〖〔(（][^\[\]【】〖〗〔〕()（）]*(?:[\]】〗〕)）]|$)")
+
+
+def _ad_marks(line) -> list:
+    """這一行裡的網址、廣告字：（從第幾個字, 到第幾個字, 是不是網址），由前到後。比對用的是去掉空白、統一寫法之後的字，位置換算回原文。"""
+    pieces = [(piece, place) for place, char in enumerate(line) for piece in AD_WHITESPACE_REGEX.sub("", normalize_ad_text(char))]
+    compact, marks, at = "".join(piece for piece, _place in pieces), [], 0
+    for token in find_domain_tokens(compact):
+        at = compact.index(token, at)
+        start, end = pieces[at][1], pieces[at + len(token) - 1][1] + 1
+        glued = line.rfind("。", start, end) + 1            # 「ok。www.example.com」的句號是正文的，不是網址的點
+        if glued and find_domain_tokens(compact_ad_text(line[glued:end])):
+            start = glued
+        marks.append((start, end, True))
+        at += len(token)
+    marks += [(pieces[match.start()][1], pieces[match.end() - 1][1] + 1, False)
+              for match in _words_regex(_MARK_WORDS).finditer(compact)]
+    return sorted(marks)
+
+
+def _ad_worded(text: str) -> bool:
+    """看得出是廣告詞；夾著一長串不認得的字的（「山路上一盞燈也沒有本書首發」）不算。"""
+    copies, hints = len(_AD_COPY.findall(text)), len(_AD_HINT.findall(text))
+    unknown = len(_CJK.findall(_AD_HINT.sub("", _AD_COPY.sub("", text))))
+    return (copies > 0 or hints > (unknown > 0)) and (unknown <= _NAME_LENGTH or copies + hints > 2)
+
+
+def _is_ad_sentence(sentence: str, marks: list) -> bool:
+    """marks：網址、廣告字在這一句的第幾個字。"""
+    if _STORY_WORDS.search(sentence):
+        return False
+    if marks:
+        lead = sentence[:marks[0]]
+        return len(_CJK.findall(lead)) <= _NAME_LENGTH or _ad_worded(lead)
+    copies = len(_AD_COPY.findall(sentence)) + len(_AD_HINT.findall(sentence))
+    return not _CJK.search(sentence) or copies > 1 and not _QUOTES.search(sentence)
+
+
+@lru_cache(maxsize=1 << 15)
+def without_ad(line: str) -> str | None:
+    """有廣告的一行去掉廣告之後剩下的正文；整行都是廣告是空字串；看得出有正文、但分不開是 None。
+
+    照句末標點分成一句一句，從後面往前，有網址、廣告字的那幾句拿掉。前面沒有句末標點時，只有括號包住的那一段拿得掉。"""
+    marks = _ad_marks(line)
+    if not marks:                                  # 網址斷在好幾行、混著寫的群號
+        return None if _STORY_WORDS.search(line) else ""
+    wrapped = [match.span() for match in _WRAPPED_AD.finditer(line)
+               if any(match.start() < start < match.end() for start, _end, _url in marks)
+               and _ad_worded(match.group()) and not _STORY_WORDS.search(match.group())]
+    if wrapped and all(any(first < start and end <= last for first, last in wrapped) for start, end, _url in marks):
+        story = line
+        for first, last in reversed(wrapped):
+            story = story[:first] + story[last:]
+        if not _ad_worded(story) and (_STORY_WORDS.search(story) or len(_CJK.findall(story)) > _NAME_LENGTH):
+            return story.rstrip()
+    ends = [match.end() for match in _SENTENCE_END.finditer(line)
+            if not any(start < match.end() and match.start() < end for start, end, _url in marks)]
+    bounds = [0, *ends, len(line)]
+    cut = len(line)
+    for start, end in reversed(list(zip(bounds, bounds[1:]))):
+        if not _is_ad_sentence(line[start:end], [mark - start for mark, _stop, _url in marks if start <= mark < end]):
+            break
+        cut = start
+    if not _CJK.search(line[:cut]):                # 每一句都是廣告；第一句的前面說不上是廣告的（「走進城裡www…」）不算
+        lead = line[:marks[0][0]]
+        return "" if not _CJK.search(lead) or _ad_worded(lead) else None
+    if marks[-1][0] >= cut and not any(url and start < cut for start, _end, url in marks):       # 正文裡提到「網站」沒關係
+        return line[:cut].rstrip()
+    return None
+
+
+def _split_story(lines, candidate, features_by_line, skip) -> list:
+    """候選裡有正文的行分出來：廣告切得掉的只換掉那一行（fix），切不掉的整行另外列成中信心，不先勾；其他行照舊一整段。
+    本來就不先勾的（中、低）只分出切得掉的網址：作者的話、故事裡提到的網站，切一半沒有比較好。"""
+    sure, story = candidate["confidence"] == "高", {}
+    filled = [row for row in range(candidate["start"], candidate["end"] + 1) if lines[row].strip()]
+    framed = looks_like_separator(lines[filled[0]]) and looks_like_separator(lines[filled[-1]])
+    for row in filled:
+        if row in skip or not features_by_line[row] & LINE_AD_CATEGORIES:
+            continue
+        kept = without_ad(lines[row])
+        if kept is None and framed and not _STORY_WORDS.search(lines[row]) and _is_ad_sentence(
+                lines[row], [mark for mark, _stop, _url in _ad_marks(lines[row])]):
+            continue                               # 分隔線框起來的一段廣告裡，前面幾個不認得的字是群組、網站的名稱
+        if kept != "" if sure else kept and "url" in features_by_line[row]:
+            story[row] = kept
+    if not story:
+        return [candidate]
+    parts, start = [], candidate["start"]
+    for row in [*sorted(story), candidate["end"] + 1]:
+        rest = [index for index in range(start, row) if lines[index].strip()]
+        if any(not looks_like_separator(lines[index]) for index in rest):
+            types = set().union(*(features_by_line[index] for index in rest))
+            parts.append({**candidate, "start": candidate["start"] if start == candidate["start"] else rest[0],
+                          "end": candidate["end"] if row > candidate["end"] else rest[-1], "types": types or candidate["types"]})
+        if row in story:
+            part = {**candidate, "start": row, "end": row, "types": set(features_by_line[row] & LINE_AD_CATEGORIES)}
+            if story[row] is not None:
+                part["fix"] = story[row]
+            else:
+                part["confidence"], part["score"] = "中", 3
+            parts.append(part)
+        start = row + 1
+    return parts
+
+
 def _scan_ad_candidates(lines, enabled, title_rows=None, repeat_min_length=REPEAT_MIN_LENGTH,
                         repeat_min_count=REPEAT_MIN_COUNT):
     repeated = (_repeated_compacts(lines, repeat_min_length, repeat_min_count)
@@ -1299,6 +1420,8 @@ def _scan_ad_candidates(lines, enabled, title_rows=None, repeat_min_length=REPEA
         else:
             merged.append(dict(hit))
 
+    skip = {row for hit in hits if hit["types"] & {"forum", "author_note"} for row in range(hit["start"], hit["end"] + 1)}
+    merged = [part for candidate in merged for part in _split_story(lines, candidate, features_by_line, skip)]
     for candidate in merged:
         candidate["preview"] = "\n".join(lines[candidate["start"]:candidate["end"] + 1])
         candidate["line"] = candidate["start"] + 1

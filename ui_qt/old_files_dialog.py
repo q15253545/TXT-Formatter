@@ -27,7 +27,9 @@ def _facts(path: str) -> str:
         info = os.stat(path)
     except OSError:
         return ""
-    return f"{time.strftime('%Y-%m-%d', time.localtime(info.st_mtime))}，{info.st_size / (1024 * 1024):.1f} MB"
+    kb = info.st_size / 1024
+    size = f"{kb / 1024:.1f} MB" if kb >= 1000 else f"{max(1, round(kb)):,} KB"          # 一兩章的小檔寫 MB 會是 0.0
+    return f"{time.strftime('%Y-%m-%d', time.localtime(info.st_mtime))}，{size}"
 
 
 class OldFilesDialog(QDialog):

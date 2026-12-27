@@ -50,22 +50,28 @@ class Ticks:
         回傳 {舊的一筆: 新的同一筆}。"""
         same = set(new)                    # 只是換了篩選：還是同一批
         pairs = {item: item for item in old if item in same}
-        places = {(item.content, item.row, item.span): item for item in new if item not in pairs}
+        places: dict = {}                  # 同樣的字、同一行可能不只一筆：一筆對一筆，不能後面的蓋掉前面的
+        for item in new:
+            if item not in pairs:
+                places.setdefault((item.content, item.row, item.span), []).append(item)
         lost, seen = [], {}
         for item in old:
             if item in pairs:
                 continue
-            match = places.pop((item.content, moves.now(item.row), item.span), None) if places else None
-            if match is None:
+            place = item.content, moves.now(item.row), item.span
+            matches = places.get(place)
+            if matches is None:
                 lost.append(item)
             else:
-                pairs[item] = match
+                pairs[item] = matches.pop(0)
+                if not matches:
+                    del places[place]
         if places:
             for item in old:
                 seen[item.content] = seen.get(item.content, True) and item in self.on
         on = {match for item, match in pairs.items() if item in self.on}
         refused = self._refused(old, moves) if places else None
-        for place, item in places.items():
+        for place, item in [(place, item) for place, items in places.items() for item in items]:
             known = self._gone_places.get(place)
             if known is None:
                 known = seen.get(item.content, self._gone.get(item.content))

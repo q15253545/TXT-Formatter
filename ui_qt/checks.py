@@ -127,16 +127,19 @@ class CheckResult:
 # ---------------------------------------------------------------- 非正文
 
 def find_ads(lines, title_rows, ad_types, note_types, repeat) -> tuple:
-    """廣告與作者感言分開掃（合在一起掃，相鄰的兩種會併成一大段），同一段兩邊都有的併成一筆、種類合在一起。
+    """廣告與作者感言分開掃（合在一起掃，相鄰的兩種會併成一大段），同樣那幾行兩邊都有的（只差前後的空行）併成一筆、種類合在一起。
     repeat：重複段落的（最短幾字, 至少幾次），自成一組；None＝不找。"""
     merged = {}
     for types in (ad_types, note_types):
         for found in scan_ad_candidates(lines, types, None, title_rows) if types else ():
-            key = found["start"], found["end"], found.get("fix")
+            filled = [row for row in range(found["start"], found["end"] + 1) if lines[row].strip()] or [found["start"]]
+            key = filled[0], filled[-1], found.get("fix")
             same = merged.get(key)
             if same is None:
                 merged[key] = dict(found)
             else:
+                if found["end"] - found["start"] > same["end"] - same["start"]:
+                    same.update((name, found[name]) for name in ("start", "end", "line", "preview"))
                 same["types"] = same["types"] | found["types"]
                 same["confidence"] = min(same["confidence"], found["confidence"], key="高中低".index)
     items = [_ad_item(lines, found, _CONFIDENCE_GROUP[found["confidence"]]) for found in merged.values()]

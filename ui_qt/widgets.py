@@ -16,7 +16,7 @@ from PySide6.QtGui import (
 )
 from shiboken6 import isValid
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout,
+    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout,
     QLabel, QLayout, QLineEdit, QMenu, QPlainTextDocumentLayout, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QSizePolicy, QSplitter, QSplitterHandle, QStyle, QStyleOptionButton, QStyleOptionComboBox, QStylePainter,
     QStyledItemDelegate, QTabBar, QTextEdit, QToolButton, QVBoxLayout, QWidget, QWidgetAction,
@@ -112,9 +112,11 @@ class FocusRing(QWidget):
             self.hide()
             return
         # 清單的框是它自己的子元件；其他的跟控制項同一層，捲動時一起動、一起被切掉。
-        # QSplitter 會把加進來的子元件當成一格，也改掛在控制項自己身上
+        # QSplitter 會把加進來的子元件當成一格，掛在它外面那一層（掛在控制項自己身上會被捲軸那一條蓋住）
         parent = widget.parentWidget()
-        if found[1] or parent is None or isinstance(parent, QSplitter):
+        while isinstance(parent, QSplitter):
+            parent = parent.parentWidget()
+        if found[1] or parent is None:
             parent = widget
         if self.parentWidget() is not parent:
             self.setParent(parent)
@@ -128,7 +130,7 @@ class FocusRing(QWidget):
             return
         rect, inside = self.rect_for(self.target)
         if self.parentWidget() is not self.target:
-            rect = QRect(self.target.mapToParent(rect.topLeft()), rect.size())
+            rect = QRect(self.target.mapTo(self.parentWidget(), rect.topLeft()), rect.size())
             room = LINE + FOCUS
             outer = rect.adjusted(-room, -room, room, room)
             inside = inside or not self.parentWidget().rect().contains(outer)
@@ -481,7 +483,8 @@ class AppWidgetPolisher(QObject):
        不跟本程式的主題，淺色主題會變成白底白圖示。要畫的（主題色塊）自己設 setIconVisibleInMenu。
     9. 鍵盤焦點框（FocusRing）：最後一次操作是鍵盤才畫，用滑鼠就收起來。
     10. 進度條只有一條細線，數字寫在它上面的文字裡。
-    11. 使用者一操作就通知背景工作讓路（background.note_input）。"""
+    11. 使用者一操作就通知背景工作讓路（background.note_input）。
+    12. 主視窗裡焦點在按鈕上時，Enter 等於按下去：Qt 只有對話框裡的按鈕會這樣，主視窗只認空白鍵。"""
 
     _HINTING = QFont.HintingPreference.PreferFullHinting
 
@@ -528,6 +531,16 @@ class AppWidgetPolisher(QObject):
             if not inside_text:
                 self._on_focus_changed(None, QApplication.focusWidget())
 
+    @staticmethod
+    def _press_button(watched, event) -> bool:
+        if (event.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter) or event.isAutoRepeat()
+                or event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+                or not isinstance(watched, (QPushButton, QToolButton)) or isinstance(watched.window(), QDialog)
+                or not watched.isEnabled()):
+            return False
+        watched.click()
+        return True
+
     def eventFilter(self, watched, event):
         kind = event.type()
         if kind in self._INPUT and (kind != QEvent.Type.MouseMove or event.buttons() != Qt.MouseButton.NoButton):
@@ -536,7 +549,7 @@ class AppWidgetPolisher(QObject):
             return False
         if kind in (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress):
             self._track_input(kind, event)
-            return False
+            return kind == QEvent.Type.KeyPress and self._press_button(watched, event)
         if not isinstance(watched, QWidget):
             return False
         # 4. 介面切成簡體時，之後才打開的對話框、右鍵選單在顯示前轉換文字。
