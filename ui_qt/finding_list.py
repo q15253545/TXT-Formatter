@@ -17,9 +17,10 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QFontMetrics, QPainter, QPen, QRegion
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QFrame, QListView, QScrollBar, QToolTip, QWidget
 
-from . import i18n, icons
+from . import fonts, i18n, icons
 from .theme import (
-    CTL_SM, CTL_XS, FOCUS, FS, FS_SM, ICON, IMAGE_PX, LINE, R_IN, R_SM, ROW, ROW_2, S4, S8, S12, S16, active_tokens, blend,
+    CTL_SM, CTL_XS, FOCUS, FS, FS_SM, ICON, IMAGE_PX, LINE, R_IN, R_SM, ROW, ROW_2, S4, S8, S12, S16, UI_STRONG,
+    active_tokens, blend,
 )
 from .widgets import qcolor
 
@@ -39,7 +40,7 @@ def row_font(widget, px: int, weight=QFont.Weight.Normal) -> QFont:
     font = QFont(widget.font())
     font.setPixelSize(px)
     font.setWeight(weight)
-    font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
+    font.setHintingPreference(fonts.hinting())
     return font
 
 
@@ -48,7 +49,7 @@ def paint_pieces(painter, widget, pieces, rect: QRect, on: bool):
     tokens = active_tokens()
     x, right = rect.left(), rect.right() + 1
     for text, kind in pieces:
-        font = row_font(widget, FS, QFont.Weight.Bold if kind == NEW else QFont.Weight.DemiBold if on else QFont.Weight.Normal)
+        font = row_font(widget, FS, QFont.Weight.Bold if kind == NEW else QFont.Weight(UI_STRONG) if on else QFont.Weight.Normal)
         metrics = QFontMetrics(font)
         shown = metrics.elidedText(text, Qt.TextElideMode.ElideRight, right - x)
         wide = metrics.horizontalAdvance(shown)
@@ -588,7 +589,7 @@ class FindingList(QListView):
             self._paint_box(painter, QPoint(S16, top + (ROW - ICON) // 2), state,
                             self._hover is not None and self._hover[:2] == ("group-box", g))
         middle = Qt.AlignmentFlag.AlignVCenter
-        painter.setFont(row_font(self, FS, QFont.Weight.DemiBold))
+        painter.setFont(row_font(self, FS, QFont.Weight(UI_STRONG)))
         painter.setPen(QColor(tokens.ink))
         name = i18n.T(group.name)
         painter.drawText(QRect(TEXT_LEFT, top, width, ROW), middle, name)
@@ -805,7 +806,7 @@ class FindingList(QListView):
         return super().viewportEvent(event)
 
     def _text_cut(self, item) -> bool:
-        metrics = QFontMetrics(row_font(self, FS, QFont.Weight.DemiBold if item is self._current else QFont.Weight.Normal))
+        metrics = QFontMetrics(row_font(self, FS, QFont.Weight(UI_STRONG) if item is self._current else QFont.Weight.Normal))
         pieces = self._source.row_pieces(item)
         wide = sum(metrics.horizontalAdvance(text) for text, _kind in pieces)
         return wide > self.viewport().width() - S8 - TEXT_LEFT or pieces[0][0].startswith("…")

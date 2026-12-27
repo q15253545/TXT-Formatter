@@ -10,7 +10,7 @@ from core.filename_meta import LEGACY_DEFAULT_TEMPLATES
 from core.script_convert import SCRIPT_CHOICES
 from core.persistence import load_window_state
 
-from . import i18n, icons, window_frame
+from . import fonts, i18n, icons, window_frame
 from .columns import LIST, NARROW, TOC
 from .options_panel import default_options
 from .theme import THEMES
@@ -63,9 +63,12 @@ class WindowStateMixin:
     def _on_screen_changed(self, _screen=None):
         """換螢幕或顯示比例改變：圖示要照新的比例重畫，視窗要夾回可用範圍。"""
         screen = self._current_screen()
-        icons.set_device_scale(screen.devicePixelRatio() if screen else None)
+        scale = screen.devicePixelRatio() if screen else None
+        icons.set_device_scale(scale)
+        fonts.set_device_scale(scale)
         self._connect_screen_signals(screen)
         self._apply_theme()
+        self._widget_polisher.refit_hinting()
         self._fit_to_screen()
 
     def _connect_screen_signals(self, screen):
@@ -129,7 +132,7 @@ class WindowStateMixin:
             "find_replace_open": self.find_bar.replace_open(),
             "finding_lists": {kind: panel.state() for kind, panel in self.finding_panels.items()},
             "show_proof_marks": self.proof_action.isChecked(),
-            "reading_view": self.reading_action.isChecked() or self._read_before_find,
+            "reading_view": self.reading_button.isChecked() or self._read_before_find,
             "window_sizes": {key: list(size) for key, size in window_frame.sizes.items()},
             # 取消預覽只暫停這本書：記住的是原本的開關
             "infer_volumes": (self._suspended_previews or (None, self._infer_volumes))[1],
@@ -216,7 +219,7 @@ class WindowStateMixin:
         for kind, panel in self.finding_panels.items():
             panel.restore(lists.get(kind) if isinstance(lists, dict) else None)
         self.proof_action.setChecked(bool(state.get("show_proof_marks", True)))
-        self.reading_action.setChecked(bool(state.get("reading_view")))
+        self.reading_button.setChecked(bool(state.get("reading_view")))
         window_frame.sizes.clear()
         saved = state.get("window_sizes")
         window_frame.sizes.update(saved if isinstance(saved, dict) else {})

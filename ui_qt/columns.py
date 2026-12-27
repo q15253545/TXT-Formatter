@@ -181,7 +181,7 @@ class Columns(QSplitter):
 
 
 class PlaceBar(QWidget):
-    """本文上緣：卷名、章名、第幾／共幾章、「在目錄中顯示」。
+    """本文上緣：卷名、章名、第幾／共幾章、「在目錄中顯示」（目錄上看不到這一章時才出現，位置一直留著）。
 
     放不下時先截卷名、再收掉卷名，章名最後才截。"""
 
@@ -199,6 +199,7 @@ class PlaceBar(QWidget):
             i18n.skip(label)                  # 卷名、章名是書的內容
         self.locate_button = IconButton("locate", "在目錄中顯示", ctl="sm", parent=self)
         self.locate_button.clicked.connect(self.locate_requested.emit)
+        self.locate_button.hide()
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.set_place([], "")
 
@@ -207,7 +208,6 @@ class PlaceBar(QWidget):
         self.volume_label.setText(" / ".join(names[:-1]))
         self.chapter_label.setText(names[-1] if names else "")
         self.count_label.setText(count)
-        self.locate_button.setVisible(bool(names))
         self.setAccessibleName(" / ".join(names))
         self._arrange()
 

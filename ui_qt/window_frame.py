@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from .theme import BAR, FOCUS, LINE, S4, S8, S12, S16, active_tokens
+from .theme import BAR, FOCUS, LINE, S4, S8, S12, S16, UI_STRONG, active_tokens
 from .widgets import Divider, GripHandle, GripSplitter, PanelScroll
 
 # 使用者拉過的視窗大小：視窗代號 → [寬, 高]。主視窗開程式時從設定檔放進來，關閉時存回去
@@ -340,7 +340,7 @@ class PaperPreview(QTextEdit):
         head, plain = QTextCharFormat(), QTextCharFormat()
         for form in (head, plain):
             form.setForeground(QBrush(QColor(active_tokens().ink)))
-        head.setFontWeight(600)
+        head.setFontWeight(UI_STRONG)
         cursor.setBlockFormat(block)
         for index, line in enumerate([title, *lines]):
             if index:

@@ -46,6 +46,7 @@ class PlaceMixin:
         if current is self._place_current:
             return          # 還在同一章，連文字都不用重設
         self._place_current = current
+        self._locate_timer.start()
         names = []
         node = current
         while node is not None:
@@ -106,10 +107,20 @@ class PlaceMixin:
         self.tree.scrollToItem(item, QTreeWidget.ScrollHint.PositionAtCenter)
         self._show_status(i18n.T("目錄已選到：") + self.toc_full_labels.get(item, item.text(0)), translated=True)
 
+    def _fit_locate(self):
+        """「在目錄中顯示」只在目錄上看不到目前這一章時才出現：捲走了、卷或部收起來、窄視窗正在看清單。"""
+        item, button = self._place_current, self.place_bar.locate_button
+        wanted = item is not None and (self.toc_column.isHidden() or not self.tree.shows(item))
+        if wanted == button.isHidden():
+            if not wanted and button.hasFocus():       # 用鍵盤按的：焦點到它帶去的地方，不讓 Qt 隨便挑下一個
+                (self.editor if self.toc_column.isHidden() else self.tree).setFocus()
+            button.setVisible(wanted)
+
     def _on_toc_shape_changed(self):
         """卷、部收起來或展開之後：目前位置改標在看得到的那一列，原本選取就是它的話跟著換。"""
         selected = self.tree.selectedItems()
         self._show_place(sync=len(selected) == 1 and selected[0] is self.tree.place(), follow=False)
+        self._locate_timer.start()
 
     # ------------------------------------------------------------------ 從目錄到本文
 

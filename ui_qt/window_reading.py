@@ -1,6 +1,6 @@
-"""閱讀版面（本文「顯示」選單）：窄一點置中的一欄、寬一點的行距，不畫校對標記，← → 換章，Esc 離開。
+"""閱讀版面（本文右上角的開關）：窄一點置中的一欄、寬一點的行距，校對標記、內文空格、章節標記都不畫，← → 換章，Esc 離開。
 
-跟平常是同一個本文區（捲動、選取、複製、縮放、目錄、內文空格都照舊），只是不能打字：← → 拿來換章。
+跟平常是同一個本文區（捲動、選取、複製、縮放、目錄都照舊），只是不能打字：← → 拿來換章。
 開關只換版面，本文一個字都不動，畫面最上面還是同一行。清單和閱讀版面不同時出現：打開任何一張清單就離開閱讀版面，
 關掉尋找再回來。MainWindow 的一部分（mixin），只用 MainWindow 的屬性與方法。"""
 
@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QHBoxLayout, QPushButton
 class ReadingMixin:
     def _build_reading(self, foot_layout: QHBoxLayout):
         """本文底列最左邊的「上一章」「下一章」。"""
-        self._reading = False               # 現在是不是閱讀版面；沒開檔時選單上勾著也不算
+        self._reading = False               # 現在是不是閱讀版面；沒開檔時開關開著也不算
         self._before_reading = None         # 進閱讀版面之前開著哪一張清單，離開時還原
         self._read_before_find = False      # 從閱讀版面打開尋找：關掉尋找時回來
         self._came_from = None              # 進來之前、剛進來時畫面最上面各是哪裡
@@ -25,14 +25,14 @@ class ReadingMixin:
         self.editor.edit_refused.connect(lambda: self._show_status("閱讀版面不能編輯；按 Esc 離開"))
 
     def _on_reading_chosen(self, on: bool):
-        """使用者自己開關：選單收起來，焦點到本文，方向鍵馬上能用。"""
-        self.view_button.menu().close()
+        """使用者自己開關：焦點到本文，方向鍵馬上能用。"""
         self.editor.setFocus()
         self._show_status("閱讀版面：← → 換章，Esc 離開" if on else "已離開閱讀版面")
 
     def _fit_reading(self, *_args):
-        """選單勾著、也開著檔案才是閱讀版面。"""
-        on = self.reading_action.isChecked() and self._document_open
+        """開關開著、也開著檔案才是閱讀版面。"""
+        on = self.reading_button.isChecked() and self._document_open
+        self.view_button.setEnabled(self._document_open and not on)
         if on == self._reading:
             return
         top = self.editor.top_place()
@@ -44,6 +44,10 @@ class ReadingMixin:
                 self._set_active_side_panel(None)
         self._reading = on
         self.proof_marks.set_on(self.proof_action.isChecked() and not on)
+        self.editor.set_show_whitespace(self.whitespace_action.isChecked() and not on)
+        if self._show_title_markers != (self.markers_action.isChecked() and not on):
+            self._show_title_markers = not self._show_title_markers
+            self._refresh_title_formats()
         self.editor.set_reading(on)
         for button in (self.previous_button, self.next_button):
             button.setVisible(on)
@@ -65,7 +69,7 @@ class ReadingMixin:
             self._came_from = top, self.editor.top_place()
 
     def leave_reading(self):
-        self.reading_action.setChecked(False)
+        self.reading_button.setChecked(False)
 
     # ------------------------------------------------------------------ 換章
 

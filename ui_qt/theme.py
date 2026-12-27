@@ -39,10 +39,13 @@ TAB_H_LOW, TAB_H_PLAIN_LOW = 71, 42               # 視窗矮的時候
 BADGE = 18                                        # 筆數的圓角底
 
 # ---------------------------------------------------------------- 字型（依序補字：前一個沒有的字由後一個補）
-UI_FONTS = ("Microsoft JhengHei UI", "Segoe UI")
+# 都用系統裡的，沒裝 Noto Sans 就整個介面是正黑體。字型微調見 fonts.py
+UI_FONTS = ("Noto Sans TC", "Noto Sans SC", "Microsoft JhengHei UI", "Segoe UI")
 # TC 缺很多簡體字，同一個家族的 SC 補得齊；兩個都沒裝就整份用正黑體，不會落到系統隨便挑的字型
 BODY_FONTS = ("Noto Serif TC", "Noto Serif SC", "Microsoft JhengHei UI")
 NOTE_FONTS = ("DFKai-SB", "KaiTi") + BODY_FONTS
+# 半粗：Noto Sans TC 沒有 600 這一級，Qt 會抓成最細的那一種，介面字一律用 700；Noto Serif 有 600
+UI_STRONG, BODY_STRONG = 700, 600
 BODY_PX = 17                                      # 本文 100%；行高用字型自然行高
 TITLE_SCALE = 1.32                                # 章名＝本文的幾倍（17 → 22）
 VOLUME_SCALE = 1.12                               # 本文裡的卷、部標題（17 → 19），次要字色
@@ -253,12 +256,15 @@ STYLESHEET_IMAGES = {
 IMAGE_PX = 12
 
 
-def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
+def build_stylesheet(t: Tokens, images: dict | None = None, system_corners: bool = False) -> str:
     """images：STYLESHEET_IMAGES 的名稱 → 圖檔路徑；沒給的留空（只檢查文字的測試）。
+    system_corners：選單、下拉清單的圓角和框由 Windows 畫（popups.py），這裡就不畫，內容的位置一樣。
 
     Qt 樣式表的坑：只要對 ::drop-down 這類子元件定義任何一條規則，整塊就交給樣式表畫，
     不會退回原生的箭頭，所以箭頭一定要自己給圖。"""
     img = {name: (images or {}).get(name, "") for name in STYLESHEET_IMAGES}
+    popup_frame = (f"border: none; border-radius: 0; padding: {S4 + LINE}px;" if system_corners else
+                   f"border: {LINE}px solid {t.edge}; border-radius: {R_MD}px; padding: {S4}px;")
     return f"""
     * {{
         font-family: {font_css(UI_FONTS)}, sans-serif;
@@ -306,18 +312,18 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
 
     /* ---------------- 純顯示的文字：不用主色、不上底色 */
     #columnTitle, #sectionTitle, QLabel#blockHead, QLabel[marked="true"] {{
-        font-weight: 600;
+        font-weight: {UI_STRONG};
     }}
     #stateText {{
         color: {t.sub};
     }}
     /* 詢問：粗體寫發生什麼、檔名、內文；詳細資料是可以複製的原文 */
     #progressName {{
-        font-weight: 600;
+        font-weight: {UI_STRONG};
     }}
     #askHeadline, #dialogHeadline {{
         font-size: {FS_LG}px;
-        font-weight: 600;
+        font-weight: {UI_STRONG};
     }}
     #askText[quiet="true"] {{
         color: {t.sub};
@@ -344,7 +350,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
     #smallTitle {{
         font-size: {FS_SM}px;
-        font-weight: 600;
+        font-weight: {UI_STRONG};
     }}
     /* 視窗裡預覽文字的地方：稿紙色。框起來的一塊、貼齊兩側的一段 */
     #previewBox {{
@@ -365,7 +371,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
     #previewLine[added="true"] {{      /* 程式要加上去的字 */
         color: {t.pencil};
-        font-weight: 600;
+        font-weight: {UI_STRONG};
     }}
     #stateWarn {{                    /* 尋找的狀態列：要使用者處理的，前面有提醒圖示 */
         font-size: {FS_SM}px;
@@ -376,10 +382,10 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     /* 清單最上面的說明行、空的狀態 */
     #okLabel {{
         color: {t.ok};
-        font-weight: 600;
+        font-weight: {UI_STRONG};
     }}
     #warnLabel {{
-        font-weight: 600;
+        font-weight: {UI_STRONG};
     }}
     #menuHead {{
         background: transparent;
@@ -390,7 +396,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
     #placeChapter {{
         font-family: {font_css(BODY_FONTS)};
-        font-weight: 600;
+        font-weight: {BODY_STRONG};
     }}
 
     /* ---------------- 按鈕：淡底＋本文色；滑過、按下只加深底色 */
@@ -412,7 +418,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
     QPushButton:checked, QPushButton:checked:hover {{
         background: {t.switched};
-        font-weight: 600;
+        font-weight: {UI_STRONG};
     }}
     QPushButton:disabled {{
         background: {t.control_off};
@@ -462,7 +468,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
         background: {t.paper};
         border: {LINE}px solid {t.key};
         color: {t.key};
-        font-weight: 600;
+        font-weight: {UI_STRONG};
         min-height: {CTL - 2 * LINE}px;
         padding: 0 {S12 - LINE}px;
     }}
@@ -630,7 +636,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QLineEdit#bookTitle {{
         font-family: {font_css(BODY_FONTS)};
         font-size: {SERIF_PX}px;
-        font-weight: 600;
+        font-weight: {BODY_STRONG};
     }}
     QLineEdit#bookField[role="author"] {{
         color: {t.sub};
@@ -744,8 +750,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
     QComboBox QAbstractItemView {{
         background: {t.paper};
-        border: {LINE}px solid {t.edge};
-        padding: {S4}px;
+        {popup_frame}
     }}
     QComboBox QAbstractItemView::item {{
         min-height: {ROW}px;
@@ -795,9 +800,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     /* ---------------- 選單：打勾在左邊，滑過加淡底 */
     QMenu {{
         background: {t.paper};
-        border: {LINE}px solid {t.edge};
-        border-radius: {R_MD}px;
-        padding: {S4}px;
+        {popup_frame}
         menu-scrollable: 1;         /* 螢幕放不下時捲動，不拆成好幾欄（分組標題會跟項目分開） */
     }}
     QMenu::item {{
@@ -856,7 +859,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     }}
     QTabBar::tab:selected {{
         border-bottom-color: {t.key};
-        font-weight: 600;
+        font-weight: {UI_STRONG};
     }}
 
     /* ---------------- 目錄、清單、表格：滑過淡底、選到用選取色，字不變色（目錄整列由 toc_tree.TocTree 畫） */
@@ -1037,7 +1040,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None) -> str:
     QLabel#dropZoneTitle, QLabel#stateTitle {{
         font-family: {font_css(BODY_FONTS)};
         font-size: {SERIF_PX}px;
-        font-weight: 600;
+        font-weight: {BODY_STRONG};
         background: transparent;
     }}
     QLabel#dropZoneText {{

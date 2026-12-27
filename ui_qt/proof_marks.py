@@ -11,7 +11,7 @@ from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import QApplication, QPushButton, QToolTip, QWidget
 
-from . import i18n
+from . import fonts, i18n
 from .text_positions import PositionMap
 from .theme import CTL_XS, FS_SM, LINE, NOTE_COLUMN, NOTE_FONTS, NOTE_PX, R_SM, S4, S8, S24, active_tokens
 
@@ -229,7 +229,7 @@ class ProofMarks(QWidget):
         font = QFont()
         font.setFamilies(list(NOTE_FONTS))
         font.setPixelSize(NOTE_PX)
-        font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
+        font.setHintingPreference(fonts.hinting())
         return font
 
     def _text_left(self) -> int:

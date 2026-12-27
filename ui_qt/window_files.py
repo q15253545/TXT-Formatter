@@ -482,7 +482,7 @@ class FilesMixin:
         if self._document_open or not self._has_document():
             return
         self._document_open = True
-        self.reading_action.setChecked(False)       # 正在打字、剛貼上：接著還要編輯
+        self.reading_button.setChecked(False)       # 正在打字、剛貼上：接著還要編輯
         self.export_records.clear()
         self.input_file = ""
         self.detected_encoding = "utf-8"
@@ -1060,10 +1060,8 @@ class FilesMixin:
         """上方的匯出檔名。大檔打字之後目錄還沒更新時先照舊的目錄寫（改書名的每個字都會來這裡，不能每次等目錄）；
         真的匯出前會更新目錄，目錄一更新這裡就跟著重寫。"""
         self._export_name_timer.stop()
-        if self._document_open:
-            self.export_name.set_name(self._export_name(refresh=False), folder=self.export_split)
-        else:
-            self.export_name.set_name(None)
+        name = self._export_name(refresh=False) if self._document_open else ""
+        self.export_name.set_name(name, folder=self.export_split)
 
     def _suggest_export_filename(self, refresh: bool = True) -> str:
         if not self.metadata_bar.book_title():

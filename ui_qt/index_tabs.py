@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QWidget
 from . import i18n, icons
 from .theme import (
     BADGE, FOCUS, FS, FS_SM, LINE, R_IN, R_MD, S4, S8, S12, TAB, TAB_BAR, TAB_BAR_SM, TAB_H, TAB_H_LOW, TAB_H_PLAIN,
-    TAB_H_PLAIN_LOW, TAB_ON, TAB_ON_SM, TAB_SM, active_tokens, blend,
+    TAB_H_PLAIN_LOW, TAB_ON, TAB_ON_SM, TAB_SM, UI_STRONG, active_tokens, blend,
 )
 from .widgets import qcolor
 
@@ -147,7 +147,7 @@ class IndexTab(QAbstractButton):
             zone = QRectF(center - FS, rect.top(), 2 * FS, rect.height())
         font = QFont(self.font())
         font.setPixelSize(FS)
-        font.setWeight(QFont.Weight.Bold if on else QFont.Weight.Normal)
+        font.setWeight(QFont.Weight(UI_STRONG) if on else QFont.Weight.Normal)
         painter.setFont(font)
         painter.setPen(QColor(tokens.ink if enabled else tokens.faint))
         y = zone.center().y() - line * len(text) / 2
@@ -309,6 +309,9 @@ class IndexTabs(QWidget):
             self.update()
 
     def paintEvent(self, _event):
+        # 沒開檔時標籤都停用、外框是淡的，旁邊這條線跟著淡
+        tokens = active_tokens()
+        color = tokens.edge if any(tab.isEnabled() for tab in self.buttons.values()) else tokens.line
         painter = QPainter(self)
-        painter.fillRect(self.width() - LINE, 0, LINE, self.height(), QColor(active_tokens().edge))
+        painter.fillRect(self.width() - LINE, 0, LINE, self.height(), QColor(color))
         painter.end()

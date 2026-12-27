@@ -1,5 +1,6 @@
 """視窗最上方：操作、書籍資料、匯出檔名三組，每一組不拆開。
 
+沒開檔時只有操作，開檔或直接打字之後書籍資料和匯出檔名才出現。
 放得下就全部同一列；放不下先把匯出檔名換到自己的一列，再換書籍資料；視窗窄於 NARROW_BELOW 固定三列。
 只看寬度和實際內容決定，沒有另外的門檻，拖視窗時每個寬度只有一種排法，不會來回跳。
 在書籍資料裡打字時不換列，離開欄位才重新判斷。"""
@@ -46,7 +47,7 @@ class ExportName(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(S8)
-        self.caption = QLabel("尚未開啟檔案")
+        self.caption = QLabel("匯出檔名")
         self.caption.setObjectName("fileLabel")
         layout.addWidget(self.caption)
         self.settings_button = QPushButton("格式…")
@@ -60,20 +61,12 @@ class ExportName(QWidget):
         self.dirty_mark = DirtyMark()
         layout.addWidget(self.dirty_mark)
         layout.addStretch(1)
-        self._dirty = False
-        self._open = None
-        self.set_name(None)
+        self.set_dirty(False)
 
-    def set_name(self, name: str | None, folder: bool = False):
-        """name：匯出的檔名（每章一個檔時是資料夾名稱）；None＝沒有開檔。"""
-        is_open = name is not None
-        i18n.set_text(self.caption, ("匯出資料夾" if folder else "匯出檔名") if is_open else "尚未開啟檔案")
-        self.name_label.setText(name or "")
-        if is_open != self._open:
-            self._open = is_open
-            for widget in (self.settings_button, self.name_label):
-                widget.setVisible(is_open)
-        self.set_dirty(self._dirty)
+    def set_name(self, name: str, folder: bool = False):
+        """name：匯出的檔名（每章一個檔時是資料夾名稱）；沒有開檔是空的。"""
+        i18n.set_text(self.caption, "匯出資料夾" if folder else "匯出檔名")
+        self.name_label.setText(name)
         self.resized.emit()
 
     def set_inline(self, inline: bool):
@@ -88,16 +81,12 @@ class ExportName(QWidget):
         return self.name_label.text()
 
     def set_dirty(self, dirty: bool):
-        self._dirty = dirty
-        self.dirty_mark.setVisible(dirty and bool(self._open))
+        self.dirty_mark.setVisible(dirty)
 
     def wanted_width(self) -> int:
         """檔名完整顯示、「未匯出」也放得下需要的寬度。"""
-        width = self.caption.sizeHint().width()
-        if self._open:
-            width += sum(S8 + widget.sizeHint().width()
-                         for widget in (self.settings_button, self.name_label, self.dirty_mark))
-        return width
+        return self.caption.sizeHint().width() + sum(
+            S8 + widget.sizeHint().width() for widget in (self.settings_button, self.name_label, self.dirty_mark))
 
 
 class TopBar(QWidget):
@@ -116,13 +105,26 @@ class TopBar(QWidget):
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
         self._low = False
+        self._open = False
+        book.hide()
+        export.hide()
         self._decided = (1, -1)                 # （幾列, 在哪個寬度決定的）
         for group in (book, export):
             group.resized.connect(self.refresh)
 
+    def set_open(self, is_open: bool):
+        """有沒有開檔：書籍資料、匯出檔名沒有開檔時沒有東西可寫，不顯示。"""
+        if is_open != self._open:
+            self._open = is_open
+            self.book.setVisible(is_open)
+            self.export.setVisible(is_open)
+            self.refresh()
+
     # ------------------------------------------------------------------ 幾列、多高
 
     def rows_for(self, width: int) -> int:
+        if not self._open:
+            return 1
         if width < NARROW_BELOW:
             return 3
         if self.book.is_editing() and self._decided[1] == width:
@@ -181,6 +183,12 @@ class TopBar(QWidget):
         first, last = self.start.sizeHint().width(), self.end.sizeHint().width()
         place(self.start, 0, S16, first)
         place(self.end, 0, width - S16 - last, last)
+        if self._open:
+            self._arrange_book(place, rows, width, first, last)
+        if changed:
+            self.rows_changed.emit()
+
+    def _arrange_book(self, place, rows, width, first, last):
         left, right = S16 + first + S16, width - S16 - last - S16
         if rows == 3:
             place(self.book, 1, S16, width - 2 * S16)
@@ -193,8 +201,6 @@ class TopBar(QWidget):
             place(self.export, 0, self._line_x + LINE + S16, right - self._line_x - LINE - S16)
         else:
             place(self.export, rows - 1, S16, width - 2 * S16)
-        if changed:
-            self.rows_changed.emit()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -214,7 +220,7 @@ class TopBar(QWidget):
         line = QColor(tokens.line)
         rows, _width = self._decided
         heights = self._heights(rows, self._low)
-        if rows == 1:
+        if rows == 1 and self._open:
             painter.fillRect(self._line_x, (HEAD - CTL_SM) // 2, LINE, CTL_SM, line)
         for index in range(1, rows):
             painter.fillRect(0, sum(heights[:index]), self.width(), LINE, line)

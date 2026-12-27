@@ -351,6 +351,13 @@ class WindowLayoutMixin:
         self._place_timer.setSingleShot(True)
         self._place_timer.setInterval(0)
         self._place_timer.timeout.connect(self._on_toc_shape_changed)
+        # 目錄捲動、變高變矮、換了內容：等這一輪都定下來再看目前這一章看不看得到，途中不會閃一下
+        self._locate_timer = QTimer(self)
+        self._locate_timer.setSingleShot(True)
+        self._locate_timer.setInterval(0)
+        self._locate_timer.timeout.connect(self._fit_locate)
+        self.tree.verticalScrollBar().valueChanged.connect(lambda _value: self._locate_timer.start())
+        self.tree.verticalScrollBar().rangeChanged.connect(lambda _least, _most: self._locate_timer.start())
         self.toc_view_button, menu = self._view_button("目錄的顯示")
         self.toc_compact_action = menu.addAction("只顯示章號")
         self.toc_compact_action.setCheckable(True)
@@ -463,12 +470,13 @@ class WindowLayoutMixin:
         self.markers_action = menu.addAction("章節標記")
         self.markers_action.setCheckable(True)
         self.markers_action.toggled.connect(self._on_markers_toggled)
-        menu.addSeparator()
-        self.reading_action = menu.addAction("閱讀版面")
-        self.reading_action.setCheckable(True)
-        self.reading_action.toggled.connect(self._fit_reading)
-        self.reading_action.triggered.connect(self._on_reading_chosen)
         self._body_header_layout.addWidget(self.view_button)
+        self.reading_button = QPushButton("閱讀版面")
+        self.reading_button.setProperty("ctl", "sm")
+        self.reading_button.setCheckable(True)
+        self.reading_button.toggled.connect(self._fit_reading)
+        self.reading_button.clicked.connect(self._on_reading_chosen)
+        self._body_header_layout.addWidget(self.reading_button)
         layout.addWidget(self._body_header)
 
         self.body_notices = BodyNotices()
@@ -578,10 +586,11 @@ class WindowLayoutMixin:
 
     def _set_document_actions_enabled(self, enabled: bool):
         for widget in (self.one_click_button, self.save_button, self.rescan_button, self.toc_fold_button,
-                       self.toc_view_button, self.toc_top_button, self.toc_bottom_button, self.view_button,
+                       self.toc_view_button, self.toc_top_button, self.toc_bottom_button, self.reading_button,
                        *self.index_tabs.buttons.values()):
             widget.setEnabled(enabled)
         self.metadata_bar.set_document(enabled)
+        self.top_bar.set_open(enabled)
         self._fit_state_page()
         if not enabled:
             if self._reading or self._panel_key not in (None, "find"):
@@ -637,6 +646,7 @@ class WindowLayoutMixin:
             if panel.isHidden() == (key == self._panel_key):
                 panel.setVisible(key == self._panel_key)
         self.columns.show_columns(listing=shown is not None, toc=toc, narrow=self._narrow)
+        self._locate_timer.start()
         with_toc = self._narrow and self.tree.isEnabled() and self._document_open
         self.index_tabs.set_narrow(self._narrow, with_toc)
         self.index_tabs.set_active(shown or (TOC_TAB if with_toc else None))
@@ -673,7 +683,7 @@ class WindowLayoutMixin:
     def _open_pending_side_panel(self):
         """開檔後，把上次開著的清單打開。"""
         key, self._pending_side_panel = self._pending_side_panel, None
-        if self.reading_action.isChecked():       # 閱讀版面沒有清單：離開時再打開
+        if self.reading_button.isChecked():       # 閱讀版面沒有清單：離開時再打開
             self._before_reading = key
         elif key in self.side_panels and self._panel_key is None:
             front = self._toc_in_front
@@ -719,7 +729,7 @@ class WindowLayoutMixin:
                 self.editor.setFocus()
             if self._read_before_find:
                 self._read_before_find = False
-                self.reading_action.setChecked(True)
+                self.reading_button.setChecked(True)
         self.editor.setExtraSelections([])
 
     def _find_open(self) -> bool:

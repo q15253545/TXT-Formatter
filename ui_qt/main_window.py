@@ -43,7 +43,7 @@ from core.persistence import (
 )
 from core.title_blocks import TEMPLATE_LABELS, TEMPLATES, block_rule, template
 
-from . import app_log, checks, dialogs, i18n, icons, toc_ops
+from . import app_log, checks, dialogs, i18n, icons, popups, toc_ops
 from .app_log import action, timed
 from .background import BackgroundJobs, menu_open
 from .help_dialog import HelpDialog
@@ -283,7 +283,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         icons.clear_icon_cache()
         images = {name: icons.icon_file_path(icon, getattr(tokens, color), IMAGE_PX)
                   for name, (icon, color) in STYLESHEET_IMAGES.items()}
-        QApplication.instance().setStyleSheet(build_stylesheet(tokens, images))
+        QApplication.instance().setStyleSheet(build_stylesheet(tokens, images, popups.system_corners()))
         # 自己取色的元件（圖示、自繪、預覽）：主視窗和開著的工具視窗（非模式，換主題時可能開著）
         for window in (self, *getattr(self, "_tool_dialogs", {}).values()):
             refresh_theme(window)
@@ -674,7 +674,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
     @action
     def _on_whitespace_toggled(self, enabled: bool):
         """本文上緣「顯示」的內文空格；說明只在使用者自己切換時寫在狀態文字（triggered）。"""
-        self.editor.set_show_whitespace(enabled)
+        self.editor.set_show_whitespace(enabled and not self._reading)
 
     def _on_format_option_toggled(self, label: str, on: bool, description: str):
         """排版設定的開關：切換之後說一句它會做什麼（開關本身不放滑鼠提示）。"""
@@ -1295,7 +1295,9 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         粗體與隱藏標記都是照「目錄記的行號」畫的。使用者打字多了幾行之後
         直接重畫，粗體會落在錯的行——實測在開頭多打兩行再縮放字級，粗體跑到
         新打的第一行和一行正文上，真正的章節標題反而變細；隱藏的 [::] 也會
-        因此露出來。"""
+        因此露出來。還沒有本文時沒有標題可畫，也不重建：空目錄寫的是「開啟檔案後顯示章節」。"""
+        if self._on_page():
+            return
         if self._toc_text_version != self._text_version:
             self._sync_raw_lines()
             self._rebuild_toc()
@@ -1397,7 +1399,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
 
     def _on_markers_toggled(self, shown: bool):
         """切換只影響顯示，一個字都不會動到。"""
-        self._show_title_markers = shown
+        self._show_title_markers = shown and not self._reading
         self._refresh_title_formats()
         self._show_status("已顯示章節標記（章節標記定義見說明）" if shown else "已隱藏章節標記")
 

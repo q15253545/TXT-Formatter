@@ -25,13 +25,13 @@ from PySide6.QtWidgets import (
 from core.encoding import strip_invisible_chars
 from core.title_markers import EXPORT_MARKER_REGEX
 
-from . import i18n, icons
+from . import fonts, i18n, icons, popups
 from .app_log import guarded
 from .background import note_input
 from .text_positions import PositionMap
 from .theme import (
     BAR, CTL, CTL_SM, CTL_XS, DOT, FOCUS, FS_SM, ICON, IMAGE_PX, LINE, R_IN, R_SM, READ_BLANK, READ_GAP, READ_LINE, S4, S8, S12, S16,
-    S24, SWITCH_H, SWITCH_W, active_tokens,
+    S24, SWITCH_H, SWITCH_W, UI_STRONG, active_tokens,
 )
 
 
@@ -256,7 +256,7 @@ class ToggleSwitch(QCheckBox):
             left = MARK_W
         painter.setPen(QColor(tokens.ink if enabled else tokens.faint))
         font = QFont(self.font())
-        font.setWeight(QFont.Weight.DemiBold if self._marked else font.weight())
+        font.setWeight(QFont.Weight(UI_STRONG) if self._marked else font.weight())
         painter.setFont(font)
         text_rect = QRectF(left, 0, max(0.0, track.left() - _TOGGLE_GAP - left), self.height())
         text = painter.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, int(text_rect.width()))
@@ -464,11 +464,9 @@ class AppWidgetPolisher(QObject):
     整個程式（含之後才開的對話框、右鍵選單、下拉選單）都要處理，所以用
     全域事件過濾器，不必在每個建立元件的地方各改一次。
 
-    1. 字型完整微調（hinting）：中文字筆畫才會對齊像素、不糊。只在程式
-       啟動時設定 app 字型不夠——樣式表在 Polish 之後還會再發一次字型變更、
-       重新計算字型，這個設定就被丟掉，選單、下拉清單會退回模糊的
-       預設值（實機逐一追過事件）。所以 FontChange 也要攔：只在不是完整
-       微調時才補設，補設後的那次 FontChange 就不會再動作，不會無限循環。
+    1. 字型微調（hinting）照 fonts.hinting()。只在程式啟動時設定 app 字型不夠——樣式表在 Polish 之後
+       還會再發一次字型變更、重新計算字型，這個設定就被丟掉。所以 FontChange 也要攔：只在不一樣時
+       才補設，補設後的那次 FontChange 就不會再動作，不會無限循環。
     2. 下拉框改用 QStyledItemDelegate：預設的 delegate 會忽略樣式表的
        ::item 規則（列高、圓角、hover 底色都吃不到），選單就只剩系統原生
        那種擠在一起、目前項目外面套一個黑框的樣子。
@@ -484,9 +482,8 @@ class AppWidgetPolisher(QObject):
     9. 鍵盤焦點框（FocusRing）：最後一次操作是鍵盤才畫，用滑鼠就收起來。
     10. 進度條只有一條細線，數字寫在它上面的文字裡。
     11. 使用者一操作就通知背景工作讓路（background.note_input）。
-    12. 主視窗裡焦點在按鈕上時，Enter 等於按下去：Qt 只有對話框裡的按鈕會這樣，主視窗只認空白鍵。"""
-
-    _HINTING = QFont.HintingPreference.PreferFullHinting
+    12. 主視窗裡焦點在按鈕上時，Enter 等於按下去：Qt 只有對話框裡的按鈕會這樣，主視窗只認空白鍵。
+    13. 選單、下拉清單、滑鼠提示的外框交給系統畫（popups）。"""
 
     _KINDS = {QEvent.Type.Polish, QEvent.Type.FontChange, QEvent.Type.Show, QEvent.Type.KeyPress,
               QEvent.Type.MouseButtonPress}
@@ -556,14 +553,27 @@ class AppWidgetPolisher(QObject):
         if kind == QEvent.Type.Show:
             if i18n.is_simplified() and watched.isWindow():
                 i18n.retranslate(watched)
+            if watched.isWindow() and popups.is_popup(watched):
+                popups.dress(watched)
             return False
-        font = watched.font()
-        if font.hintingPreference() != self._HINTING:
-            font.setHintingPreference(self._HINTING)
-            watched.setFont(font)
+        self._fit_hinting(watched)
         if kind == QEvent.Type.Polish:
+            if watched.isWindow() and popups.is_popup(watched):
+                popups.prepare(watched)
             self._polish(watched)
         return False
+
+    @staticmethod
+    def _fit_hinting(widget):
+        font = widget.font()
+        if font.hintingPreference() != fonts.hinting():
+            font.setHintingPreference(fonts.hinting())
+            widget.setFont(font)
+
+    def refit_hinting(self):
+        """換到顯示比例不同的螢幕：重套樣式表時，自己有樣式表的元件（本文）字型沒變、不會有通知，這裡全部對一次。"""
+        for widget in QApplication.allWidgets():
+            self._fit_hinting(widget)
 
     @staticmethod
     def _polish(watched):
@@ -1593,7 +1603,7 @@ class Segmented(QWidget):
         return font
 
     def _fit(self):
-        metrics = QFontMetrics(self._font(QFont.Weight.DemiBold))
+        metrics = QFontMetrics(self._font(QFont.Weight(UI_STRONG)))
         self._cell = max(metrics.horizontalAdvance(self.label(name)) for _key, name in self._options) + 2 * self._pad
         self.setFixedSize(self._cell * len(self._options) + 2 * self._INSET, self._height)
 
@@ -1654,7 +1664,7 @@ class Segmented(QWidget):
         painter.drawRoundedRect(self._cell_rect(self._position).adjusted(half, half, -half, -half), R_IN, R_IN)
         for index, (key, name) in enumerate(self._options):
             painter.setPen(QColor(tokens.ink if enabled and key != self._blocked else tokens.faint))
-            painter.setFont(self._font(QFont.Weight.DemiBold if key == self._value else QFont.Weight.Normal))
+            painter.setFont(self._font(QFont.Weight(UI_STRONG) if key == self._value else QFont.Weight.Normal))
             painter.drawText(self._cell_rect(index), Qt.AlignmentFlag.AlignCenter, self.label(name))
         painter.end()
 
