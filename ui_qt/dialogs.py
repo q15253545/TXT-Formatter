@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel
 from core.file_io import can_retry, describe_file_error
 
 from . import i18n
-from .theme import LINE, S4, S8, S12, S16, active_tokens, rgba
+from .theme import LINE, S4, S8, S12, S16, active_tokens
 from .widgets import WrapAnywhereLabel, fit_combo, qcolor
 from .window_common import encoding_label
 from .window_frame import FitScroll, add_button, dialog_frame, largest_size, place_near_top
@@ -55,7 +55,7 @@ class _Veil(QWidget):
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), qcolor(rgba(active_tokens().veil, 0.38)))
+        painter.fillRect(self.rect(), qcolor(active_tokens().cover))
         painter.end()
 
 

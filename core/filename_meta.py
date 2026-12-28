@@ -156,12 +156,16 @@ def build_smart_filename(fields: dict, template: str) -> str:
         return text or values.get("title") or "未命名"
 
     name = render(fields)
-    # Windows allows 255 characters per name (leave room for "- 複製" and the like): shorten the title first,
-    # so the latest chapter and the author stay in the name
-    title = fields.get("title") or ""
-    while len(name) > FILENAME_MAX_LENGTH and len(title) > 1:
-        title = title[:max(1, len(title) - (len(name) - FILENAME_MAX_LENGTH) - 1)]
-        name = render(dict(fields, title=title + "…"))
+    # Windows allows 255 characters per name (leave room for "- 複製" and the like): shorten the longer of title and
+    # author (nearly always the title), so the latest chapter and the short one stay whole
+    kept = {key: fields.get(key) or "" for key in ("title", "author")}
+    shown = dict(fields)
+    while len(name) > FILENAME_MAX_LENGTH and max(map(len, kept.values())) > 1:
+        shorter, longer = sorted(kept, key=lambda key: (len(kept[key]), key == "title"))
+        size = len(kept[longer])
+        kept[longer] = kept[longer][:max(1, size - (len(name) - FILENAME_MAX_LENGTH) - 1, min(len(kept[shorter]), size - 1))]
+        shown[longer] = kept[longer] + "…"
+        name = render(shown)
     return _FILENAME_UNSAFE_REGEX.sub("_", name[:FILENAME_MAX_LENGTH]) + ".txt"
 
 

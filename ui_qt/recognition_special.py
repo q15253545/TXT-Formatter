@@ -3,7 +3,7 @@
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from core.chapter_parse import SPECIAL_LEVELS, SPECIAL_WORDS, heading_word, word_key
+from core.chapter_parse import SPECIAL_LEVELS, SPECIAL_WORDS, word_key
 from core.user_rules import SPECIAL_WORD_MAX, special_word_rule, special_word_variants
 
 from . import i18n
@@ -211,8 +211,7 @@ class SpecialPage(PanelScroll):
     def refresh(self):
         """每一種目前的設定與本文有幾行。"""
         counts: dict = {}
-        for _row, known, clean in self._dialog.heading_rows or ():
-            key = heading_word(clean)
+        for _row, known, _clean, key in self._dialog.heading_rows or ():
             if key is not None:
                 counts.setdefault(key, [0, 0])[0 if known else 1] += 1
         for key, row in self.rows.items():

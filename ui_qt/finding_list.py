@@ -14,20 +14,19 @@ from dataclasses import dataclass
 from PySide6.QtCore import (
     QAbstractListModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, QRectF, Qt, QTimer, Signal,
 )
-from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QFontMetrics, QPainter, QPen, QRegion
+from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QRegion
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QFrame, QListView, QScrollBar, QToolTip, QWidget
 
 from . import fonts, i18n, icons
 from .theme import (
-    CTL_SM, CTL_XS, FOCUS, FS, FS_SM, ICON, IMAGE_PX, LINE, R_IN, R_SM, ROW, ROW_2, S4, S8, S12, S16, UI_STRONG,
-    active_tokens, blend,
+    CTL_SM, CTL_XS, FOCUS, FS, FS_SM, ICON, IMAGE_PX, LH, LINE, R_IN, R_SM, ROW, ROW_2, S4, S8, S12, S16, UI_STRONG, active_tokens,
 )
 from .widgets import qcolor
 
 CUT, NEW, HIT = "cut", "new", "hit"    # 內容那一行的字：劃掉的舊字、新字（紅色粗體）、尋找命中的（加底色）；其他是 ""
 
 TEXT_LEFT = S16 + ICON + S8           # 字從哪裡開始（勾選框右邊）
-LINE_1, LINE_2, LINE_H = S4, S4 + S16 + S4, S16 + S4           # 兩行字的上緣、行高
+LINE_1, LINE_2 = S4, S4 + LH + S4      # 兩行字的上緣（ROW_2 就是照這個算的）
 _EXTRA_H = CTL_SM + S12                # 標題下面的條件列
 _MOVES = {Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_Home, Qt.Key.Key_End}
 _TIP_CHARS = 400
@@ -49,7 +48,7 @@ def paint_pieces(painter, widget, pieces, rect: QRect, on: bool):
     tokens = active_tokens()
     x, right = rect.left(), rect.right() + 1
     for text, kind in pieces:
-        font = row_font(widget, FS, QFont.Weight.Bold if kind == NEW else QFont.Weight(UI_STRONG) if on else QFont.Weight.Normal)
+        font = row_font(widget, FS, QFont.Weight(UI_STRONG) if on or kind == NEW else QFont.Weight.Normal)
         metrics = QFontMetrics(font)
         shown = metrics.elidedText(text, Qt.TextElideMode.ElideRight, right - x)
         wide = metrics.horizontalAdvance(shown)
@@ -68,19 +67,38 @@ def paint_pieces(painter, widget, pieces, rect: QRect, on: bool):
 
 
 def action_rect(widget, width: int, top: int, text: str) -> QRect:
-    """選取列上的單筆小按鈕：第二行的最右邊。width：看得到的寬度；top：那一列的上緣。"""
+    """選取列上的單筆小按鈕：第二行的最右邊、跟那一行置中。width：看得到的寬度；top：那一列的上緣。"""
     wide = QFontMetrics(row_font(widget, FS_SM)).horizontalAdvance(i18n.T(text)) + 2 * S8
-    return QRect(width - S8 - wide, top + LINE_2 - FOCUS, wide, CTL_XS)
+    return QRect(width - S8 - wide, top + LINE_2 + (LH - CTL_XS) // 2, wide, CTL_XS)
 
 
-def paint_action(painter, widget, rect: QRect, text: str, over: bool):
+def _button_shape(rect: QRect, *, left: bool, right: bool) -> QPainterPath:
+    """小按鈕的底：left、right 是那一邊有沒有圓角（兩顆併在一起時，相鄰的那一邊是直角）。"""
+    path = QPainterPath()
+    path.setFillRule(Qt.FillRule.WindingFill)
+    path.addRoundedRect(QRectF(rect), R_SM, R_SM)
+    if not left:
+        path.addRect(QRectF(rect.left(), rect.top(), R_SM, rect.height()))
+    if not right:
+        path.addRect(QRectF(rect.right() + 1 - R_SM, rect.top(), R_SM, rect.height()))
+    return path
+
+
+def paint_action(painter, widget, rect: QRect, text: str, over: bool, joined: bool = False):
+    """joined：右邊接著另一顆（paint_more）。"""
     tokens = active_tokens()
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(blend(tokens.ink, tokens.up, tokens.tint if over else 0)))
-    painter.drawRoundedRect(QRectF(rect), R_SM, R_SM)
+    painter.fillPath(_button_shape(rect, left=True, right=not joined), QColor(tokens.row_button(over)))
     painter.setPen(QColor(tokens.ink))
     painter.setFont(row_font(widget, FS_SM))
     painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, i18n.T(text))
+
+
+def paint_more(painter, rect: QRect, over: bool):
+    """小按鈕右邊的箭頭：這一筆的其他做法。"""
+    tokens = active_tokens()
+    painter.fillPath(_button_shape(rect, left=False, right=True), QColor(tokens.row_button(over)))
+    spot = QRect(rect.x() + (rect.width() - IMAGE_PX) // 2, rect.y() + (rect.height() - IMAGE_PX) // 2, IMAGE_PX, IMAGE_PX)
+    icons.make_icon("chevron-down", tokens.ink, IMAGE_PX).paint(painter, spot)
 
 
 def paint_meta(painter, widget, text: str, rect: QRect):
@@ -126,7 +144,7 @@ class _Rows(QAbstractListModel):
         return None
 
 
-class _BandBar(QScrollBar):
+class BandBar(QScrollBar):
     """捲軸後面接著畫分類標題的底：標題才會貼齊清單兩側，不會在捲軸前面斷掉。"""
 
     def __init__(self, view):
@@ -144,7 +162,7 @@ class _BandBar(QScrollBar):
 
 class FindingList(QListView):
     """source 要有：row_pieces(item) → [(字, ""／CUT／NEW)]、row_meta(item)、row_tip(item)、wants_tip(item)（第一行沒截掉也要提示）、
-    row_action(item)（單筆小按鈕的字，沒有就空的）、can_tick(item)、has_box(item)（現在不能勾的也畫出停用的勾選框）、is_ticked(item)、
+    row_action(item)（單筆小按鈕的字，沒有就空的）、row_more(item)（旁邊要不要箭頭）、can_tick(item)、has_box(item)（現在不能勾的也畫出停用的勾選框）、is_ticked(item)、
     item_detail(item)（目前這一筆展開的內容，高度固定的元件；沒有是 None）。
     一筆只有一行、自己分欄的（接續更新章節）：子類別改 ITEM_H、BOX_H，覆寫 header_note()、_paint_text()。"""
 
@@ -157,6 +175,7 @@ class FindingList(QListView):
     group_tick_requested = Signal(str)
     fold_requested = Signal(str, bool, bool)       # 哪一組、收合還是展開、要不要捲過去
     act_requested = Signal(object)     # 按了單筆的小按鈕
+    more_requested = Signal(object)    # 按了小按鈕旁邊的箭頭
     delete_requested = Signal()
     menu_requested = Signal(str, QPoint)           # 右鍵：分類標題的代號（按在一筆上是空的）、選單放哪裡
 
@@ -181,7 +200,7 @@ class FindingList(QListView):
         self._by_key = False               # 最後一次操作是鍵盤：停在標題上時要框出來
         self.setObjectName("findingList")
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setVerticalScrollBar(_BandBar(self))
+        self.setVerticalScrollBar(BandBar(self))
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -568,7 +587,7 @@ class FindingList(QListView):
     def _header_fill(self, g: int) -> str:
         tokens = active_tokens()
         over = self._hover is not None and self._hover[0] in ("header", "group-box") and self._hover[1] == g
-        return blend(tokens.ink, tokens.sheet, tokens.tint * (1.6 if over else 1))
+        return tokens.band(over)
 
     def paint_band(self, painter, g: int, top: int):
         """分類標題的底：不透明的淡底，上緣一條線；用鍵盤停在上面時框起來。寬度算到捲軸右邊。"""
@@ -638,12 +657,23 @@ class FindingList(QListView):
         text = self._source.row_action(item)
         if not text:
             return QRect()
-        return action_rect(self, self.viewport().width(), top, text)
+        rect = action_rect(self, self.viewport().width(), top, text)
+        return rect.translated(-CTL_XS - LINE, 0) if self._source.row_more(item) else rect
+
+    def _more_rect(self, item, top: int) -> QRect:
+        """接在小按鈕右邊的箭頭；沒有其他做法的沒有。"""
+        action = self._action_rect(item, top)
+        return QRect(action.right() + 1 + LINE, action.top(), CTL_XS, CTL_XS) if not action.isEmpty() and self._source.row_more(item) else QRect()
+
+    def more_spot(self) -> QPoint:
+        """箭頭的選單放在哪裡（螢幕座標）：箭頭的左下角。"""
+        rect = self._more_rect(self._current, self._item_top(*self._where[self._current]) - self._scroll())
+        return self.viewport().mapToGlobal(rect.bottomLeft() + QPoint(0, LINE))
 
     def _paint_item(self, painter, item, top: int):
         self._paint_fill(painter, item, top)
         source, over = self._source, self._hover is not None and self._hover[2] is item
-        spot = QPoint(S16, top + (LINE_1 if self.ITEM_H == ROW_2 else (self.ITEM_H - LINE_H) // 2) + (LINE_H - ICON) // 2)
+        spot = QPoint(S16, top + (LINE_1 if self.ITEM_H == ROW_2 else (self.ITEM_H - LH) // 2) + (LH - ICON) // 2)
         if source.can_tick(item):
             state = Qt.CheckState.Checked if source.is_ticked(item) else Qt.CheckState.Unchecked
             self._paint_box(painter, spot, state, over and self._hover[0] == "box")
@@ -660,7 +690,7 @@ class FindingList(QListView):
         if item in self._picked:
             fill = tokens.control_hover
         elif current:
-            fill = blend(tokens.sel, tokens.sheet, 0.5) if self._group is not None else tokens.sel
+            fill = tokens.sel_soft if self._group is not None else tokens.sel
         elif over:
             fill = tokens.control
         if fill is not None:
@@ -672,17 +702,20 @@ class FindingList(QListView):
         """勾選框右邊的字。"""
         source = self._source
         right = self.viewport().width() - S8
-        paint_pieces(painter, self, source.row_pieces(item), QRect(TEXT_LEFT, top + LINE_1, right - TEXT_LEFT, LINE_H), current)
+        paint_pieces(painter, self, source.row_pieces(item), QRect(TEXT_LEFT, top + LINE_1, right - TEXT_LEFT, LH), current)
         action = self._action_rect(item, top)
         if not action.isEmpty():
-            paint_action(painter, self, action, source.row_action(item), self._hover is not None and self._hover[0] == "action")
+            over, more = self._hover[0] if self._hover is not None else "", self._more_rect(item, top)
+            paint_action(painter, self, action, source.row_action(item), over == "action", not more.isEmpty())
+            if not more.isEmpty():
+                paint_more(painter, more, over == "more")
             right = action.left() - S8
-        paint_meta(painter, self, source.row_meta(item), QRect(TEXT_LEFT, top + LINE_2, right - TEXT_LEFT, LINE_H))
+        paint_meta(painter, self, source.row_meta(item), QRect(TEXT_LEFT, top + LINE_2, right - TEXT_LEFT, LH))
 
     # ------------------------------------------------------------------ 滑鼠
 
     def _hit(self, spot: QPoint) -> tuple:
-        """滑鼠指著什麼：（"header"／"group-box"／"item"／"box"／"action", 第幾組, 哪一筆）；都不是是 (None, -1, None)。"""
+        """滑鼠指著什麼：（"header"／"group-box"／"item"／"box"／"action"／"more", 第幾組, 哪一筆）；都不是是 (None, -1, None)。"""
         near_box = S16 - S4 <= spot.x() < TEXT_LEFT - S4
         for g, top in reversed(self.header_tops()):
             if top <= spot.y() < top + ROW:
@@ -697,6 +730,8 @@ class FindingList(QListView):
         item, top = self.groups[g].items[i], self._item_top(g, i) - self._scroll()
         if self._action_rect(item, top).contains(spot):
             return "action", g, item
+        if self._more_rect(item, top).contains(spot):
+            return "more", g, item
         if near_box and top + FOCUS <= spot.y() < top + self.BOX_H and self._source.can_tick(item):
             return "box", g, item
         return "item", g, item
@@ -719,7 +754,7 @@ class FindingList(QListView):
         spot = self._hit(event.position().toPoint())
         self._pressed = spot
         what, _g, item = spot
-        if item is None or what in ("box", "action"):
+        if item is None or what in ("box", "action", "more"):
             return
         if event.button() == Qt.MouseButton.RightButton:
             if item not in self._picked:
@@ -751,6 +786,8 @@ class FindingList(QListView):
             self.tick_requested.emit([item])
         elif what == "action":
             self.act_requested.emit(item)
+        elif what == "more":
+            self.more_requested.emit(item)
         elif what == "group-box":
             self.choose_group(self.groups[g].key)
             self.group_tick_requested.emit(self.groups[g].key)

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QTextEdit
 from core.filename_meta import FILENAME_VARIABLES
 
 from . import i18n
-from .theme import FOCUS, R_SM, S4, S8, active_tokens
+from .theme import FOCUS, LINE, R_SM, S4, S8, TAG_H, TAG_LINE, active_tokens
 from .widgets import qcolor
 
 _TYPE = QTextFormat.ObjectTypes.UserObject.value + 1
@@ -26,7 +26,6 @@ _OPEN, _CLOSE = "[", "]"
 _NAMES = dict(FILENAME_VARIABLES)
 _TOKEN = re.compile(r"\{([A-Za-z_]+)\}|\[|\]")
 _OBJECT = "\ufffc"
-_CHIP_H, _LINE = 20, 27                    # 標籤高、行高
 _EDGE_W = 3                                # 段落開頭、結尾的窄物件
 
 
@@ -63,9 +62,9 @@ class _Tags(QPyTextObject):
     def intrinsicSize(self, document, _position, form):
         name = form.property(_NAME)
         if name in (_OPEN, _CLOSE):
-            return QSizeF(_EDGE_W, _CHIP_H)
+            return QSizeF(_EDGE_W, TAG_H)
         width = QFontMetricsF(self._font(document)).horizontalAdvance(i18n.T(_NAMES[name]))
-        return QSizeF(width + 2 * S8 + 2 * FOCUS, _CHIP_H)
+        return QSizeF(width + 2 * S8 + 2 * FOCUS, TAG_H)
 
     def drawObject(self, painter, rect, document, _position, form):
         name = form.property(_NAME)
@@ -147,7 +146,7 @@ class TemplateEdit(QTextEdit):
         cursor.select(QTextCursor.SelectionType.Document)
         cursor.removeSelectedText()
         spacing = QTextBlockFormat()
-        spacing.setLineHeight(_LINE, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+        spacing.setLineHeight(TAG_LINE, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
         cursor.setBlockFormat(spacing)
         self._write(cursor, template)
         cursor.endEditBlock()
@@ -301,10 +300,10 @@ class TemplateEdit(QTextEdit):
     # ------------------------------------------------------------------ 樣子
 
     def _fit(self):
-        frame = self.height() - self.viewport().height() if self.isVisible() else 2 * (S4 + 1)
+        frame = self.height() - self.viewport().height() if self.isVisible() else 2 * (S4 + LINE)
         document = self.document()
         document.setTextWidth(max(1, self.viewport().width()))
-        height = max(_LINE, round(document.size().height())) + S8 + frame       # 標籤和虛線在字的下面，最後一行要多留一點
+        height = max(TAG_LINE, round(document.size().height())) + S8 + frame       # 標籤和虛線在字的下面，最後一行要多留一點
         if height != self.height():
             self.setFixedHeight(height)
             self.height_changed.emit()
@@ -342,7 +341,7 @@ class TemplateEdit(QTextEdit):
                 line = layout.lineAt(number)
                 first, last = max(start, line.textStart()), min(end, line.textStart() + line.textLength())
                 if first < last:
-                    y = shift + line.y() + line.ascent() + _CHIP_H // 2 - depth * (FOCUS + 1)       # 外層的在下面
+                    y = shift + line.y() + line.ascent() + TAG_H // 2 - depth * (FOCUS + LINE)       # 外層的在下面
                     painter.drawLine(round(line.cursorToX(first)[0]), round(y), round(line.cursorToX(last)[0]), round(y))
         painter.end()
 

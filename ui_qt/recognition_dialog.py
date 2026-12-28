@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.chapter_parse import (
-    DEFAULT_TITLE_TAIL_ALLOWED, MAX_TITLE_LENGTH, build_title_check, looks_like_heading, may_have_heading_word, title_tail_groups,
+    DEFAULT_TITLE_TAIL_ALLOWED, MAX_TITLE_LENGTH, build_title_check, heading_word, looks_like_heading, may_have_heading_word, title_tail_groups,
     weak_candidate_to_user_rule,
 )
 from core.persistence import save_user_chapter_rules
@@ -189,10 +189,6 @@ class RecognitionDialog(QDialog):
         self.tabs.addTab(self.special, "特殊標題")
         self.tabs.addTab(self.common, "共用設定")
         root.addWidget(self.tabs, 1)
-        # 章、卷兩頁長得一樣：一頁拖過的寬度，另一頁跟著一樣
-        for source, target in ((self.pages[CHAPTER], self.pages[VOLUME]), (self.pages[VOLUME], self.pages[CHAPTER])):
-            source.splitter.splitterMoved.connect(
-                lambda _pos, _index, source=source, target=target: target.splitter.setSizes(source.splitter.sizes()))
         self.slow_note = ConditionNote("")
         self.slow_note.label.setWordWrap(False)
         footer.addWidget(self.slow_note)
@@ -212,7 +208,7 @@ class RecognitionDialog(QDialog):
     # ------------------------------------------------------------------ 本文
 
     def _analyze(self, lines, known_rows):
-        """目錄裡的行，和本文裡像標題但沒進目錄的行：[(行號, 在不在目錄, 文字)]。內建的寫法、特殊標題的行數
+        """目錄裡的行，和本文裡像標題但沒進目錄的行：[(行號, 在不在目錄, 文字, 照哪個字算標題)]。內建的寫法、特殊標題的行數
         都從這份清單算，整份本文只看一次；其他寫法由 counts 在空檔算。"""
         self._lines = list(lines)
         self._known_rows = set(known_rows or ())
@@ -235,7 +231,7 @@ class RecognitionDialog(QDialog):
                     continue
                 clean, marker = strip_persistent_title_marker(line.strip())
                 if clean and marker != "exclude" and (known or looks_like_heading(clean, limit)):
-                    found.append((row, known, clean))
+                    found.append((row, known, clean, heading_word(clean)))
             yield
         self.heading_rows = found
         if not self._building:
@@ -293,6 +289,19 @@ class RecognitionDialog(QDialog):
             self.toggle_presets[key] = preset_rule(key)
         self.toggle_presets[key]["enabled"] = True
         return self.toggle_presets[key]
+
+    def snapshot(self) -> tuple:
+        """現在有哪些規則、各是什麼樣子（貼一行標題的「復原」用）。"""
+        rules = {level: list(rules) for level, rules in self.combos.items()}, list(self._plain)
+        return set(self.disabled), rules, [(rule, dict(rule)) for rule in rules[0][CHAPTER] + rules[0][VOLUME] + rules[1]]
+
+    def restore(self, before: tuple):
+        disabled, (combos, plain), looks = before
+        self.disabled, self.combos, self._plain = set(disabled), {level: list(rules) for level, rules in combos.items()}, list(plain)
+        for rule, look in looks:
+            rule.clear()
+            rule.update(look)
+        self.forgive()
 
     def managed_rules(self) -> list:
         rules = [dict(rule) for level in (CHAPTER, VOLUME) for rule in self.combos[level]]

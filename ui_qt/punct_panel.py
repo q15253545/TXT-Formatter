@@ -59,12 +59,12 @@ class PunctPanel(FindingPanel):
 
     def _set_types(self, types: set):
         self.types = set(types)
-        self._show_filters()
+        self._show_settings()
         self.settings_changed.emit()
 
     def _set_separator(self, separator: str | None):
         self.separator = separator
-        self._show_filters()
+        self._show_settings()
         self.settings_changed.emit()
 
     def _separators(self) -> dict:
@@ -85,14 +85,8 @@ class PunctPanel(FindingPanel):
             for action in actions:
                 action.setEnabled(False)
 
-    def filters(self) -> list:
-        off = [key for key in TYPES if key not in self.types and key not in DEFAULT_OFF]
-        shown = [(f"不含{_NAMES[key]}", lambda key=key: self._set_types(self.types | {key})) for key in off]
-        if len(off) > 3:
-            shown = [(f"不含 {len(off)} 種類型", self._all_types)]
-        if self.separator is not None:
-            shown.append((f"分隔線統一成 {self.separator * SEPARATOR_LENGTH}", lambda: self._set_separator(None)))
-        return shown
+    def narrowed(self) -> bool:
+        return not self.types >= set(TYPES) - DEFAULT_OFF or self.separator is not None
 
     def _all_types(self):
         self._set_types(set(TYPES) - DEFAULT_OFF | self.types)

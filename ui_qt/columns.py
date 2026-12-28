@@ -240,8 +240,8 @@ class PlaceBar(QWidget):
 
 
 class EncodingButton(MenuButton):
-    """本文下緣的讀取編碼：寫「UTF-8，CRLF」，點開換一種編碼重新讀檔。
-    沒有文字編碼可以換的（Word、EPUB、PDF、未命名文件）停用，只寫現在是什麼。"""
+    """本文下緣的讀取編碼：寫「UTF-8，CRLF」，點開換一種編碼重新讀檔。打勾的是使用者選的那一項：
+    自動判斷的勾在「自動（UTF-8）」，不會跳到判斷出來的那一種。沒有文字編碼可以換的（Word、EPUB、PDF、未命名文件）停用，只寫現在是什麼。"""
 
     chosen = Signal(str)
 
@@ -264,6 +264,7 @@ class EncodingButton(MenuButton):
         self._reason = ""              # 不能換的原因，寫在滑鼠提示
         self._brief = False
         self._wanted = True            # 閱讀版面不顯示
+        self._automatic = choices[0]
         self.set_choice(choices[0])
 
     def choice(self) -> str:
@@ -271,7 +272,9 @@ class EncodingButton(MenuButton):
 
     def set_choice(self, name: str):
         """程式設定目前是哪一種，不送出 chosen。"""
-        self._actions.get(name, next(iter(self._actions.values()))).setChecked(True)
+        self._actions.get(name, self._actions[self._automatic]).setChecked(True)
+        found = self._shown[0] if self.choice() == self._automatic else ""
+        i18n.set_text(self._actions[self._automatic], f"{self._automatic}（{found}）" if found else self._automatic)
 
     def show_encoding(self, encoding: str, line_ending: str, *, changeable: bool, reason: str = ""):
         self._shown = (encoding, line_ending)

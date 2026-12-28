@@ -1,18 +1,20 @@
 """上方的「書籍資料」那一組：書名、作者、狀態、最新卷、最新章，直接可以改（底線＝可以改）。
 
 開檔時自動帶入；最新卷、最新章照目錄填，使用者改過就不再覆蓋（set_last_found）。原始檔名滑過書名看得到。
-自己排位置：輸入欄寬度跟著內容，書名、作者放不下時才縮（top_bar.py 先把整組換到自己的一列）。"""
+自己排位置：輸入欄寬度跟著內容，書名、作者放不下時才縮（top_bar.py 先把整組換到自己的一列），縮了的寫「…」。"""
 
 from PySide6.QtCore import QEvent, QSize, Qt, Signal
-from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit, QSizePolicy, QWidget
+from PySide6.QtGui import QFontMetrics, QPainter
+from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit, QSizePolicy, QStyle, QStyleOptionFrame, QWidget
 
 from . import i18n
 from .theme import CTL, S4, S8
 from .widgets import fit_combo
 
 STATUS_CHOICES = ["未指定", "未完結", "已完結"]
-_FIELD_EXTRA = 2 * S8 + 6         # 文字左右的內距，加上 QLineEdit 自己的留白與游標
+_TEXT_INSET = 2                   # QLineEdit 自己在文字左右留的
+_FIELD_EXTRA = 2 * (S8 + _TEXT_INSET) + 2         # 文字左右的內距、留白，加上游標
+_TITLE_MIN, _AUTHOR_MIN = 72, 56
 
 
 class BookField(QLineEdit):
@@ -38,6 +40,21 @@ class BookField(QLineEdit):
 
     def is_cut(self) -> bool:
         return self.width() < QFontMetrics(self.font()).horizontalAdvance(self.text()) + _FIELD_EXTRA
+
+    def paintEvent(self, event):
+        """放不下、又不是在編輯：寫到「…」為止。Qt 的輸入欄只會從中間切斷，看不出後面還有字。"""
+        if self.hasFocus() or not self.is_cut():
+            super().paintEvent(event)
+            return
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        painter = QPainter(self)
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_PanelLineEdit, option, painter, self)
+        room = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self).adjusted(_TEXT_INSET, 0, -_TEXT_INSET, 0)
+        painter.setPen(option.palette.color(self.foregroundRole()))
+        painter.drawText(room, self.alignment() | Qt.AlignmentFlag.AlignVCenter,
+                         self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, room.width()))
+        painter.end()
 
     def fill(self, text: str):
         """程式帶入內容：放不下時看得到的是開頭，不是結尾。"""
@@ -79,11 +96,11 @@ class MetadataBar(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.filename = ""         # 原始檔名（合併的是「合併 3 個檔案」）；沒開檔是空的
         self.size_text = ""
-        self.title_input = BookField("書名", 72, object_name="bookTitle", parent=self)
+        self.title_input = BookField("書名", _TITLE_MIN, object_name="bookTitle", parent=self)
         self.author_label = QLabel("作者", self)
         self.author_label.setObjectName("fileLabel")
         self.author_label.hide()
-        self.author_input = BookField("作者", 56, 320, parent=self)
+        self.author_input = BookField("作者", _AUTHOR_MIN, parent=self)
         self.author_input.setProperty("role", "author")
         self.status_combo = QComboBox(self)
         self.status_combo.addItems(STATUS_CHOICES)
@@ -107,35 +124,34 @@ class MetadataBar(QWidget):
         return any(field.hasFocus() for field in self._fields)
 
     def _parts(self) -> list:
-        """由左到右：（元件, 跟左邊的距離, 需要的寬度, 放不下時最多縮到多窄）。"""
-        parts = [(self.title_input, 0, self.title_input.wanted_width(), 72)]
+        """由左到右：（元件, 跟左邊的距離, 需要的寬度）。"""
+        parts = [(self.title_input, 0, self.title_input.wanted_width())]
         gap = S8 + S4
         if not self.author_label.isHidden():
-            parts.append((self.author_label, gap, self.author_label.sizeHint().width(), 0))
+            parts.append((self.author_label, gap, self.author_label.sizeHint().width()))
             gap = 0
-        parts.append((self.author_input, gap, self.author_input.wanted_width(), 56))
-        parts.append((self.status_combo, S8, self.status_combo.minimumWidth(), 0))
-        parts.append((self.last_vol_label, S8, self.last_vol_label.wanted_width(), 0))
-        parts.append((self.last_ch_label, S4, self.last_ch_label.wanted_width(), 0))
+        parts.append((self.author_input, gap, self.author_input.wanted_width()))
+        parts.append((self.status_combo, S8, self.status_combo.minimumWidth()))
+        parts.append((self.last_vol_label, S8, self.last_vol_label.wanted_width()))
+        parts.append((self.last_ch_label, S4, self.last_ch_label.wanted_width()))
         return parts
 
     def wanted_width(self) -> int:
         """每一欄都不切字需要的寬度。"""
-        return sum(gap + width for _widget, gap, width, _least in self._parts())
+        return sum(gap + width for _widget, gap, width in self._parts())
 
     def sizeHint(self):
         return QSize(self.wanted_width(), CTL)
 
     def _arrange(self):
-        parts = self._parts()
-        over = sum(gap + width for _w, gap, width, _l in parts) - self.width()
-        # 放不下：只縮書名和作者，照各自的寬度分攤；數字和狀態維持完整
-        soft = [(width - least) if least else 0 for _w, _gap, width, least in parts]
-        room = sum(soft)
+        # 放不下：只縮書名和作者，狀態和卷、章不動。作者至少分到三分之一，書名用不完的也給它，短的那一欄就不會被長的拖累
+        title, author = self.title_input.wanted_width(), self.author_input.wanted_width()
+        room = self.width() - self.wanted_width() + title + author
+        shares = {self.author_input: min(author, max(_AUTHOR_MIN, room // 3, room - title))}
+        shares[self.title_input] = min(title, max(_TITLE_MIN, room - shares[self.author_input]))
         x = 0
-        for (widget, gap, width, _least), spare in zip(parts, soft):
-            if over > 0 and room:
-                width -= min(spare, -(-over * spare // room))
+        for widget, gap, width in self._parts():
+            width = shares.get(widget, width)
             x += gap
             widget.setGeometry(x, 0, width, self.height())
             x += width

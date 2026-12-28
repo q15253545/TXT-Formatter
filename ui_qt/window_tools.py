@@ -32,7 +32,7 @@ from .insert_title_dialog import InsertTitleDialog
 from .progress import Progress
 from .script_convert_dialog import ScriptConvertDialog
 from .recognition_dialog import RecognitionDialog
-from .theme import active_tokens, rgba
+from .theme import active_tokens
 from .widgets import qcolor
 from .window_common import (
     AUTO_TOC_REFRESH_SECONDS, _chapter_line_mapper, remember_line_rows, same_row,
@@ -76,7 +76,7 @@ class _Cover(QWidget):
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), qcolor(rgba(active_tokens().desk, 0.45)))
+        painter.fillRect(self.rect(), qcolor(active_tokens().cover_soft))
         painter.end()
 
 

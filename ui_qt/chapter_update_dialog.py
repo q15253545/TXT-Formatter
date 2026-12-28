@@ -267,5 +267,8 @@ class ChapterUpdateDialog(QDialog):
     def row_action(self, _row) -> str:
         return ""
 
+    def row_more(self, _row) -> bool:
+        return False
+
     def item_detail(self, _row):
         return None

@@ -296,7 +296,8 @@ class FilesMixin:
         raise EncodingMismatch(encoding, count, _readable_choices(path, encoding))
 
     def _read_or_ask(self, path: str, encoding: str | None, purpose: str, progress, *, lossy: bool = False):
-        """讀一個檔，有問題就問到底（再試一次、換編碼、輸入密碼）；目前的本文都不動。encoding：None＝自動判斷。
+        """讀一個檔，有問題就問到底（再試一次、換編碼、輸入密碼）；目前的本文都不動。encoding：None＝自動判斷；
+        讀到的編碼是不是使用者選的記在 _read_picked。
         回傳（文字, 解不開的字數, 編碼）；沒有要開是 None；要換一個檔案是 OTHER_FILE。"""
         name, title = os.path.basename(path), _TITLES[purpose]
         password, asked = "", False
@@ -310,6 +311,7 @@ class FilesMixin:
                 read = self._read_document(path, codec, password=password, report=report, lossy=lossy)
                 if read is None:
                     self._show_status("已取消開啟")
+                self._read_picked = encoding is not None
                 return read
             except PdfPasswordError:
                 progress.pause()
@@ -395,6 +397,7 @@ class FilesMixin:
         self.export_records.clear()
         self.input_file = path
         self.detected_encoding = encoding
+        self._encoding_picked = merged is None and self._read_picked
         self.raw_lines = content.split("\n")
         self.auto_titles = {}
         self.force_lv1_chapters = set()
@@ -486,6 +489,7 @@ class FilesMixin:
         self.export_records.clear()
         self.input_file = ""
         self.detected_encoding = "utf-8"
+        self._encoding_picked = False
         self._epub_info = None
         self._cut_tail_read = False
         # 從網頁貼來的文字常帶 BOM、零寬字元：跟開檔一樣先拿掉
@@ -535,14 +539,24 @@ class FilesMixin:
 
     @action
     def _on_encoding_changed(self, choice: str):
-        """換編碼＝整份重新讀檔，會丟掉目前的修改，所以要先問過。"""
+        """換編碼＝整份重新讀檔，會丟掉目前的修改，所以要先問過。跟現在讀的是同一種（「自動」判斷出來也是它）就只換打勾。"""
         if not self.input_file:
             return
-        if self._confirm_discard_changes(ENCODING):
-            self.load_file_path(self.input_file, encoding=ENCODING_CODECS.get(choice), purpose=ENCODING)
-        # 沒有換成（使用者取消、檔案讀不到、編碼不符選了不開）：選單要轉回原本的編碼，
-        # 不然打勾的跟實際讀的不一致。有換成時這裡得到的就是新的編碼。
-        self.encoding_button.set_choice(self._encoding_name("自動"))
+        wanted = ENCODING_CODECS.get(choice)
+        try:
+            same = (wanted or smart_detect_encoding(self.input_file)) == self.detected_encoding
+        except _READ_ERRORS:
+            same = False                      # 讀不到：下面重新讀的時候會問
+        if same:
+            self._encoding_picked = wanted is not None
+        elif self._confirm_discard_changes(ENCODING):
+            self.load_file_path(self.input_file, encoding=wanted, purpose=ENCODING)
+        # 沒有換成（使用者取消、檔案讀不到、編碼不符選了不開）：打勾要轉回原本的，不然跟實際讀的不一致。
+        self._tick_encoding()
+
+    def _tick_encoding(self):
+        """選單打勾使用者選的那一項；自動判斷的勾「自動」。"""
+        self.encoding_button.set_choice(self._encoding_name("自動") if self._encoding_picked else "自動")
 
     def _encoding_name(self, fallback: str) -> str:
         """目前這個檔的編碼在選單上的名稱；選單裡沒有的（Word、EPUB…）回傳 fallback。"""
@@ -551,9 +565,9 @@ class FilesMixin:
     def _show_encoding(self, line_ending: str, fixed: str = ""):
         """本文下緣的讀取編碼。line_ending 是空的＝Word、EPUB、PDF，讀出來就是 Unicode；
         fixed：不能換編碼的原因，寫在滑鼠提示。"""
-        self.encoding_button.set_choice(self._encoding_name("自動"))
         self.encoding_button.show_encoding(self._encoding_name(self.detected_encoding.upper()), line_ending,
                                            changeable=not fixed, reason=fixed)
+        self._tick_encoding()
 
     # ------------------------------------------------------------------ 合併多個檔案
 

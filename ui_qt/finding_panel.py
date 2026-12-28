@@ -1,4 +1,4 @@
-"""一張檢查清單（左欄）：標題列與「選項」、目前的篩選、說明行、列表、底列的動作與上一筆／下一筆，還有哪幾筆勾著。
+"""一張檢查清單（左欄）：標題列與「選項」、只檢查選取的章、說明行、列表、底列的動作與上一筆／下一筆，還有哪幾筆勾著。
 
 各種檢查共用（非正文 ad_panel.AdPanel、標點 punct_panel.PunctPanel…）：每一種只寫自己的分類、每一列寫什麼、怎麼處理。
 檢查結果由主視窗（window_findings.py）從 self.checks 拿來給 show_result；這裡不改本文，要處理哪幾筆用 process_requested 送出去。
@@ -7,7 +7,7 @@
 
 from bisect import bisect_left, bisect_right
 
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
 from . import checks, i18n, icons
@@ -15,7 +15,7 @@ from .finding_list import CUT, NEW, FindingList, Group
 from .proof_marks import Mark
 from .theme import CTL_SM, ICON, S4, S8, S12, S16, S24, active_tokens
 from .widgets import (
-    IconButton, MenuButton, Spinner, StayOpenMenu, flow_container, make_column_foot, make_column_header, menu_heading,
+    FlowLayout, IconButton, MenuButton, Spinner, StayOpenMenu, make_column_foot, make_column_header, menu_heading,
 )
 
 _LINE_CHARS = 200          # 一列最多畫幾個字；再長也放不下
@@ -133,8 +133,33 @@ class ConditionSpin(QSpinBox):
         self.finished.emit()
 
 
-class _FilterChip(MenuButton):
-    """目前的一項篩選，點了取消：帶選單的按鈕那個樣子，箭頭換成 ✕。"""
+class _MessageLayout(FlowLayout):
+    """說明行：一句話、一顆按鈕。放得下時按鈕靠右；清單窄、放不下就換到下一行，對齊那句話的字。"""
+
+    def _do_layout(self, rect, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        area = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
+        said, *button = self._visible_items()
+        size = said.sizeHint().boundedTo(QSize(area.width(), said.sizeHint().height()))
+        height = size.height()
+        places = [(said, QRect(area.topLeft(), size))]
+        if button:
+            own = button[0].sizeHint()
+            if size.width() + S8 + own.width() <= area.width():
+                height = max(height, own.height())
+                places = [(said, QRect(area.x(), area.y() + (height - size.height()) // 2, size.width(), size.height())),
+                          (button[0], QRect(QPoint(area.x() + area.width() - own.width(), area.y() + (height - own.height()) // 2), own))]
+            else:
+                places.append((button[0], QRect(QPoint(area.x() + ICON + S8, area.y() + height + S4), own)))
+                height += S4 + own.height()
+        if not test_only:
+            for item, place in places:
+                item.setGeometry(place)
+        return margins.top() + height + margins.bottom()
+
+
+class _ScopeChip(MenuButton):
+    """只檢查選取的章，點了取消：帶選單的按鈕那個樣子，箭頭換成 ✕。"""
 
     _ARROW = "x"
 
@@ -202,14 +227,25 @@ class FindingPanel(QWidget):
         header_layout.addWidget(self.options_button)
         outer.addWidget(header)
 
-        # 篩選不是預設時列在標題下面，點了取消
-        self._chips, self._chip_layout = flow_container(h_spacing=S4, v_spacing=S4)
-        self._chip_layout.setContentsMargins(S12, 0, S12, S8)
-        outer.addWidget(self._chips)
+        # 只檢查選取的章時寫在標題下面，點了取消。類型、排序這些設定只在「選項」前面加點
+        self._scope_row = QWidget()
+        scope_row = QHBoxLayout(self._scope_row)
+        scope_row.setContentsMargins(S12, 0, S12, S8)
+        self.scope_chip = _ScopeChip("")
+        self.scope_chip.clicked.connect(lambda: self.scope_requested.emit(False))
+        scope_row.addWidget(self.scope_chip)
+        scope_row.addStretch(1)
+        outer.addWidget(self._scope_row)
 
         self._message = QWidget()
-        row = QHBoxLayout(self._message)
-        row.setContentsMargins(S16, 0, S12, S8)
+        policy = self._message.sizePolicy()
+        policy.setHeightForWidth(True)
+        self._message.setSizePolicy(policy)
+        line = _MessageLayout(self._message)
+        line.setContentsMargins(S16, 0, S12, S8)
+        said = QWidget()
+        row = QHBoxLayout(said)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(S8)
         self._spinner = Spinner()
         self._message_icon = QLabel()
@@ -220,7 +256,8 @@ class FindingPanel(QWidget):
         row.addWidget(self._spinner)
         row.addWidget(self._message_icon)
         row.addWidget(self._message_label, 1)
-        row.addWidget(self._message_button)
+        line.addWidget(said)
+        line.addWidget(self._message_button)
         outer.addWidget(self._message)
         self._message_action = lambda: None
 
@@ -255,6 +292,7 @@ class FindingPanel(QWidget):
         self.list.group_tick_requested.connect(self.toggle_group)
         self.list.fold_requested.connect(self._on_fold)
         self.list.act_requested.connect(lambda item: self.process_requested.emit([item]))
+        self.list.more_requested.connect(self._show_more)
         self.list.delete_requested.connect(self._on_delete_key)
         self.list.menu_requested.connect(self._show_menu)
         outer.addWidget(self.list, 1)
@@ -327,6 +365,13 @@ class FindingPanel(QWidget):
         """選取列上的小按鈕。"""
         return ""
 
+    def row_more(self, item) -> bool:
+        """小按鈕旁邊要不要箭頭：這一筆還有別的做法（fill_more）。"""
+        return False
+
+    def fill_more(self, menu: QMenu, item):
+        """箭頭的選單裡，小按鈕那個動作和「這本書不再提示」中間的。"""
+
     def run_label(self, items: list) -> str:
         """底列的主要按鈕。"""
         return f"處理 {len(items):,} {self.UNIT}"
@@ -355,9 +400,9 @@ class FindingPanel(QWidget):
         """標在那一行的哪幾段（起, 迄）；空的是整行。"""
         return (item.span,) if item.span else ()
 
-    def filters(self) -> list:
-        """目前不是預設的篩選：（文字, 怎麼取消）。"""
-        return []
+    def narrowed(self) -> bool:
+        """「選項」裡有會讓清單少列的設定（關掉幾種類型…）：按鈕前面加點。"""
+        return False
 
     def fill_options(self, menu: QMenu):
         """「選項」選單裡，範圍和排序以外的。"""
@@ -636,7 +681,7 @@ class FindingPanel(QWidget):
             self._sort = state["sort"]
         self._rebuild(self.list.current())
 
-    # ------------------------------------------------------------------ 說明行、空的狀態、篩選
+    # ------------------------------------------------------------------ 說明行、空的狀態、選項的點
 
     def _show_texts(self):
         busy = self._result is None and not self.failed
@@ -661,7 +706,7 @@ class FindingPanel(QWidget):
             self._empty_action = self._fill_line(state[:5], self._empty_icon, self._empty_label, self._empty_button)
             i18n.set_text(self._empty_note, state[5] if len(state) > 5 else "")
             self._empty_note.setVisible(len(state) > 5)
-        self._show_filters()
+        self._show_settings()
 
     @staticmethod
     def _write(label: QLabel, text: str, name: str):
@@ -682,26 +727,13 @@ class FindingPanel(QWidget):
         button.setVisible(bool(action))
         return slot
 
-    def _show_filters(self):
-        wanted = self.filters() if self._result is not None else []
+    def _show_settings(self):
+        """選項不是預設的加點；只檢查選取的章時寫出來（不記住、忘了關會漏看很多，所以不只是一個點）。"""
+        self.options_button.set_marked(self.narrowed() or self._sort != self.SORTS[0][0])
+        self._scope_row.setVisible(self._scope is not None)
         if self._scope is not None:
-            wanted.insert(0, (f"只檢查 {self._scope[1]:,} 章", lambda: self.scope_requested.emit(False)))
-        if self._sort != self.SORTS[0][0]:
-            wanted.append((f"依{dict(self.SORTS)[self._sort]}排序", lambda: self.set_sort(self.SORTS[0][0])))
-        texts = [text for text, _undo in wanted]
-        if texts != getattr(self, "_filter_texts", None):
-            self._filter_texts = texts
-            while self._chip_layout.count():
-                chip = self._chip_layout.takeAt(0).widget()
-                chip.hide()
-                chip.deleteLater()
-            for position, (text, _undo) in enumerate(wanted):
-                chip = _FilterChip(i18n.T(text))
-                chip.setAccessibleName(i18n.T(f"取消：{text}"))
-                chip.clicked.connect(lambda _checked=False, position=position: self._filter_undo[position]())
-                self._chip_layout.addWidget(chip)
-        self._filter_undo = [undo for _text, undo in wanted]
-        self._chips.setVisible(bool(wanted))
+            i18n.set_text(self.scope_chip, f"只檢查 {self._scope[1]:,} 章")
+            self.scope_chip.setAccessibleName(i18n.T(f"取消：只檢查 {self._scope[1]:,} 章"))
 
     # ------------------------------------------------------------------ 選項、右鍵
 
@@ -816,6 +848,17 @@ class FindingPanel(QWidget):
         menu.addAction("這本書不再提示" if len(items) == 1 else f"這本書不再提示這 {len(items):,} {self.UNIT}").triggered.connect(
             lambda: self.skip_requested.emit([self._cut.get(item, item) for item in items]))
 
+    def _show_more(self, item):
+        """小按鈕旁邊的箭頭。"""
+        self._menu = menu = QMenu(self)
+        menu.aboutToHide.connect(self._on_menu_hidden)
+        menu.addAction(self.row_action(item)).triggered.connect(lambda: self.process_requested.emit([item]))
+        self.fill_more(menu, item)
+        menu.addSeparator()
+        menu.addAction("這本書不再提示").triggered.connect(lambda: self.skip_requested.emit([self._cut.get(item, item)]))
+        i18n.retranslate(menu)
+        menu.popup(self.list.more_spot())
+
     def _on_menu_hidden(self):
         menu, self._menu = self._menu, None
         if menu is not None:
@@ -902,7 +945,6 @@ class FindingPanel(QWidget):
 
     def refresh_language(self):
         """列表是自己畫的、數字會變的文字：切換繁簡時重寫。"""
-        self._filter_texts = None
         for group in self.list.groups:
             if group.extra is not None:
                 i18n.retranslate(group.extra)

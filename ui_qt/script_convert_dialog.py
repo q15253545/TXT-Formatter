@@ -18,9 +18,9 @@ from core.script_convert import (
 )
 
 from . import i18n
-from .theme import LINE, S4, S8, S12, S16, SCROLL_W, active_tokens
+from .theme import LINE, PREVIEW_LINE, S4, S8, S12, S16, SCROLL_W, active_tokens
 from .widgets import IconTextButton, ScopeToggle, Segmented, ToggleSwitch, restyle
-from .window_frame import PREVIEW_LINE, FitScroll, WindowSize, add_button, dialog_frame, natural_height
+from .window_frame import FitScroll, WindowSize, add_button, dialog_frame, natural_height
 
 TO_TRAD, TO_SIMP = "trad", "simp"
 TRAD, TAIWAN, SIMP = BODY_SCRIPT_CHOICES

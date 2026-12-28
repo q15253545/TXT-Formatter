@@ -13,13 +13,12 @@ from PySide6.QtWidgets import QApplication, QPushButton, QToolTip, QWidget
 
 from . import fonts, i18n
 from .text_positions import PositionMap
-from .theme import CTL_XS, FS_SM, LINE, NOTE_COLUMN, NOTE_FONTS, NOTE_PX, R_SM, S4, S8, S24, active_tokens
+from .theme import CTL_XS, FS_SM, LINE, NOTE_COLUMN, NOTE_FONTS, NOTE_PX, R_SM, S4, S8, S24, STRIKE, active_tokens
+from .widgets import qcolor
 
 _LINE_H = CTL_XS                       # 旁註一行多高：跟按鈕同高，也跟 100% 時的本文行高一樣
 _RULE = S24 + S8                       # 旁註前面那條線多長
-_STRIKE = 1.5                          # 刪除線的粗細
-_FAINT = 0.62                          # 沒勾選的虛線多淡
-_WAVE = 3.0                            # 波浪線半個波多寬
+_WAVE, _WAVE_H = 3.0, 2.0              # 波浪線半個波多寬、控制點離中線多高
 
 
 @dataclass
@@ -60,7 +59,7 @@ def wave_path(left: float, right: float, y: float) -> QPainterPath:
     x, up = left, True
     while x < right:
         step = min(_WAVE, right - x)
-        path.quadTo(QPointF(x + step / 2, y + (-_WAVE if up else _WAVE) / 1.5), QPointF(x + step, y))
+        path.quadTo(QPointF(x + step / 2, y + (-_WAVE_H if up else _WAVE_H)), QPointF(x + step, y))
         x, up = x + step, not up
     return path
 
@@ -173,10 +172,10 @@ class ProofMarks(QWidget):
             painter.setPen(color)
             painter.drawText(QPointF(left, baseline), "↵")
             wide = QFontMetrics(self._editor.font()).horizontalAdvance("↵")
-            painter.fillRect(QRectF(left, baseline - line.ascent() * strike, wide, _STRIKE), color)
+            painter.fillRect(QRectF(left, baseline - line.ascent() * strike, wide, STRIKE), color)
             return
         if mark.style == Mark.MAYBE:
-            color.setAlphaF(_FAINT)
+            color = qcolor(active_tokens().mark_soft)
         if not mark.spans and not text:            # 整段要刪的裡面有空行：沒有字可以劃，不能當成補字
             return
         for start, end in mark.spans or ((len(text) - len(text.lstrip()), len(text.rstrip())),):
@@ -187,7 +186,7 @@ class ProofMarks(QWidget):
             line = layout.lineForTextPosition(first)
             at = origin.x() + line.cursorToX(first)[0]
             foot = min(origin.y() + line.y() + line.ascent() + S4, origin.y() + line.y() + line.height() - LINE)
-            painter.setPen(QPen(color, _STRIKE))
+            painter.setPen(QPen(color, STRIKE))
             painter.drawPolyline([QPointF(at - S4, foot), QPointF(at, foot - S8), QPointF(at + S4, foot)])
             return
         for number in range(layout.lineCount()):
@@ -199,7 +198,7 @@ class ProofMarks(QWidget):
             baseline = origin.y() + line.y() + line.ascent()
             below = min(baseline + S4, origin.y() + line.y() + line.height() - LINE)
             if style == Mark.CUT:
-                painter.fillRect(QRectF(left, baseline - line.ascent() * strike, right - left, _STRIKE), color)
+                painter.fillRect(QRectF(left, baseline - line.ascent() * strike, right - left, STRIKE), color)
             elif style == Mark.MAYBE:
                 painter.setPen(QPen(color, LINE, Qt.PenStyle.DashLine))
                 painter.drawLine(QPointF(left, below), QPointF(right, below))
@@ -347,9 +346,7 @@ class ProofMarks(QWidget):
         tokens = active_tokens()
         box = self._stamp_box(note)
         half = LINE / 2
-        edge = QColor(tokens.mark)
-        edge.setAlphaF(0.45)
-        painter.setPen(QPen(edge, LINE))
+        painter.setPen(QPen(qcolor(tokens.stamp_edge), LINE))
         painter.setBrush(QColor(tokens.mark if note.current else tokens.sheet if self._hover is note.marks[0].item else tokens.paper))
         painter.drawRoundedRect(box.adjusted(half, half, -half, -half), R_SM, R_SM)
         painter.setPen(QColor(tokens.paper if note.current else tokens.mark))

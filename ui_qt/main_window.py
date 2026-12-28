@@ -21,7 +21,7 @@ import time
 from collections import Counter
 
 from PySide6.QtCore import QItemSelectionModel, QPoint, QProcess, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QTextCharFormat, QTextCursor, QTextFormat
+from PySide6.QtGui import QColor, QDesktopServices, QTextCharFormat, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QApplication, QMainWindow, QTextEdit, QTreeWidget, QTreeWidgetItem
 
 from core.chapter_parse import DEFAULT_TITLE_TAIL_ALLOWED, MAX_TITLE_LENGTH, build_title_check
@@ -51,7 +51,7 @@ from .notices import DONE, HINT, fill
 from .options_panel import describe_options
 from .text_positions import PositionMap
 from .theme import (
-    BODY_FONTS, DEFAULT_THEME, IMAGE_PX, STYLESHEET_IMAGES, THEMES, TITLE_SCALE, VOLUME_SCALE, build_stylesheet,
+    BODY_FONTS, BODY_STRONG, DEFAULT_THEME, IMAGE_PX, STYLESHEET_IMAGES, THEMES, TITLE_SCALE, VOLUME_SCALE, build_stylesheet,
     font_css, set_active_tokens, theme_tokens,
 )
 from .toc_tree import TocTree
@@ -115,6 +115,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         self.title_tail_custom = ""     # 使用者在「標題結尾」分頁自己加的標點
         self.disabled_words = frozenset()           # 「辨識章節」關掉的章節單位、特殊標題
         self._cut_tail_read = False                 # 這次讀檔去掉了結尾不成字的位元組
+        self._read_picked = self._encoding_picked = False      # 編碼是使用者選的：剛讀的那個檔、開著的這一份
         self.special_levels = {}                    # 「辨識章節」改成卷或章的特殊標題（只記跟預設不同的）
         self.max_title_length = MAX_TITLE_LENGTH    # 「辨識格式 → 標題長度」
         self.filename_ongoing = DEFAULT_ONGOING_TEMPLATE     # 匯出檔名格式（連載中／未指定）
@@ -1323,7 +1324,7 @@ class MainWindow(PlaceMixin, ReadingMixin, ChecksMixin, FindingsMixin, FilesMixi
         document = self.editor.document()
         tokens = self.tokens
         title_format = QTextCharFormat()
-        title_format.setFontWeight(QFont.Weight.DemiBold)
+        title_format.setFontWeight(BODY_STRONG)
         title_format.setForeground(QColor(tokens.ink))
         # 樣式表用 px 指定字級，這時 pointSizeF() 是 -1；要照字型實際用的單位放大。
         base_font = self.editor.font()

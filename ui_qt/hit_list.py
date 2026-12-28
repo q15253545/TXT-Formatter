@@ -8,9 +8,9 @@ from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize
 from PySide6.QtWidgets import QAbstractItemView, QFrame, QListView, QStyle, QStyledItemDelegate
 
 from . import i18n
-from .finding_list import HIT, LINE_1, LINE_2, LINE_H, action_rect, paint_action, paint_meta, paint_pieces
+from .finding_list import HIT, LINE_1, LINE_2, action_rect, paint_action, paint_meta, paint_pieces
 from .finding_panel import FindingPanel
-from .theme import R_SM, ROW, ROW_2, S8, S16, active_tokens
+from .theme import LH, R_SM, ROW, ROW_2, S8, S16, active_tokens
 from .widgets import qcolor
 
 _LINE_AROUND = 400         # 一列最多看命中前後幾個字（一行可能有上萬字）
@@ -130,12 +130,12 @@ class HitList(QListView):
             painter.setBrush(qcolor(fill))
             painter.drawRoundedRect(QRectF(S8, top, width - S8, ROW_2), R_SM, R_SM)
         right = width - S8
-        paint_pieces(painter, self, self.pieces(row), QRect(S16, top + LINE_1, right - S16, LINE_H), current)
+        paint_pieces(painter, self, self.pieces(row), QRect(S16, top + LINE_1, right - S16, LH), current)
         box = self._action_box(row, top)
         if not box.isEmpty():
             paint_action(painter, self, box, self.action, self._over_action)
             right = box.left() - S8
-        paint_meta(painter, self, self.place(row), QRect(S16, top + LINE_2, right - S16, LINE_H))
+        paint_meta(painter, self, self.place(row), QRect(S16, top + LINE_2, right - S16, LH))
         painter.restore()
 
     # ---- 滑鼠、鍵盤

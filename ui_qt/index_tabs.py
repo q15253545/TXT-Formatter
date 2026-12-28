@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QWidget
 from . import i18n, icons
 from .theme import (
     BADGE, FOCUS, FS, FS_SM, LINE, R_IN, R_MD, S4, S8, S12, TAB, TAB_BAR, TAB_BAR_SM, TAB_H, TAB_H_LOW, TAB_H_PLAIN,
-    TAB_H_PLAIN_LOW, TAB_ON, TAB_ON_SM, TAB_SM, UI_STRONG, active_tokens, blend,
+    TAB_H_PLAIN_LOW, TAB_ON, TAB_ON_SM, TAB_SM, UI_STRONG, active_tokens,
 )
 from .widgets import qcolor
 
@@ -19,6 +19,7 @@ TOC = "toc"
 _SPIN_MS, _SPIN_STEP = 60, 24          # 轉圈：每幾毫秒轉幾度
 _MARK = 14                             # 打勾、轉圈的圖示
 _MAX_SHOWN = 999
+_LINES = 3                             # 有筆數的標籤分成幾行：兩個字、筆數
 
 
 def paint_count(painter, base_font, middle: QPointF, count: int):
@@ -32,9 +33,7 @@ def paint_count(painter, base_font, middle: QPointF, count: int):
     width = max(BADGE + FOCUS, painter.fontMetrics().horizontalAdvance(shown) + (2 * LINE if many else S8))
     pill = QRectF(middle.x() - width / 2, middle.y() - BADGE / 2, width, BADGE)
     painter.setPen(Qt.PenStyle.NoPen)
-    badge = QColor(tokens.key)
-    badge.setAlphaF(0.20)
-    painter.setBrush(badge)
+    painter.setBrush(qcolor(tokens.badge))
     painter.drawRoundedRect(pill, BADGE / 2, BADGE / 2)
     painter.setPen(qcolor(tokens.ink))
     painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, shown)
@@ -119,11 +118,7 @@ class IndexTab(QAbstractButton):
         outline.quadTo(left, bottom, left + R_MD, bottom)
         outline.lineTo(right, bottom)
         if enabled:
-            fill = tokens.sheet if on else tokens.tab
-            if self.isDown():
-                fill = blend(tokens.ink, fill, 0.16)
-            elif self.underMouse():
-                fill = blend(tokens.ink, fill, 0.06 if on else 0.09)
+            fill = tokens.tab_fill(on, self.underMouse(), self.isDown())
             closed = QPainterPath(outline)
             closed.closeSubpath()
             painter.fillPath(closed, QColor(fill))
@@ -142,7 +137,7 @@ class IndexTab(QAbstractButton):
         text = self.text()
         line = FS if low else BADGE
         if self.unit:
-            zone = QRectF(center - FS, rect.top() + (S4 if low else S12), 2 * FS, line * 3)
+            zone = QRectF(center - FS, rect.top() + (S4 if low else S12), 2 * FS, line * _LINES)
         else:
             zone = QRectF(center - FS, rect.top(), 2 * FS, rect.height())
         font = QFont(self.font())

@@ -9,14 +9,13 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from .theme import BAR, FOCUS, LINE, S4, S8, S12, S16, UI_STRONG, active_tokens
+from .theme import BAR, FOCUS, LINE, PREVIEW_LINE, S4, S8, S12, S16, UI_STRONG, active_tokens
 from .widgets import Divider, GripHandle, GripSplitter, PanelScroll
 
 # 使用者拉過的視窗大小：視窗代號 → [寬, 高]。主視窗開程式時從設定檔放進來，關閉時存回去
 sizes: dict = {}
 _TITLE_BAR = 32            # 還不知道這台電腦的標題列多高時先當成這麼高
 _LEAST = 160               # 螢幕再矮，視窗也至少這麼高（內容自己捲動）
-PREVIEW_LINE = 23         # 預覽文字的行高
 
 
 # ---------------------------------------------------------------- 按鈕列

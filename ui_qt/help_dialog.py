@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEd
 from . import i18n, icons
 from .index_tabs import paint_count
 from .proof_marks import wave_path
-from .theme import BODY_FONTS, BODY_PX, ICON, LINE, S4, S8, S12, S16, S24, active_tokens
+from .theme import BODY_FONTS, BODY_PX, ICON, LINE, S4, S8, S12, S16, S24, STRIKE, active_tokens
 from .top_bar import DirtyMark
 from .widgets import Divider, PanelScroll
 from .window_frame import WindowSize, add_button, dialog_frame
@@ -72,7 +72,7 @@ class _Sample(QWidget):
         painter.drawText(0, base, text)
         mark = QColor(tokens.mark)
         if self._kind == _CUT:
-            painter.fillRect(QRectF(0, base - metrics.strikeOutPos(), wide, 1.5), mark)
+            painter.fillRect(QRectF(0, base - metrics.strikeOutPos(), wide, STRIKE), mark)
         elif self._kind == _MAYBE:
             painter.setPen(QPen(mark, LINE, Qt.PenStyle.DashLine))
             painter.drawLine(0, base + S4, wide, base + S4)

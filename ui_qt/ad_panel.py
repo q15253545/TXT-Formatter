@@ -91,18 +91,15 @@ class AdPanel(FindingPanel):
 
     def _set_types(self, types: set):
         self.types = set(types)
-        self._show_filters()
+        self._show_settings()
         self.settings_changed.emit()
 
     def fill_options(self, menu):
         menu_heading(menu, i18n.T("類型"))
         self.add_types(menu, [(key, _NAMES[key], _HINTS.get(key, "")) for key in TYPES], lambda: self.types, self._set_types)
 
-    def filters(self) -> list:
-        off = [key for key in TYPES if key not in self.types]
-        if len(off) > 3:
-            return [(f"不含 {len(off)} 種類型", lambda: self._set_types(set(TYPES)))]
-        return [(f"不含{checks.AD_SHORT[key]}", lambda key=key: self._set_types(self.types | {key})) for key in off]
+    def narrowed(self) -> bool:
+        return self.types != set(TYPES)
 
     # ------------------------------------------------------------------ 每一筆
 

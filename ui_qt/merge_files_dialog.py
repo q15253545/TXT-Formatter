@@ -23,6 +23,7 @@ from .window_frame import PaperPreview, PreviewSplitter, WindowSize, add_button,
 _ORDER_W, _NAME_W, _COUNT_W, _NUMBER_W = 44, 258, 184, 72
 _NOTE_ROLE = Qt.ItemDataRole.UserRole + 200
 _FEWEST = 2
+_LEAST_ROWS = 3                 # 視窗再矮也看得到幾列
 
 
 @dataclass(eq=False)
@@ -81,7 +82,7 @@ class MergeTable(PreviewTable):
         self.setColumnWidth(1, _NAME_W)
         self.setColumnWidth(3, _COUNT_W)
         self.setItemDelegateForColumn(2, _WithNote(self))
-        self.setMinimumHeight(3 * ROW)
+        self.setMinimumHeight(_LEAST_ROWS * ROW)
         self._press = None             # 按下去的（第幾列, 位置）
         self._drop_at = None           # 拖著時：會放在第幾列前面
         self.tools = QWidget(self.viewport())

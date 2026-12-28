@@ -200,12 +200,13 @@ class WindowLayoutMixin:
         return button
 
     def _build_open_menu(self) -> QMenu:
-        """開啟檔案旁的箭頭：原始檔名與大小、複製檔名、接續更新章節、合併多個檔案、關閉檔案。"""
+        """開啟檔案旁的箭頭：原始檔名與大小、複製原始檔名、接續更新章節、合併多個檔案、關閉檔案。"""
         menu = QMenu(self)
         self.open_menu_name = MiddleElidedLabel()
+        self.open_menu_name.TAIL = _MENU_NAME_TAIL
         i18n.skip(self.open_menu_name)
         self._open_menu_name_action = menu_heading(menu, self.open_menu_name)
-        self.copy_name_action = menu.addAction("複製檔名")
+        self.copy_name_action = menu.addAction("複製原始檔名")
         self.copy_name_action.triggered.connect(
             lambda: QApplication.clipboard().setText(self.metadata_bar.filename))
         self._open_menu_separator = menu.addSeparator()
@@ -221,12 +222,12 @@ class WindowLayoutMixin:
     def _show_open_menu(self):
         bar = self.metadata_bar
         named = self._document_open and bool(bar.filename)
-        self.open_menu_name.setText(bar.filename)
+        self.open_menu_name.setText(f"{bar.filename}（{bar.size_text}）" if bar.size_text else bar.filename)
         self.open_menu_name.setMaximumWidth(_MENU_NAME_WIDTH)
+        self._open_menu_name_action.setData(bar.filename)          # 選單記著上次的寬度，項目變了才會重量
         for action in (self._open_menu_name_action, self._open_menu_separator):
             action.setVisible(named)
         self.copy_name_action.setVisible(named and bool(self.input_file))
-        self.copy_name_action.setText(f"複製檔名\t{bar.size_text}")
         self.update_chapters_action.setEnabled(self._has_document())
         self.close_file_action.setEnabled(self._document_open)
         self.open_menu.popup(self.open_menu_button.mapToGlobal(self.open_menu_button.rect().bottomLeft()))
@@ -833,3 +834,4 @@ class WindowLayoutMixin:
 
 
 _MENU_NAME_WIDTH = 300     # 選單最上面的檔名最寬多少，再長就省略中間
+_MENU_NAME_TAIL = 20       # 省略時後面留幾個字：作者、副檔名和檔案大小

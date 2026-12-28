@@ -12,7 +12,7 @@ import sys
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QMenu, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QMenu, QWidget
 
 from .theme import active_tokens
 
@@ -46,8 +46,22 @@ def prepare(widget: QWidget):
         widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
 
+def _fit_width(popup: QWidget):
+    """下拉清單跟按鈕一樣寬，按鈕比選項窄時選項會被截掉：放寬到每一項都完整（還沒畫出來，不會閃）。"""
+    view = popup.findChild(QAbstractItemView)
+    if view is None:
+        return
+    missing = view.sizeHintForColumn(0) - view.viewport().width()
+    if missing > 0:
+        screen = popup.screen().availableGeometry()
+        width = min(popup.width() + missing, screen.width())
+        popup.setGeometry(min(popup.x(), screen.x() + screen.width() - width), popup.y(), width, popup.height())
+
+
 def dress(widget: QWidget):
     """每次顯示：Qt 照樣式表的圓角設的遮罩拿掉（有遮罩系統就不給圓角，自己畫的圓角也會變鋸齒），框色照現在的主題。"""
+    if widget.inherits("QComboBoxPrivateContainer"):
+        _fit_width(widget)
     widget.clearMask()
     if not system_corners():
         return

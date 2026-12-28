@@ -17,14 +17,11 @@ from PySide6.QtWidgets import QApplication, QToolTip, QTreeWidget, QTreeWidgetIt
 from . import fonts, i18n, icons
 from .theme import (
     CTL_XS, FS, FS_SM, IMAGE_PX, LINE, NOTE_FONTS, NOTE_PX, R_SM, ROW, S4, S8, S12, S16, S24, UI_STRONG, active_tokens,
-    blend,
 )
 from .widgets import qcolor
 
 _MOVES = {Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_Home, Qt.Key.Key_End,
           Qt.Key.Key_Left, Qt.Key.Key_Right}
-_MARK = 12                 # 缺章的插入號
-_PICKED = 0.55             # 多選的底色：選取色疊幾成
 
 
 def _role(offset: int):
@@ -209,7 +206,7 @@ class TocTree(QTreeWidget):
         alone = here and not picked and self._picked > 0
         fill = outline = None
         if picked and many and not here:
-            fill = blend(tokens.sel, tokens.sheet, _PICKED)
+            fill = tokens.sel_soft
         elif picked or (here and not alone):
             fill = tokens.sel
         elif hovered:
@@ -240,9 +237,9 @@ class TocTree(QTreeWidget):
         font = self.row_font(index, bold=picked or here)
         painter.setFont(font)
         if gap:
-            icons.make_icon("insert-mark", tokens.mark, _MARK).paint(
-                painter, QRect(left, top + (ROW - _MARK) // 2, _MARK, _MARK))
-            left += _MARK + S4
+            icons.make_icon("insert-mark", tokens.mark, IMAGE_PX).paint(
+                painter, QRect(left, top + (ROW - IMAGE_PX) // 2, IMAGE_PX, IMAGE_PX))
+            left += IMAGE_PX + S4
         count = index.data(self.COUNT_ROLE)
         if count and not gap:
             small = QFont(self.font())

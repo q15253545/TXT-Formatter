@@ -37,7 +37,6 @@ _TITLE = r"(?P<title>\S(?:.{0,198}\S)?)"
 COLUMNS = ("frame", "prefix", "number", "unit", "sep", "title")
 # 積木組出來的正則都是安全的寫法：自訂規則比對時用標準 re（比有逾時保護的 regex 快）
 GENERATED_PATTERNS: set = set()
-CONFIDENCE_LEVELS = ("高", "中", "低")
 
 
 def options(column: str, level: int) -> tuple:
@@ -201,7 +200,7 @@ TEMPLATES = [
     ("volume_dash_chapter", 2, {"frame": ["無"], "prefix": ["N-"], "number": _ARABIC, "unit": ["無"],
                                 "sep": ["空格", "、", ".", "：", "·"], "title": "可有可無"}),
 ]
-# 選單上的名稱（跟自動名稱不同的才寫）
+# 目錄上方的提示怎麼稱呼
 TEMPLATE_LABELS = {"hash_number": "#1 標題", "english_chapter": "Chapter 1", "english_section": "Section 1",
                    "leading_unit_chapter": "章一 標題", "leading_unit_volume": "卷一 標題",
                    "english_volume": "Volume 1", "bracket_number": "(1) 標題、（一）", "dot_number": "1. 標題",
@@ -216,17 +215,6 @@ def template(template_id: str):
         if key == template_id:
             return level, {column: (list(value) if column != "title" else value) for column, value in blocks.items()}
     raise KeyError(template_id)
-
-
-def templates_by_confidence(level: int) -> list:
-    """[(信心, [(代號, 選單名稱), …]), …]：新增組合選單照信心分組。"""
-    groups = []
-    for grade in CONFIDENCE_LEVELS:
-        items = [(key, TEMPLATE_LABELS[key]) for key, template_level, blocks in TEMPLATES
-                 if template_level == level and confidence(blocks) == grade]
-        if items:
-            groups.append((grade, items))
-    return groups
 
 
 def blocks_from_sample(sample: str, level: int):

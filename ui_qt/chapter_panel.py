@@ -20,7 +20,7 @@ from . import checks, i18n
 from .finding_panel import FindingPanel
 from .proof_marks import Mark
 from .theme import CTL_SM, CTL_XS, ICON, S4, S8, S16
-from .widgets import ElidedLabel, MenuButton, Segmented, menu_heading
+from .widgets import ElidedLabel, MenuButton, Segmented, menu_heading, restyle
 from .window_common import short_toc_label
 
 GAP, DUPLICATE, MISPLACED, WORDS, MISSED, TYPO, STRAY = (key for key, _name in checks.CHAPTER_GROUPS)
@@ -58,13 +58,13 @@ class _RowLabel(ElidedLabel):
 
 
 class _Detail(QWidget):
-    """目前這一筆下面展開的內容：每一份一行（名稱＋二選一），最後是「以後都辨識這種寫法…」。
+    """目前這一筆下面展開的內容：每一份一行（名稱＋二選一）。
 
     rows：[(文字, 滑鼠提示, 按了文字做什麼)]；options：二選一的（代號, 名稱），前面那個是 True。"""
 
     chosen = Signal(int, bool)             # 第幾份選了哪一個
 
-    def __init__(self, rows, options, learn, more: int = 0):
+    def __init__(self, rows, options, more: int = 0):
         """more：太多、沒有列出來的還有幾行（照預設處理）。"""
         super().__init__()
         layout = QVBoxLayout(self)
@@ -91,14 +91,6 @@ class _Detail(QWidget):
             left.setObjectName("fileLabel")
             left.setFixedHeight(CTL_XS)
             layout.addWidget(left)
-            height += CTL_XS + S4
-        self.learn_button = None
-        if learn is not None:
-            self.learn_button = QPushButton("以後都辨識這種寫法…")
-            self.learn_button.setProperty("ctl", "xs")
-            self.learn_button.setObjectName("rowAction")
-            self.learn_button.clicked.connect(learn)
-            layout.addWidget(self.learn_button, 0, Qt.AlignmentFlag.AlignLeft)
             height += CTL_XS + S4
         self.setFixedHeight(height - S4 + S8)
 
@@ -152,11 +144,11 @@ class ChapterPanel(FindingPanel):
         layout.setSpacing(S8)
         self.format_combo = QComboBox()
         self.format_combo.setProperty("ctl", "sm")
-        self.format_combo.setAccessibleName("格式")
+        self.format_combo.setAccessibleName("寫法")
         i18n.skip(self.format_combo)           # 選項是算出來的，重寫時自己轉繁簡
         self.format_combo.activated.connect(lambda index: self.show_format(self.format_combo.itemData(index)))
         layout.addWidget(self.format_combo, 1)
-        self.confidence_button = MenuButton("依信心勾選")
+        self.confidence_button = MenuButton("勾選")          # 選單裡寫高、中信心；清單最窄時旁邊的寫法才放得下
         self.confidence_button.setProperty("ctl", "sm")
         menu = QMenu(self.confidence_button)
         self._confidence_actions = {}
@@ -191,7 +183,7 @@ class ChapterPanel(FindingPanel):
 
     def _set_types(self, types: set):
         self.types = set(types)
-        self._show_filters()
+        self._show_settings()
         self.settings_changed.emit()
 
     def _flip(self, name: str, signal, on: bool):
@@ -217,14 +209,8 @@ class ChapterPanel(FindingPanel):
         menu_heading(menu, i18n.T("類型"))
         self.add_types(menu, [(key, _NAMES[key], "") for key in TYPES], lambda: self.types, self._set_types)
 
-    def filters(self) -> list:
-        off = [key for key in TYPES if key not in self.types]
-        shown = [(f"不含{_NAMES[key]}", lambda key=key: self._set_types(self.types | {key})) for key in off]
-        if len(off) > 3:
-            shown = [(f"不含 {len(off)} 種類型", self._all_types)]
-        if self._format is not None and self._result is not None:
-            shown.append((f"只看「{self._format_names().get(self._format, '')}」", lambda: self.show_format(None)))
-        return shown
+    def narrowed(self) -> bool:
+        return self.types != set(TYPES)
 
     def _all_types(self):
         self._set_types(set(TYPES))
@@ -264,13 +250,14 @@ class ChapterPanel(FindingPanel):
         if combo.view().isVisible():           # 正拉開在選：不能在手底下換掉
             return
         counts, names = Counter(item.data["format"] for item in self._missed()), self._format_names()
-        wanted = [(i18n.T(f"全部格式（{sum(counts.values()):,}）"), None)]
+        wanted = [(i18n.T(f"全部寫法（{sum(counts.values()):,}）"), None)]
         wanted += [(i18n.T(f"{names[form]}（{count:,}）"), form) for form, count in counts.items()]
         if wanted != [(combo.itemText(index), combo.itemData(index)) for index in range(combo.count())]:
             combo.clear()
             for text, form in wanted:
                 combo.addItem(text, form)
         combo.setCurrentIndex(next((index for index, (_text, form) in enumerate(wanted) if form == self._format), 0))
+        restyle(combo, changed=combo.currentIndex() > 0)           # 只看一種：加主色框，跟排版設定改過的下拉一樣
 
     def tick_confidence(self, levels: str):
         """「可能漏掉」列出來的只勾這幾種信心的，其餘取消；被篩掉的不動。"""
@@ -413,6 +400,18 @@ class ChapterPanel(FindingPanel):
             return "刪除重複的標題" if merges_titles(item.data) else f"刪除沒保留的 {len(self.dropped(item)):,} 章"
         return f"移到{item.data['to']}" if item.group == MISPLACED else "加入目錄"
 
+    def row_more(self, item) -> bool:
+        return self._learnable(item) is not None
+
+    def fill_more(self, menu: QMenu, item):
+        self._add_learn(menu, item)
+
+    def _add_learn(self, menu: QMenu, item):
+        learn = self._learnable(item)
+        action = menu.addAction("以後都辨識這種寫法…")
+        action.triggered.connect(lambda: self.learn_requested.emit(learn))
+        return action
+
     def run_label(self, items) -> str:
         return f"處理 {len(items):,} 處"
 
@@ -428,11 +427,9 @@ class ChapterPanel(FindingPanel):
             options = (("add", "加入"), ("skip", "略過"))
             rows = [(*self._found_line(item, index), lambda row=row: self._go_to_row(row))
                     for index, (_number, row, _reason) in enumerate(item.data["found"])]
-        learn = self._learnable(item)
-        if not rows and learn is None:
+        if not rows:
             return None
-        detail = _Detail(rows[:_MOST_ROWS], options, None if learn is None else lambda: self.learn_requested.emit(learn),
-                         max(0, len(rows) - _MOST_ROWS))
+        detail = _Detail(rows[:_MOST_ROWS], options, max(0, len(rows) - _MOST_ROWS))
         detail.chosen.connect(lambda index, on: self._on_part_chosen(item, index, on))
         self._show_choices(item, detail)
         i18n.retranslate(detail)
@@ -504,11 +501,8 @@ class ChapterPanel(FindingPanel):
                 action.setEnabled(not (item.group == DUPLICATE and on and sum(choices) == 1))
                 action.triggered.connect(lambda on, index=index: self._on_part_chosen(item, index, on))
                 added.append(action)
-        learn = self._learnable(item)
-        if learn is not None:
-            action = menu.addAction("以後都辨識這種寫法…")
-            action.triggered.connect(lambda: self.learn_requested.emit(learn))
-            added.append(action)
+        if self._learnable(item) is not None:
+            added.append(self._add_learn(menu, item))
         if added:
             place = next((action for action in menu.actions() if action.text().startswith("到本文這一行")), first)
             for action in added:

@@ -30,8 +30,9 @@ from .app_log import guarded
 from .background import note_input
 from .text_positions import PositionMap
 from .theme import (
-    BAR, CTL, CTL_SM, CTL_XS, DOT, FOCUS, FS_SM, ICON, IMAGE_PX, LINE, R_IN, R_SM, READ_BLANK, READ_GAP, READ_LINE, S4, S8, S12, S16,
-    S24, SWITCH_H, SWITCH_W, UI_STRONG, active_tokens,
+    BAR, CTL, CTL_SM, CTL_XS, DOT, FOCUS, FS_SM, ICON, IMAGE_PX, LINE, OFF_OPACITY, PREVIEW_MIN, R_IN, R_SM, READ_BLANK, READ_GAP,
+    READ_LINE, S4, S8, S12, S16, S24, SWITCH_H, SWITCH_W, UI_STRONG, WS_ARROW, WS_BOX, WS_DOT, WS_EDGE, WS_LEAST, WS_RISE,
+    active_tokens,
 )
 
 
@@ -262,7 +263,7 @@ class ToggleSwitch(QCheckBox):
         text = painter.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, int(text_rect.width()))
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
         if not enabled:
-            painter.setOpacity(0.5)
+            painter.setOpacity(OFF_OPACITY)
         # 軌道：關＝淡底、開＝主色；圓鈕：關＝稿紙色加看得清楚的邊、開＝主色上的字色。滑動時漸變
         t = self._offset
         painter.setPen(Qt.PenStyle.NoPen)
@@ -285,11 +286,11 @@ def _mix(first: QColor, second: QColor, amount: float) -> QColor:
 MARK_W = 2 * DOT               # 點和它跟字之間的距離
 
 
-def _paint_dot(painter, height: int):
+def _paint_dot(painter, height: int, left: int = 0):
     """改過的項目前面的點。"""
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(QColor(active_tokens().key))
-    painter.drawEllipse(QRectF(0, (height - DOT) / 2, DOT, DOT))
+    painter.drawEllipse(QRectF(left, (height - DOT) / 2, DOT, DOT))
 
 
 class MarkedLabel(QLabel):
@@ -472,7 +473,7 @@ class AppWidgetPolisher(QObject):
        那種擠在一起、目前項目外面套一個黑框的樣子。
     3. 下拉框的最小寬度不再由最長的選項決定：否則清單拉到最窄時，下拉框
        撐不下去就會連同整個面板內容一起超出邊界。放不下時 Qt 會自動
-       截斷顯示中的文字，展開的清單仍然完整。
+       截斷顯示中的文字，展開的清單會放寬到每一項都完整（popups）。
     5. 按鈕不接受滑鼠點擊取得焦點（只接受 Tab）：「產生」這類一次動作的
        按鈕按完會一直掛著焦點框，看起來像還開著。按鈕行為的規則見 UI_RULES.md。
     6. 捲動區一律預留直向捲軸的位置（見 reserve_scrollbar_gutter）。
@@ -702,10 +703,11 @@ class ElidedLabel(QLabel):
         super().resizeEvent(event)
         self._apply_elide()
 
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.FontChange:
+    def event(self, event):
+        # 樣式表的內距套上去之後，放字的地方才變窄（選單最上面的檔名）
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.ContentsRectChange):
             self._apply_elide()
+        return super().event(event)
 
     def minimumSizeHint(self):
         return QSize(0, super().minimumSizeHint().height())
@@ -732,7 +734,7 @@ class MiddleElidedLabel(ElidedLabel):
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
     def sizeHint(self):
-        return QSize(self.text_width(), super().sizeHint().height())
+        return QSize(self.text_width() + self.width() - self.contentsRect().width(), super().sizeHint().height())
 
     def setText(self, text: str):
         super().setText(text)
@@ -844,11 +846,10 @@ def menu_heading(menu: QMenu, label) -> QWidgetAction:
 class GripSplitter(QSplitter):
     """工具視窗裡上下兩區中間可以拖的分隔：中間畫一條 1px 的線，跟 Divider 同色、同粗細（樣式表畫的漸層線
     在 150% 縮放下會變成兩三個像素、跟旁邊的分隔線粗細不一），滑鼠移上去變粗、變主色，游標變成上下箭頭。
-    quiet：平常不畫線，滑鼠移上去才出現（兩邊本來就分得清楚的）。"""
+    拖得動的一定看得到線；看不到、使用者不會知道的就不要做成可以拖。"""
 
-    def __init__(self, orientation=Qt.Orientation.Vertical, parent=None, *, quiet: bool = False):
+    def __init__(self, orientation=Qt.Orientation.Vertical, parent=None):
         super().__init__(orientation, parent)
-        self.quiet = quiet
         self.setChildrenCollapsible(False)
         self.setHandleWidth(S12)
 
@@ -862,8 +863,6 @@ class GripHandle(QSplitterHandle):
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
 
     def paintEvent(self, event):
-        if self.splitter().quiet and not self.underMouse():
-            return
         tokens = active_tokens()
         color, thick = (tokens.key, FOCUS) if self.underMouse() else (tokens.line, LINE)
         painter = QPainter(self)
@@ -1026,6 +1025,14 @@ class MenuButton(QPushButton):
         super().__init__(text, parent)
         self.setObjectName("menuButton")
 
+    def is_marked(self) -> bool:
+        return bool(self.property("marked"))
+
+    def set_marked(self, marked: bool):
+        """選單裡有東西不是預設：前面加點、字半粗（同 MarkedLabel）。"""
+        restyle(self, marked=marked)
+        self.updateGeometry()
+
     def sizeHint(self):
         # 裝了選單之後 Qt 會再替自己的箭頭留一塊，內距裡已經留過了
         hint = super().sizeHint()
@@ -1045,6 +1052,9 @@ class MenuButton(QPushButton):
         color = tokens.ink if self.isEnabled() else tokens.faint
         arrow = QRect(self.width() - S8 - IMAGE_PX, (self.height() - IMAGE_PX) // 2, IMAGE_PX, IMAGE_PX)
         icons.make_icon(self._ARROW, color, IMAGE_PX).paint(painter, arrow)
+        if self.is_marked():
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            _paint_dot(painter, self.height(), S8)
         painter.end()
 
 
@@ -1464,31 +1474,31 @@ class Editor(QPlainTextEdit):
             right = line.cursorToX(positions.to_qt(index + 1))[0]
             width = right - left
             # 行尾隱藏標記前面的空白被縮成 1px，畫出來只會是雜訊。
-            if width < 3:
+            if width < WS_LEAST:
                 continue
             top = origin.y() + line.y()
             height = line.height()
             rect = QRectF(origin.x() + left, top, width, height)
             if index >= stripped:
                 painter.fillRect(rect, self._trailing_color)
-            center = QPointF(rect.center().x(), top + line.ascent() - line.ascent() * 0.36)
+            center = QPointF(rect.center().x(), top + line.ascent() * (1 - WS_RISE))
             painter.setPen(pen)
             if char == "\u3000":
                 side = min(width * 0.5, line.ascent() * 0.5)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(QRectF(center.x() - side / 2, center.y() - side / 2, side, side), 1.5, 1.5)
+                painter.drawRoundedRect(QRectF(center.x() - side / 2, center.y() - side / 2, side, side), WS_BOX, WS_BOX)
             elif char == "\t":
-                arrow = QPainterPath()
-                arrow.moveTo(rect.left() + 3, center.y())
-                arrow.lineTo(rect.right() - 3, center.y())
-                arrow.moveTo(rect.right() - 7, center.y() - 3.5)
-                arrow.lineTo(rect.right() - 3, center.y())
-                arrow.lineTo(rect.right() - 7, center.y() + 3.5)
+                arrow, tip = QPainterPath(), rect.right() - WS_EDGE
+                arrow.moveTo(rect.left() + WS_EDGE, center.y())
+                arrow.lineTo(tip, center.y())
+                arrow.moveTo(tip - S4, center.y() - WS_ARROW)
+                arrow.lineTo(tip, center.y())
+                arrow.lineTo(tip - S4, center.y() + WS_ARROW)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawPath(arrow)
             else:
                 painter.setBrush(self._whitespace_color)
-                painter.drawEllipse(center, 1.4, 1.4)
+                painter.drawEllipse(center, WS_DOT, WS_DOT)
 
     def wheelEvent(self, event):
         if not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -1683,7 +1693,7 @@ class ContextPreview(QTextEdit):
         super().__init__(parent)
         self.setObjectName("contextPreview")
         self.setReadOnly(True)
-        self.setMinimumHeight(90)
+        self.setMinimumHeight(PREVIEW_MIN)
         self._anchor = -1         # 選到的那段是第幾個段落（捲動定位用）
         self._last_call = None    # 最後一次 show_rows：換主題時照新顏色重畫
         self.hide()

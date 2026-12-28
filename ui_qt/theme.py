@@ -11,15 +11,24 @@ from dataclasses import dataclass
 CTL, CTL_SM, CTL_XS = 32, 28, 24                  # 控制項高：一般、欄位標題列與底列裡的、清單列裡的
 ICON, ICON_LG = 16, 20
 R_IN, R_SM, R_MD, R_LG = 3, 4, 6, 8     # 圓角；R_IN 只給控制項裡面的小方塊（勾選框、切換浮起的一格）
-ROW, ROW_2 = 32, 48                               # 清單、目錄、表格的列高：單行、兩行
-BAR = 48                                          # 標題列、底列
 S4, S8, S12, S16, S24 = 4, 8, 12, 16, 24          # 間距
+LH = 20                                           # 列裡一行字的高（14px 的字）
+ROW, ROW_2 = 32, S4 + LH + S4 + LH + S4           # 清單、目錄、表格的列高：單行、兩行（上、中、下各留 4，第二行放得下 CTL_XS 的按鈕）
+BAR = 48                                          # 標題列、底列
 LINE, FOCUS = 1, 2                                # 框線、焦點框
 FS_SM, FS, FS_LG = 12, 14, 18                     # 介面字級
 SCROLL_W, SCROLL_MIN = 12, 32                     # 捲軸寬（滑塊左右各讓 3px）、滑塊最短
 SWITCH_W, SWITCH_H = 36, 20                       # 開關
 SETTING_W = 148                                   # 排版設定的下拉
 DOT = 6                                           # 改過的項目前面的點
+STRIKE = 1.5                                      # 本文上刪除線的粗細
+TAG_H, TAG_LINE = 20, 27                          # 檔名格式裡的標籤：標籤高、一行多高
+PREVIEW_LINE = 23                                 # 視窗裡預覽文字的行高
+PREVIEW_MIN = 90                                  # 前後文至少多高：三行字加上下留白
+WS_DOT, WS_BOX, WS_ARROW = 1.4, 1.5, 3.5 # 內文空格的記號：半形圓點的半徑、全形方框的圓角、Tab 箭頭的翼
+WS_LEAST, WS_EDGE = 3, 3                    # 空白窄於多少就不畫、箭頭離兩端多遠
+WS_RISE = 0.36                                 # 記號離基線多高（字身的幾倍）：對齊小寫字母的中間
+OFF_OPACITY = 0.5                                 # 停用的開關多淡
 CELL_INSET = 3                                    # Qt 在表格每一格的內容前面固定多留的距離，標題要跟著加才對得齊
 
 # ---------------------------------------------------------------- 版面
@@ -61,6 +70,9 @@ def font_css(families) -> str:
 
 
 # ---------------------------------------------------------------- 顏色
+_HOVER = 1.6                                      # 滑過時淡底加深幾倍
+
+
 def _channels(color: str) -> list:
     return [int(color[i:i + 2], 16) for i in (1, 3, 5)]
 
@@ -110,11 +122,58 @@ class Tokens:
 
     @property
     def control_hover(self) -> str:
-        return rgba(self.ink, self.tint * 1.6)
+        return rgba(self.ink, self.tint * _HOVER)
 
     @property
     def control_press(self) -> str:
         return rgba(self.ink, self.tint * 2.6)
+
+    def band(self, over: bool) -> str:
+        """清單的分類標題：跟淡底一樣深，但是不透明（固定在上下緣時蓋得住後面的列）。"""
+        return blend(self.ink, self.sheet, self.tint * (_HOVER if over else 1))
+
+    def row_button(self, over: bool) -> str:
+        """選取列上的小按鈕。"""
+        return blend(self.ink, self.up, self.tint if over else 0)
+
+    @property
+    def row_press(self) -> str:
+        return blend(self.ink, self.up, self.tint * 2)
+
+    def tab_fill(self, on: bool, over: bool, down: bool) -> str:
+        """功能列的標籤：選到的跟清單同色。"""
+        base = self.sheet if on else self.tab
+        return blend(self.ink, base, 0.16 if down else 0.06 if over and on else 0.09 if over else 0)
+
+    @property
+    def sel_soft(self) -> str:
+        """多選、焦點停在分類標題上時，目前這一筆的底色：選取色疊一半。"""
+        return blend(self.sel, self.sheet, 0.55)
+
+    @property
+    def badge(self) -> str:
+        """功能列筆數的底。"""
+        return rgba(self.key, 0.20)
+
+    @property
+    def stamp_edge(self) -> str:
+        """本文行尾紅章的框。"""
+        return rgba(self.mark, 0.45)
+
+    @property
+    def mark_soft(self) -> str:
+        """沒勾選的校對標記：虛線淡一點。"""
+        return rgba(self.mark, 0.62)
+
+    @property
+    def cover(self) -> str:
+        """視窗開著時蓋在主畫面上。"""
+        return rgba(self.veil, 0.38)
+
+    @property
+    def cover_soft(self) -> str:
+        """辨識章節開著時，蓋住目錄和本文以外的地方。"""
+        return rgba(self.desk, 0.45)
 
     @property
     def control_off(self) -> str:
@@ -221,7 +280,7 @@ BLACK = Tokens(
     name="black", label="玄墨",
     desk="#000000", sheet="#181818", paper="#212121", tab="#0A0A0A", at="#303030", up="#5A5A5A",
     ink="#D6D6D6", sub="#B4B4B4", line="#3A3A3A", edge="#767676",
-    mark="#FF8F83", pencil="#92BEEA", key="#9DBBB4", key_text="#0F1C1B",
+    mark="#FF8F83", pencil="#92BEEA", key="#C6CBD3", key_text="#14161A",
     sel="#424242", hit="#3D3719", find="#26394C", find_now="#3E6083",
     warn="#E8BD6E", ok="#8CCB9A", veil="#0B1112", tint=0.10,
 )
@@ -342,6 +401,14 @@ def build_stylesheet(t: Tokens, images: dict | None = None, system_corners: bool
         font-size: {FS_SM}px;
         color: {t.sub};
     }}
+    #fileLabel[good="true"] {{
+        color: {t.ok};
+        font-weight: {UI_STRONG};
+    }}
+    #fileLabel[found="true"] {{          /* 本文有幾行：有的才明顯 */
+        color: {t.ink};
+        font-weight: {UI_STRONG};
+    }}
     #fileLabel[problem="true"], #previewLine[problem="true"] {{        /* 要使用者改的 */
         color: {t.warn};
     }}
@@ -443,10 +510,10 @@ def build_stylesheet(t: Tokens, images: dict | None = None, system_corners: bool
         background: {t.up};
     }}
     QPushButton#rowAction:hover {{
-        background: {blend(t.ink, t.up, t.tint)};
+        background: {t.row_button(True)};
     }}
     QPushButton#rowAction:pressed {{
-        background: {blend(t.ink, t.up, t.tint * 2)};
+        background: {t.row_press};
     }}
     /* 一個視窗一顆：實心 */
     QPushButton#primary {{
@@ -499,6 +566,10 @@ def build_stylesheet(t: Tokens, images: dict | None = None, system_corners: bool
     }}
     QPushButton#menuButton[ctl="sm"], QPushButton#menuButton[ctl="xs"] {{
         padding: 0 {S24}px 0 {S8}px;
+    }}
+    QPushButton#menuButton[marked="true"] {{          /* 選單裡有東西不是預設 */
+        padding-left: {S8 + 2 * DOT}px;
+        font-weight: {UI_STRONG};
     }}
     /* 動作＋旁邊的箭頭：看起來是同一顆分兩半 */
     QPushButton[split="left"] {{
@@ -560,10 +631,10 @@ def build_stylesheet(t: Tokens, images: dict | None = None, system_corners: bool
         background: {t.up};
     }}
     QToolButton#rowAction:hover {{
-        background: {blend(t.ink, t.up, t.tint)};
+        background: {t.row_button(True)};
     }}
     QToolButton#rowAction:pressed {{
-        background: {blend(t.ink, t.up, t.tint * 2)};
+        background: {t.row_press};
     }}
     /* 縮放：－、百分比、＋ 併成一組，底由外框畫 */
     #stepper {{
@@ -732,7 +803,7 @@ def build_stylesheet(t: Tokens, images: dict | None = None, system_corners: bool
     QComboBox#settingCombo {{
         min-height: {CTL_SM}px;
     }}
-    QComboBox#settingCombo[changed="true"] {{
+    QComboBox[changed="true"] {{
         border: {LINE}px solid {t.key};
         min-height: {CTL_SM - 2 * LINE}px;
         padding-left: {S8 - LINE}px;
@@ -870,12 +941,17 @@ def build_stylesheet(t: Tokens, images: dict | None = None, system_corners: bool
     QTreeWidget::item {{
         min-height: {ROW}px;
     }}
+    #ruleColumn {{
+        border: none;
+        border-right: {LINE}px solid {t.line};
+    }}
     QListView#findResults, QListWidget#comboList, QListView#findingList {{
         background: transparent;
         border: none;
     }}
     QListWidget#comboList::item {{
         border-radius: {R_SM}px;
+        margin-left: {S8}px;                  /* 選取列左邊留 8、右邊到捲軸，跟檢查清單一樣 */
     }}
     QListWidget#comboList::item:hover {{
         background: {t.control};
